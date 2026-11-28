@@ -1,0 +1,60 @@
+{
+  "rocket_launch": {
+    "duration": 1.5,
+    "text": "From beside the shooter, one shoulder-fired rocket leaves with a short dry pop and a forceful rush of exhaust. The whoosh rapidly recedes directly away from the listener into a thin hiss."
+  },
+  "explosion_near": {
+    "duration": 3,
+    "text": "One heavy close explosion. A hard cracking front and a deep air thump hit together, then gravel and broken concrete patter on pavement with one or two heavier chunks landing."
+  },
+  "explosion_far": {
+    "duration": 4,
+    "text": "One explosion heard across a wide city bay. A distant muffled boom rolls low over the water, with soft staggered echoes off the buildings on the opposite shore, trailing away into open air."
+  },
+  "charge_place": {
+    "duration": 0.5,
+    "text": "Tight close-up Foley. A small magnetic puck snaps against a steel surface with a solid clunk, immediately followed by one very short electronic arming beep."
+  },
+  "charge_detonate": {
+    "duration": 2.5,
+    "text": "A single sharp linear cutting-charge crack, heard as a very brief zipper of hard snaps. A clipped metallic clang and a thin steel ring follow, decaying quickly in open air."
+  },
+  "crumble_small": {
+    "duration": 2,
+    "text": "A brittle concrete crack, followed by several fist-sized chunks tumbling and knocking against a hard surface. Fine gritty fragments rattle briefly after the heavier pieces settle."
+  },
+  "crumble_large": {
+    "duration": 5,
+    "text": "A large reinforced-concrete mass breaks apart. Several thick, uneven fractures give way to a rolling cascade of heavy slabs grinding against one another, with deep irregular impacts and a tail of smaller rubble."
+  },
+  "steel_groan": {
+    "duration": 4,
+    "text": "Huge steel beams flex under load. A low strained creak rises into a harsh scraping groan with small metallic ticks, then drops into a short resonant shudder."
+  },
+  "glass_shatter": {
+    "duration": 2.5,
+    "text": "A row of curtain-wall glass panels breaks in a fast bright cascade. Dense, sharp glass cracks give way to a rain of small tinkling shards striking concrete below."
+  },
+  "collapse_rumble": {
+    "duration": 8,
+    "text": "Large skyscraper collapse heard from the street. A deep rolling rumble swells into a sustained roar of sequential floor impacts and grinding rubble. Heavy thuds overlap through the middle, then the roar settles into low rolling debris."
+  },
+  "splash_small": {
+    "duration": 1.5,
+    "text": "One solid chunk of debris plunks into still bay water nearby. A compact slap and short scatter of droplets give way to a small hollow glug and ripples."
+  },
+  "splash_large": {
+    "duration": 4,
+    "text": "A massive slab slams into a bay with a deep broad water impact. A heavy sheet of spray surges up, then pours back down in a ragged wash with churning foam and spreading waves."
+  },
+  "ambience_bay": {
+    "duration": 20,
+    "loop": true,
+    "text": "Calm Singapore city bay at dusk from the waterfront. Small waves lap gently against the stone embankment at irregular intervals, under a quiet steady wash of very distant road traffic. Keep the ambience even from beginning to end for a seamless loop."
+  },
+  "wind_high": {
+    "duration": 15,
+    "loop": true,
+    "text": "Wind at an exposed rooftop two hundred metres above the city. A continuous airy rush with soft, irregular gusts curling past a parapet. Keep the average level and texture steady across the loop boundary."
+  }
+}

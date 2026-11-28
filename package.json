@@ -12,7 +12,7 @@
     "e2e": "playwright test",
     "fetch-osm": "node scripts/fetch-osm.mjs",
     "build-osm": "tsx scripts/build-osm.ts",
-    "gen-audio": "node scripts/gen-audio.mjs"
+    "gen-audio": "node --env-file=.env.local scripts/gen-audio.mjs"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",
