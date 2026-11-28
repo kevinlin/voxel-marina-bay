@@ -79,7 +79,8 @@ export interface GroundData {
 // --- worker protocol (src/sim/protocol.ts re-exports) ---
 export type ToSim =
   | { t: 'init'; gen: number; zone: typeof ZONE }
-  | { t: 'carve'; gen: number; id: number; shape: CarveShape; cause: 'rocket' | 'charge' | 'impact' }
+  // One detonation / one frame of impacts = one batch: carve every shape, then run findFailures once over the union region.
+  | { t: 'carve'; gen: number; id: number; shapes: CarveShape[]; cause: 'rocket' | 'charge' | 'impact' }
   | { t: 'reset'; gen: number }; // gen = new generation number
 
 export interface ChunkUpdate {

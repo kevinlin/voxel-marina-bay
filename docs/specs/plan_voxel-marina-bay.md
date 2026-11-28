@@ -115,7 +115,7 @@ export function findFailures(grid: SparseGrid, region: { min: Vec3; max: Vec3 })
 // src/types.ts (worker protocol; src/sim/protocol.ts re-exports)
 export type ToSim =
   | { t: 'init'; gen: number; zone: typeof ZONE }
-  | { t: 'carve'; gen: number; id: number; shape: CarveShape; cause: 'rocket' | 'charge' | 'impact' }
+  | { t: 'carve'; gen: number; id: number; shapes: CarveShape[]; cause: 'rocket' | 'charge' | 'impact' }   // batch: carve all, findFailures once
   | { t: 'reset'; gen: number };                     // gen = new generation number
 export interface ChunkUpdate { key: number; data?: Uint8Array; mesh?: MeshBuffers }   // data undefined = chunk now empty
 export type FromSim =
@@ -123,6 +123,7 @@ export type FromSim =
   | { t: 'carved'; gen: number; id: number; result: CarveResult; chunks: ChunkUpdate[]; islands: Island[] }
   | { t: 'reset-done'; gen: number; chunks: ChunkUpdate[]; voxels: number; hash: number };
 // Rules (T7 implements, T4/T9 rely on them):
+// - reset builds a NEW SparseGrid in the worker: collapse.ts keeps per-grid damage state in a WeakMap.
 // - Every reply carries the gen of the request. The client drops any reply whose gen != current gen.
 // - reset: client bumps gen, rejects queued requests (their promises resolve to { stale: true }), clears debris,
 //   then waits for 'reset-done'. Late 'carved' replies from the old gen are dropped, so they cannot revive state.
@@ -279,7 +280,7 @@ interface MarinaTestHook {
 **Files:** Create `src/world/registry.ts` (all landmarks), `src/world/zone.ts` (build zone grid), `src/world/backdrop.ts` + `src/world/backdrop.worker.ts` (per-object grids → meshes, merged per 256 m tile), `src/sim/sim.worker.ts`, `src/sim/client.ts` (main-thread queue + mirror grid), `src/sim/hash.ts`, `src/game/hook.ts` (`createHook(parts: Partial<MarinaTestHook>[]): MarinaTestHook`; methods no part provides throw "not wired"), modify `src/main.ts` (takes it over from T6: loads world, shows the static scene), `src/config.ts` (ZONE final bounds); tests `tests/world/zone.test.ts`, `tests/sim/client.test.ts`.
 
 **Interfaces:**
-- `class SimClient { constructor(worker: Worker | FakeWorker); init(): Promise<void>; carve(shape: CarveShape, cause): Promise<CarvedReply | { stale: true }>; reset(): Promise<void>; mirror: SparseGrid; gen: number; pending(): number; onChunks(cb: (u: ChunkUpdate[]) => void): void }` — one request in flight at a time, FIFO queue, mirror updated from `ChunkUpdate.data` before the promise resolves; implements the protocol rules in Shared interfaces (generation, stale drop, buffer copies, neighbour remesh).
+- `class SimClient { constructor(worker: Worker | FakeWorker); init(): Promise<void>; carve(shapes: CarveShape[], cause): Promise<CarvedReply | { stale: true }>; reset(): Promise<void>; mirror: SparseGrid; gen: number; pending(): number; onChunks(cb: (u: ChunkUpdate[]) => void): void }` — one request in flight at a time, FIFO queue, mirror updated from `ChunkUpdate.data` before the promise resolves; implements the protocol rules in Shared interfaces (generation, stale drop, buffer copies, neighbour remesh).
 - `buildZone(osm: Footprint[]): SparseGrid`, `buildBackdrop(...)` in the worker posting `{ tile, mesh: MeshBuffers }`.
 - [ ] Zone ownership: an OSM building belongs to the zone when its centroid is inside the zone box; ZONE bounds = union of zone landmark AABBs and those buildings' full extents, + 20 m margin, y from -6 to 230. A building crossing the edge is therefore wholly in one layer. Landmarks replace OSM elements by `"way/<id>"` / `"relation/<id>"`.
 - [ ] Zone OSM extrusion: bottom layer of every ground-touching building is `Anchor`. A `building:part` with `min_height > 0` whose underside touches no other solid voxel gets `min_height` set to 0 (no floating parts).
