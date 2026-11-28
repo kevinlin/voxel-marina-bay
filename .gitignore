@@ -5,3 +5,5 @@ dist/
 .DS_Store
 .handoff/
 public/version.json
+.vercel
+.env*
