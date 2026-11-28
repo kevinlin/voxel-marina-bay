@@ -373,7 +373,7 @@ interface MarinaTestHook {
   - `MB-03` rocket at a T1 leg: `stats().destroyed` increases and `gridHash()` changes.
   - `MB-04` ring of 8 charges on both legs of T1, detonate, `advance(20)`: `trackedTop('T1') < 60` and lower than before detonation; `deckVoxelsAbove('T1') === 0` (SkyPark separated).
   - `MB-04b` ring of 8 charges on one leg of T1 only, detonate, `advance(25)`: `trackedTop('T1') < 60` (topple, spec criterion 2).
-  - `MB-05` T1's legs cut so it falls toward T2 (charges on the side facing away from T2 first): with no tool used on T2, `stats().impactCarves > 0` and `towerVoxels('T2')` decreased.
+  - `MB-05` T1's legs cut so it falls toward T2 (charges on the side FACING T2 first, like a felling notch; the tower tips toward the side that loses support): with no tool used on T2, `stats().impactCarves > 0` and `towerVoxels('T2')` decreased.
   - `MB-06` rocket at the Esplanade: `lastHit().backdrop === true`, `stats().explosions` increased, `gridHash()` unchanged, no console errors.
   - `MB-07` R mid-collapse: after `reset()`, `gridHash()` equals the initial hash and `stats().bodies === 0`; after a further `advance(2)` both still hold (no stale reply revived state).
   - `MB-08` real-time collapse window (detonate T1 ring, record `frameTimes()` for 10 s): p50 ≤ 33.3 ms, p95 ≤ 50 ms, max ≤ 250 ms.
