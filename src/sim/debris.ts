@@ -17,6 +17,7 @@ const MIN_CRUSH_LOAD = 20_000; // force floor keeps ordinary rubble from wearing
 const CRUSH_FORCE_PER_STRENGTH = 2_000; // Rapier force per strength unit per square metre
 const CRUSH_DWELL = 0.05;
 const CRUSH_INTERVAL = 0.25;
+const IMPACT_RETRY = 0.10;
 const DEBRIS_VOXEL_GROUPS = (1 << 16) | 1;
 const TOWERS: Tower[] = ['T1', 'T2', 'T3'];
 
@@ -50,6 +51,12 @@ interface Impact {
 interface Crush {
   p: Vec3;
   ratio: number;
+}
+
+interface ChunkImpact {
+  p: Vec3;
+  energy: number;
+  target: RAPIER.Collider;
 }
 
 interface Fragment extends PieceData {
@@ -150,6 +157,7 @@ export class Debris {
   private readonly listeners = new Set<(event: DebrisEvent) => void>();
   private readonly fractures = new Map<Piece, Generator<void, Fragment[]>>();
   private queue?: RAPIER.EventQueue;
+  private recentImpacts: { target: RAPIER.Collider; p: Vec3; radius: number; time: number }[] = [];
   private carves = 0;
   private time = 0;
 
@@ -209,8 +217,11 @@ export class Debris {
     }
 
     const strongest = new Map<Piece, Impact>();
-    const chunks = new Map<Piece, Map<number, Impact>>();
+    const chunks = new Map<Piece, Map<number, ChunkImpact>>();
     const crushing = new Map<Piece, Crush>();
+    const awakeOnGrid = new Set<Piece>();
+    const { x, y, z } = this.world.gravity;
+    const gravity = Math.hypot(x, y, z);
     this.queue?.drainContactForceEvents((event) => {
       let handle = event.collider1(), otherHandle = event.collider2();
       if (!this.byCollider.has(handle)) [handle, otherHandle] = [otherHandle, handle];
@@ -224,10 +235,11 @@ export class Debris {
       const impact = useOther ? this.impactAt(other, piece, target, collider, event, dt)
         : this.impactAt(piece, other, collider, target, event, dt);
       const isChunk = !other && target.parent() === null && target.shapeType() === this.rapier.ShapeType.Voxels;
-      if (isChunk && this.time + 1e-9 >= piece.nextCrush) {
+      if (isChunk) {
         // The contact carries the load of any debris supported above this body as well.
         const load = event.totalForceMagnitude();
-        if (load > MIN_CRUSH_LOAD) {
+        if (piece.coarse || piece.mass * gravity > MIN_CRUSH_LOAD || load > MIN_CRUSH_LOAD) awakeOnGrid.add(piece);
+        if (this.time + 1e-9 >= piece.nextCrush && load > MIN_CRUSH_LOAD) {
           const crush = this.crushAt(collider, target, event.maxForceDirection(), load, piece.voxelSize);
           if (crush && crush.ratio > (crushing.get(piece)?.ratio ?? 0)) crushing.set(piece, crush);
         }
@@ -239,13 +251,28 @@ export class Debris {
       if (isChunk && impact.p) {
         let contacts = chunks.get(piece);
         if (!contacts) chunks.set(piece, contacts = new Map());
-        if (impact.energy > (contacts.get(otherHandle)?.energy ?? 0)) contacts.set(otherHandle, impact);
+        if (impact.energy > (contacts.get(otherHandle)?.energy ?? 0)) {
+          contacts.set(otherHandle, { p: impact.p, energy: impact.energy, target });
+        }
       }
     });
 
-    const carves: CarveShape[] = [...chunks.values()].flatMap((hits) => [...hits.values()])
-      .sort((a, b) => b.energy - a.energy).slice(0, CARVE_BUDGET)
-      .map(({ p, energy }) => ({ kind: 'sphere', c: p!, r: Math.min(8, Math.cbrt(energy / IMPACT_ENERGY)) }));
+    // Rapier stops emitting forces for sleeping contacts. Reset the sleep timer while
+    // crush-capable debris bears on the grid, and let terrain and free piles sleep normally.
+    for (const { body } of awakeOnGrid) body.wakeUp();
+
+    const carves: CarveShape[] = [];
+    this.recentImpacts = this.recentImpacts.filter(({ time, target }) => this.time - time < IMPACT_RETRY && target.isValid());
+    const impacts = [...chunks.values()].flatMap((hits) => [...hits.values()]).sort((a, b) => b.energy - a.energy);
+    for (const { p, energy, target } of impacts) {
+      const r = Math.min(8, Math.cbrt(energy / IMPACT_ENERGY));
+      // Wait for the crater before counting another hit on the same intact patch.
+      if (this.recentImpacts.some((hit) => hit.target === target && hit.time < this.time && r <= hit.radius * 1.25
+        && Math.hypot(hit.p[0] - p[0], hit.p[1] - p[1], hit.p[2] - p[2]) < hit.radius / 2)) continue;
+      carves.push({ kind: 'sphere', c: p, r });
+      this.recentImpacts.push({ target, p, radius: r, time: this.time });
+      if (carves.length === CARVE_BUDGET) break;
+    }
     for (const piece of this.pieces) {
       piece.crushLoadTime = crushing.has(piece) ? piece.crushLoadTime + dt : Math.max(0, piece.crushLoadTime - dt);
     }
@@ -277,6 +304,7 @@ export class Debris {
     for (const piece of this.pieces) this.remove(piece);
     this.queue?.free();
     this.queue = undefined;
+    this.recentImpacts.length = 0;
     this.carves = 0;
     this.time = 0;
   }

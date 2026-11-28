@@ -66,6 +66,7 @@ describe('Debris', () => {
     const grid = new SparseGrid(0.5, [-48, 2, 0], [32, 32, 32]);
     for (let z = 8; z < 16; z++) for (let x = 8; x < 16; x++) grid.set(x, 0, z, M.Concrete);
     statics.applyChunks(grid, grid.takeDirty());
+    return grid;
   }
 
   it('lets 200 voxels of rubble rest on concrete for ten seconds without crushing it', () => {
@@ -92,6 +93,23 @@ describe('Debris', () => {
     expect(frames.length).toBeGreaterThanOrEqual(2);
     expect(frames.length).toBeLessThanOrEqual(4);
     for (let i = 1; i < frames.length; i++) expect(frames[i] - frames[i - 1]).toBeGreaterThanOrEqual(15);
+    expect(advance(240).length).toBeGreaterThanOrEqual(10);
+    expect(bodies()[0].isSleeping()).toBe(false);
+  });
+
+  it('starts falling in the first step after removing a sleeping body’s slab', () => {
+    const grid = concreteSlab();
+    debris.spawn(cube([-43.5, 2.51, 4.5]));
+    advance(360);
+    const [body] = bodies();
+    expect(body.isSleeping()).toBe(true);
+    const y = body.worldCom().y;
+
+    grid.setChunk(0, 0, 0, undefined);
+    statics.applyChunks(grid, grid.takeDirty());
+    debris.step(dt);
+    expect(body.worldCom().y).toBeLessThan(y);
+    expect(body.linvel().y).toBeLessThan(0);
   });
 
   it('settles a 10³ island from 20 m on the land trimesh within five seconds', () => {
@@ -230,6 +248,28 @@ describe('Debris', () => {
     expect(hits[0].c[0]).toBeCloseTo(0, 1);
     expect(hits[0].c[1]).toBeGreaterThan(11.5);
     expect(body.worldCom().x).toBeLessThan(0);
+  });
+
+  it('does not re-carve the same impact patch while its collider is unchanged', () => {
+    world.gravity.y = 0;
+    const grid = new SparseGrid(0.5, [0, 8, 0], [32, 32, 32]);
+    for (let y = 0; y < 32; y++) for (let z = 0; z < 32; z++) grid.set(0, y, z, M.Concrete);
+    statics.applyChunks(grid, grid.takeDirty());
+    const start = { x: -4.05, y: 12, z: 4 };
+    debris.spawn(cube([start.x, start.y, start.z], [8, 8, 8], M.Steel));
+    const [body] = bodies();
+    function strike() {
+      body.setTranslation(start, true);
+      body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
+      body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      body.setLinvel({ x: 100, y: 0, z: 0 }, true);
+      return advance(2);
+    }
+    expect(strike()).toHaveLength(1);
+    expect(strike()).toEqual([]);
+    grid.set(0, 0, 0, M.Air);
+    statics.applyChunks(grid, grid.takeDirty());
+    expect(strike()).toHaveLength(1);
   });
 
   it('tracks a tagged body after leaving the footprint and reads the current mirror on reset', () => {

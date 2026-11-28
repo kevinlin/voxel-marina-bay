@@ -7,13 +7,14 @@ import { CHARGE, legRing, mbsTowerFootprints, throughDepth } from '../../src/gam
 import { Debris, debrisHookPart } from '../../src/sim/debris';
 import { createSimCore } from '../../src/sim/sim.worker';
 import { StaticColliders } from '../../src/sim/static-colliders';
-import type { CarveShape, Footprint, GroundData } from '../../src/types';
+import type { CarveShape, Footprint, FromSim, GroundData } from '../../src/types';
+import { SparseGrid } from '../../src/voxel/grid';
 import { buildZone } from '../../src/world/zone';
 
 const footprints = JSON.parse(readFileSync('public/data/buildings.json', 'utf8')) as Footprint[];
 const ground = JSON.parse(readFileSync('public/data/ground.json', 'utf8')) as GroundData;
 
-async function runTowerFall(legs: ('west' | 'east')[], seconds: number) {
+async function runTowerFall(legs: ('west' | 'east')[], seconds: number, delay = 0) {
   await RAPIER.init();
   const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
   const material = new MeshBasicMaterial();
@@ -22,26 +23,41 @@ async function runTowerFall(legs: ('west' | 'east')[], seconds: number) {
   const debris = new Debris(RAPIER, world, new Scene(), material, towers);
   let mainIslandVoxels = 0;
   let spawnMs = 0;
+  let firstTowerStep = 1;
+  let mirror: SparseGrid;
+  let step = 0;
+  let pending: { reply: FromSim; transfer?: ArrayBuffer[]; due: number } | undefined;
+  const apply = (reply: FromSim, transfer?: ArrayBuffer[]) => {
+    for (const { key, data } of reply.chunks) mirror.setChunk(...mirror.unkey(key), data);
+    statics.applyChunks(mirror, mirror.takeDirty());
+    if (reply.t !== 'carved') return;
+    for (const island of reply.islands) {
+      const t0 = performance.now();
+      debris.spawn(island);
+      const elapsed = performance.now() - t0;
+      if (reply.id !== 1) continue;
+      const voxels = island.data.reduce((n, m) => n + Number(m !== 0), 0);
+      if (voxels <= mainIslandVoxels) continue;
+      mainIslandVoxels = voxels;
+      spawnMs = elapsed;
+      expect(island.mesh).toBeDefined();
+      for (const view of Object.values(island.mesh!)) expect(transfer).toContain(view.buffer);
+    }
+    if (reply.id === 1) {
+      firstTowerStep = step + 1;
+      expect(mainIslandVoxels).toBeGreaterThan(legs.length === 1 ? 500_000 : 700_000);
+      expect(debris.trackedTop('T1')).toBeGreaterThan(150);
+    }
+  };
   const core = createSimCore({
     build: (zone) => buildZone(footprints, zone),
     post: (reply, transfer) => {
-      statics.applyChunks(core.grid, reply.chunks.map(({ key }) => key));
-      if (reply.t !== 'carved') return;
-      for (const island of reply.islands) {
-        const t0 = performance.now();
-        debris.spawn(island);
-        const elapsed = performance.now() - t0;
-        if (reply.id !== 1) continue;
-        const voxels = island.data.reduce((n, m) => n + Number(m !== 0), 0);
-        if (voxels <= mainIslandVoxels) continue;
-        mainIslandVoxels = voxels;
-        spawnMs = elapsed;
-        expect(island.mesh).toBeDefined();
-        for (const view of Object.values(island.mesh!)) expect(transfer).toContain(view.buffer);
-      }
+      if (reply.t === 'ready') mirror = new SparseGrid(core.grid.voxelSize, core.grid.origin, core.grid.dims);
+      if (reply.t === 'carved' && delay > 0) pending = { reply, transfer, due: step + delay };
+      else apply(reply, transfer);
     },
   });
-  const hook = debrisHookPart(debris, () => core.grid);
+  const hook = debrisHookPart(debris, () => mirror);
 
   try {
     core.handle({ t: 'init', gen: 0, zone: ZONE });
@@ -53,33 +69,35 @@ async function runTowerFall(legs: ('west' | 'east')[], seconds: number) {
       })),
     );
     core.handle({ t: 'carve', gen: 0, id: 1, shapes: cuts, cause: 'charge' });
-    expect(mainIslandVoxels).toBeGreaterThan(legs.length === 1 ? 500_000 : 700_000);
-    expect(debris.trackedTop('T1')).toBeGreaterThan(150);
-
     let id = 1;
+    let buffered: CarveShape[] = [];
     let firstStepMs = 0;
     let firstDebrisBelow60: number | undefined;
-    let firstTrackedBelow60: number | undefined;
-    let trackedTopAt25: number | undefined;
-    let lastCheckedCarve = 0;
-    for (let frame = 0; frame < seconds * 60; frame++) {
+    for (step = 1; step <= seconds * 60; step++) {
       const t0 = performance.now();
       const shapes = debris.step(1 / 60);
-      if (frame === 0) firstStepMs = performance.now() - t0;
-      if (shapes.length) core.handle({ t: 'carve', gen: 0, id: ++id, shapes, cause: 'impact' });
-      if (legs.length === 1 && firstTrackedBelow60 === undefined && debris.trackedTop('T1') < 60) {
-        firstDebrisBelow60 ??= (frame + 1) / 60;
-        if (id !== lastCheckedCarve) {
-          lastCheckedCarve = id;
-          if (hook.trackedTop('T1') < 60) firstTrackedBelow60 = (frame + 1) / 60;
-        }
+      if (step === firstTowerStep) firstStepMs = performance.now() - t0;
+      buffered.push(...shapes);
+      if (pending?.due === step) {
+        const { reply, transfer } = pending;
+        pending = undefined;
+        apply(reply, transfer);
       }
-      if (frame === 25 * 60 - 1) trackedTopAt25 = hook.trackedTop('T1');
+      // As in the frame loop, collect the next batch while one reply is outstanding.
+      if (!pending && buffered.length) {
+        const shapes = buffered;
+        buffered = [];
+        core.handle({ t: 'carve', gen: 0, id: ++id, shapes, cause: 'impact' });
+      }
+      if (legs.length === 1 && firstDebrisBelow60 === undefined && mainIslandVoxels) {
+        const top = debris.trackedTop('T1');
+        if (Number.isFinite(top) && top < 60) firstDebrisBelow60 = step / 60;
+      }
     }
     const top = debris.trackedTop('T1');
     return {
       voxels: mainIslandVoxels, spawnMs, firstStepMs, top, trackedTop: hook.trackedTop('T1'),
-      firstDebrisBelow60, firstTrackedBelow60, trackedTopAt25, carves: debris.impactCarves(),
+      firstDebrisBelow60, carves: debris.impactCarves(),
     };
   } finally {
     debris.clear();
@@ -96,9 +114,9 @@ it('drops the real T1 below 60 m after through-cutting both legs', async () => {
   expect(result.top).toBeLessThan(60);
 }, 150_000);
 
-it('drops the real T1 off the east stump after through-cutting only the west leg', async () => {
-  const result = await runTowerFall(['west'], 30);
-  console.info('West leg, T1 after 30 s', result);
+it.each([0, 1, 3, 6])('drops T1 after the west-leg cut with %i steps of reply delay', async (delay) => {
+  const result = await runTowerFall(['west'], 25, delay);
+  console.info(`West leg, T1 after 25 s with ${delay} steps of reply delay`, result);
   expect(Number.isFinite(result.top)).toBe(true);
   expect(result.top).toBeLessThan(60);
   // With debris below 60 m, the combined hook can only exceed 90 m due to a standing voxel.

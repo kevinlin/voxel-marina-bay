@@ -72,23 +72,43 @@ export class StaticColliders {
     // A worker reply may arrive after its Rapier world has been freed.
     if (!this.world.colliders) return;
     if (!this.terrain.length) this.addTerrain();
+    const wake = new Set<RAPIER.RigidBody>();
+    const half = CHUNK * grid.voxelSize / 2;
+    const extent = { x: half + 1, y: half + 1, z: half + 1 };
     for (const key of new Set(keys)) {
+      const [cx, cy, cz] = grid.unkey(key);
+      const data = grid.getChunk(cx, cy, cz);
       const previous = this.chunks.get(key);
+      if (!previous && !data) continue;
+      const p = grid.toMetres([cx * CHUNK, cy * CHUNK, cz * CHUNK]);
+      const old = previous && chunkCells.get(previous);
+      // Remesh batches include neighbours whose voxels did not change. Preserve their contact manifolds.
+      if (old && data && old.data !== data && old.voxelSize === grid.voxelSize
+        && p.every((n, i) => n === old.origin[i]) && data.every((m, i) => m === old.data[i])) {
+        old.data = data;
+        continue;
+      }
+      if (this.world.bodies.len()) {
+        // Query the last physics step's broad phase before replacing its fixed colliders.
+        this.world.collidersWithAabbIntersectingAabb({ x: p[0] + half, y: p[1] + half, z: p[2] + half }, extent, (collider) => {
+          const body = collider.parent();
+          if (body?.isDynamic() && body.isSleeping()) wake.add(body);
+          return true;
+        });
+      }
       if (previous) {
         this.world.removeCollider(previous, true);
         this.chunks.delete(key);
       }
-      const [cx, cy, cz] = grid.unkey(key);
-      const data = grid.getChunk(cx, cy, cz);
       if (!data) continue;
 
       const shape = voxelCollider(this.rapier, data, [CHUNK, CHUNK, CHUNK], grid.voxelSize);
       if (!shape) continue;
-      const p = grid.toMetres([cx * CHUNK, cy * CHUNK, cz * CHUNK]);
       const collider = this.world.createCollider(shape.setTranslation(...p).setCollisionGroups(STATIC_GROUPS));
       this.chunks.set(key, collider);
       chunkCells.set(collider, { data, origin: p, voxelSize: grid.voxelSize });
     }
+    for (const body of wake) body.wakeUp();
   }
 
   clear(): void {

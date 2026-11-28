@@ -40,6 +40,22 @@ it('ignores a chunk update that arrives after the physics world is freed', () =>
   expect(() => colliders.applyChunks(grid, grid.takeDirty())).not.toThrow();
 });
 
+it('wakes a nearby sleeper within the one-metre margin when a previously empty chunk is added', () => {
+  const near = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(16.75, 12, 4).setSleeping(true));
+  const far = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(18, 12, 4).setSleeping(true));
+  world.createCollider(RAPIER.ColliderDesc.ball(0.25), near);
+  world.createCollider(RAPIER.ColliderDesc.ball(0.25), far);
+  world.step();
+  expect(near.isSleeping()).toBe(true);
+  expect(far.isSleeping()).toBe(true);
+
+  const grid = new SparseGrid(0.5, [0, 2, 0], [32, 32, 32]);
+  grid.set(0, 0, 0, M.Concrete);
+  statics.applyChunks(grid, grid.takeDirty());
+  expect(near.isSleeping()).toBe(false);
+  expect(far.isSleeping()).toBe(true);
+});
+
 it('creates one fixed voxel collider per occupied chunk, aligned to its world origin', () => {
   const grid = new SparseGrid(0.5, [4, 15, 7], [64, 32, 32]);
   grid.set(31, 8, 0, M.Concrete);
@@ -88,6 +104,16 @@ it('rebuilds only supplied keys and removes both absent and allocated-empty chun
 
   statics.applyChunks(grid, [grid.key(1, 0, 0), grid.key(2, 0, 0)]);
   expect(chunks()).toEqual([rebuilt]);
+});
+
+it('preserves a collider when a remesh update replaces its buffer with identical voxels', () => {
+  const grid = new SparseGrid(0.5, [0, 2, 0], [32, 32, 32]);
+  grid.set(0, 0, 0, M.Concrete);
+  statics.applyChunks(grid, grid.takeDirty());
+  const [original] = chunks();
+  grid.setChunk(0, 0, 0, grid.getChunk(0, 0, 0)!.slice());
+  statics.applyChunks(grid, grid.takeDirty());
+  expect(chunks()).toEqual([original]);
 });
 
 it('leaves land holes open to the bay floor and can rebuild after clear', () => {
