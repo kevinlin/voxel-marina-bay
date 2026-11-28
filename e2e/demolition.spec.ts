@@ -1,5 +1,5 @@
 import type { Tower } from '../src/types';
-import { ESPLANADE_HIT_RADIUS_M, horizontalDistance, rocketAtEsplanade, rocketAtLeg, splitAwayFromT2 } from './support/aim';
+import { ESPLANADE_HIT_RADIUS_M, horizontalDistance, rocketAtEsplanade, rocketAtLeg, horizontalDirection, splitFacing } from './support/aim';
 import { expect, test } from './support/fixtures';
 import type { Game } from './support/game';
 import { assertWindowIsReal, measureWindow, recordTiming } from './support/timing';
@@ -148,8 +148,10 @@ test('MB-04b Cutting one T1 leg with a ring of 8 charges topples the tower', { t
 });
 
 test('MB-05 T1 falls toward T2 and smashes it with no tool used on T2', { tag: '@MB-05' }, async ({ game }) => {
-  // T1 is the southernmost tower and T2 lies to its north (-z), so "facing away from T2" means normal z > 0.
-  // Only legRing('T1', ...) points are ever used: no charge or rocket is aimed at T2.
+  // A tower tips toward the side that loses its support (the notch in tree felling), so the charges facing T2 go first.
+  // The tower row is rotated about 24 degrees, so "facing T2" is computed from geometry, never from the sign of normal z:
+  // T1->T2 is the horizontal vector between the centroids of the T1 and T2 leg rings (legRing only reads geometry).
+  // No charge is placed on and no rocket is fired at T2.
   await test.step(BACKGROUND, () => game.open());
   await test.step(READY, () => game.whenReady());
   const before = await test.step('And the T2 voxel count and stats().impactCarves are recorded', async () => ({
@@ -157,17 +159,28 @@ test('MB-05 T1 falls toward T2 and smashes it with no tool used on T2', { tag: '
     impactCarves: (await game.stats()).impactCarves,
   }));
 
-  const { away, rest } = await test.step('And rings of 8 charges are available on both T1 legs, some facing away from T2 (normal z > 0)', async () => {
-    const { west, east } = await ringsOf(game, 'T1');
-    const split = splitAwayFromT2([...west, ...east]);
-    expect(split.away.length, 'legRing outward normals facing away from T2 (z > 0)').toBeGreaterThan(0);
-    return split;
-  });
-  await test.step('When the charges facing away from T2 (normal z > 0) of rings of 8 on both T1 legs are placed and detonated', async () => {
-    await game.placeCharges(away);
+  const { t1Charges, toT2 } = await test.step(
+    'And the T1->T2 direction is the horizontal vector from the centroid of the T1 leg rings to the centroid of the T2 leg rings (read-only: nothing is placed on or fired at T2)',
+    async () => {
+      const t1 = await ringsOf(game, 'T1');
+      const t2 = await ringsOf(game, 'T2');
+      const t1Charges = [...t1.west, ...t1.east];
+      return { t1Charges, toT2: horizontalDirection(t1Charges, [...t2.west, ...t2.east]) };
+    },
+  );
+  const { facing, rest } = await test.step(
+    'And the T1 charges of rings of 8 on both legs are split into those facing T2 (outward normal with a positive horizontal dot product with that direction) and the rest',
+    () => {
+      const split = splitFacing(t1Charges, toT2);
+      expect(split.facing.length, `T1 charges whose outward normal faces T2 (direction ${JSON.stringify(toT2)})`).toBeGreaterThan(0);
+      return split;
+    },
+  );
+  await test.step('When the T1 charges facing T2 are placed and detonated', async () => {
+    await game.placeCharges(facing);
     await game.detonate();
   });
-  await test.step('And the remaining charges of both rings are placed and detonated 1 s of simulated time later', async () => {
+  await test.step('And the remaining T1 charges are placed and detonated 1 s of simulated time later', async () => {
     await game.advance(1);
     await game.placeCharges(rest);
     await game.detonate();

@@ -44,15 +44,34 @@ export function rocketAtLeg(ring: ChargePoint[], leg: Leg, standoff = 25): { fro
   return { from: add(best.p, scale(n, standoff)), dir: scale(n, -1) };
 }
 
+/** Horizontal [x, z] centroid of charge points. */
+function centroidXZ(points: ChargePoint[]): [number, number] {
+  const n = points.length;
+  return [points.reduce((a, c) => a + c.p[0], 0) / n, points.reduce((a, c) => a + c.p[2], 0) / n];
+}
+
 /**
- * Charges on the side of the leg facing away from T2. T1 is the southernmost tower and T2 lies to its north (-z), so
- * "away from T2" is south, normal z > 0. A small dead band keeps charges whose normal points due east/west (z ~ 0,
- * float noise decides its sign) out of the "away" group.
+ * Horizontal unit direction [x, z] from one tower to another: from the centroid of `from`'s leg-ring points to the
+ * centroid of `to`'s. Pass the points of both legs of each tower. The MBS tower row is rotated (T2 is north-north-east of
+ * T1, not due north), so the direction comes from geometry, never from an assumed axis. legRing() only reads geometry;
+ * fetching a ring for the target tower is not a tool used on it.
  */
-export function splitAwayFromT2(points: ChargePoint[]): { away: ChargePoint[]; rest: ChargePoint[] } {
-  const away = points.filter((c) => c.n[2] > 0.1);
-  const rest = points.filter((c) => !(c.n[2] > 0.1));
-  return { away, rest };
+export function horizontalDirection(from: ChargePoint[], to: ChargePoint[]): [number, number] {
+  const [fx, fz] = centroidXZ(from);
+  const [tx, tz] = centroidXZ(to);
+  const length = Math.hypot(tx - fx, tz - fz);
+  if (!(length > 0)) throw new Error('the two leg-ring centroids coincide: no horizontal direction between the towers');
+  return [(tx - fx) / length, (tz - fz) / length];
+}
+
+/**
+ * Split charges by the side they sit on relative to `dir`: `facing` have an outward normal with a positive horizontal
+ * dot product with it, `rest` do not. A tower tips toward the side that loses its support (the notch in tree felling),
+ * so for T1 to fall onto T2 the charges facing T2 go first (dir = T1 -> T2).
+ */
+export function splitFacing(points: ChargePoint[], dir: [number, number]): { facing: ChargePoint[]; rest: ChargePoint[] } {
+  const isFacing = (c: ChargePoint) => c.n[0] * dir[0] + c.n[2] * dir[1] > 0;
+  return { facing: points.filter(isFacing), rest: points.filter((c) => !isFacing(c)) };
 }
 
 /** Horizontal (x/z) distance between two points, m. */

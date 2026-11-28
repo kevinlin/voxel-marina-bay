@@ -49,7 +49,7 @@ In-game controls: `1` rocket, `2` cutting charge, left click fires or places, th
 | MB-03 | Click to play, press `1`, fire a rocket at the west leg of T1 (the straight one) at its base. Or console: see snippet A. | HUD "destroyed" rises; `stats().destroyed` increased and `gridHash()` changed. |
 | MB-04 | Ring 8 charges (`2`, click) around each leg of T1, detonate. Or snippet B. Wait for the fall to finish (about 20 s of play). | `trackedTop('T1') < 60` and lower than before; `deckVoxelsAbove('T1') === 0` (SkyPark broken off, not hanging). |
 | MB-04b | Reload. Ring 8 charges around the west leg of T1 only, detonate. Or snippet C. Wait about 25 s. | The tower leans and falls; `trackedTop('T1') < 60`. |
-| MB-05 | Reload. Do not touch T2. Put charges around both T1 legs, the south-facing (away from T2) ones first, detonate, then place and detonate the rest. Or snippet D. | T1 falls north onto T2; `impactCarves > 0` and `towerVoxels('T2')` is lower than before. |
+| MB-05 | Reload. Do not touch T2. Put charges around both T1 legs, the ones on the side facing T2 first (T2 is north-north-east of T1), detonate, then place and detonate the rest. Or snippet D. | T1 falls toward T2; `impactCarves > 0` and `towerVoxels('T2')` is lower than before. |
 | MB-06 | Reload. Note `gridHash()` and `stats().explosions`. Fly to the north-west of MBS over the bay, face the Esplanade (two spiky domes about 700 m north-west of T2's base) and fire a rocket at it. Or snippet E. | `lastHit().backdrop === true` and the hit point is within 200 m of the Esplanade; `explosions` increased; `gridHash()` unchanged; no console errors; the domes stay standing. |
 | MB-07 | Reload. Note `gridHash()` (snippet F step 1). Ring and detonate both T1 legs; while the tower is falling press `R`. Check, wait 2 s, check again. Then repeat, pressing `R` the instant you detonate. | After every `R`: `gridHash()` equals the noted value, `stats().bodies === 0`, the bay looks exactly as it did at load; nothing reappears or falls after 2 s. |
 | MB-08 | Reload, click to play, idle 2 s, ring both T1 legs with 8 charges each, close DevTools or undock it, then run snippet G (it detonates and prints after 10 s). | `p50 <= 33.3 ms`, `p95 <= 50 ms`, `max <= 250 ms`. |
@@ -79,10 +79,12 @@ const b0 = [h.trackedTop('T1'), h.deckVoxelsAbove('T1')]; ring('T1'); h.detonate
 const c0 = h.trackedTop('T1'); ring('T1', ['west']); h.detonate(); await h.advance(25);
 [c0, h.trackedTop('T1')]
 
-// D  MB-05 (south-facing charges are normal z > 0)
+// D  MB-05: charges facing T2 first; T1->T2 comes from the leg-ring centroids (the tower row is rotated, so not "north")
 const d0 = [h.towerVoxels('T2'), h.stats().impactCarves];
-const all = ['west', 'east'].flatMap(l => h.legRing('T1', l, 8)), away = all.filter(c => c.n[2] > 0.1), rest = all.filter(c => !(c.n[2] > 0.1));
-away.forEach(c => h.placeCharge(c.p, c.n)); h.detonate(); await h.advance(1);
+const pts = t => ['west', 'east'].flatMap(l => h.legRing(t, l, 8)), mid = ps => [0, 2].map(k => ps.reduce((a, c) => a + c.p[k], 0) / ps.length);
+const t1 = pts('T1'), [m1, m2] = [mid(t1), mid(pts('T2'))], dir = [m2[0] - m1[0], m2[1] - m1[1]];
+const facing = t1.filter(c => c.n[0] * dir[0] + c.n[2] * dir[1] > 0), rest = t1.filter(c => !(c.n[0] * dir[0] + c.n[2] * dir[1] > 0));
+facing.forEach(c => h.placeCharge(c.p, c.n)); h.detonate(); await h.advance(1);
 rest.forEach(c => h.placeCharge(c.p, c.n)); h.detonate(); await h.advance(30);
 [d0, [h.towerVoxels('T2'), h.stats().impactCarves]]
 

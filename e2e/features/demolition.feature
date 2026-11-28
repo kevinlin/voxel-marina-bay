@@ -57,13 +57,16 @@ Feature: Players knock down a breakable Marina Bay Sands inside a static Marina 
 
   @MB-05
   Scenario: MB-05 T1 falls toward T2 and smashes it with no tool used on T2
-    # T1 is the southernmost tower and T2 lies to its north (-z), so "facing away from T2" means normal z > 0.
-    # Only legRing('T1', ...) points are ever used: no charge or rocket is aimed at T2.
+    # A tower tips toward the side that loses its support (the notch in tree felling), so the charges facing T2 go first.
+    # The tower row is rotated about 24 degrees, so "facing T2" is computed from geometry, never from the sign of normal z:
+    # T1->T2 is the horizontal vector between the centroids of the T1 and T2 leg rings (legRing only reads geometry).
+    # No charge is placed on and no rocket is fired at T2.
     Given the game is ready
     And the T2 voxel count and stats().impactCarves are recorded
-    And rings of 8 charges are available on both T1 legs, some facing away from T2 (normal z > 0)
-    When the charges facing away from T2 (normal z > 0) of rings of 8 on both T1 legs are placed and detonated
-    And the remaining charges of both rings are placed and detonated 1 s of simulated time later
+    And the T1->T2 direction is the horizontal vector from the centroid of the T1 leg rings to the centroid of the T2 leg rings (read-only: nothing is placed on or fired at T2)
+    And the T1 charges of rings of 8 on both legs are split into those facing T2 (outward normal with a positive horizontal dot product with that direction) and the rest
+    When the T1 charges facing T2 are placed and detonated
+    And the remaining T1 charges are placed and detonated 1 s of simulated time later
     And the simulation advances until T2 has lost voxels and impactCarves has risen (at most 45 s)
     Then stats().impactCarves is greater than 0
     And towerVoxels('T2') is lower than before
