@@ -1,0 +1,469 @@
+import type { Audio, SfxName } from '../audio/audio';
+import { project } from '../geo/project';
+import { Tools, toolsHookPart, type ExplosionEvent, type ToolSim, type ToolsOptions } from './tools';
+import type { Particles } from '../fx/particles';
+import { debrisHookPart, type Debris } from '../sim/debris';
+import type { CarvedReply, SimClient, Stale } from '../sim/client';
+import type { StaticColliders } from '../sim/static-colliders';
+import type { Hud } from '../ui/hud';
+import type { CarveShape, ChunkUpdate, Island, Landmark, MarinaTestHook, Vec3 } from '../types';
+import { SparseGrid } from '../voxel/grid';
+import { M } from '../voxel/materials';
+import { VoxelWriter } from '../voxel/writer';
+import { createHook } from './hook';
+import type { GameLoop } from './loop';
+import type { Aabb } from './raycast';
+
+/** Sound and effect thresholds. Masses are the Island/material density sums (about 2.4 per concrete voxel). */
+export const SOUND = {
+  /** Carves that remove at least this many voxels play crumble_large, smaller ones crumble_small. */
+  crumbleLargeVoxels: 200,
+  /** An island at least this heavy groans (about 2,000 voxels = 250 m3 of concrete). */
+  groanMass: 5_000,
+  /** An island at least this heavy also rumbles (about 20,000 voxels = 2,500 m3). */
+  rumbleMass: 50_000,
+  /** Splash energy (0.5 m v^2, mass in density units) from which splash_large plays. */
+  splashLargeEnergy: 50_000,
+  /** Rocket impacts farther than this from the listener play explosion_far. */
+  farDistance: 150,
+  /** The same sound is not started twice within this much simulated time. */
+  minGapSeconds: 0.12,
+} as const;
+
+/** Main-thread time one collider-building slice may use before it gives the thread back. */
+const COLLIDER_SLICE_MS = 8;
+/** An island that takes this long to spawn is reported with console.info. */
+const SLOW_SPAWN_MS = 50;
+
+export type ParticlesLike = Pick<Particles, 'explosion' | 'carve' | 'glass' | 'handleEvent' | 'clear'>;
+export type AudioLike = Pick<Audio, 'play' | 'stopAll'>;
+export type HudLike = Pick<Hud, 'addDamage' | 'reset' | 'setCharges' | 'destroyed' | 'bill'>;
+export type SimClientLike = Pick<SimClient, 'mirror' | 'gen' | 'carve' | 'reset' | 'pending' | 'onChunks' | 'hash'>;
+type DebrisEvent = Parameters<Debris['onEvent']>[0] extends (e: infer E) => void ? E : never;
+
+export interface GameDeps {
+  client: SimClientLike;
+  meshes: { apply(updates: ChunkUpdate[]): void; drawCalls(): number };
+  statics: Pick<StaticColliders, 'applyChunks' | 'clear'>;
+  debris: Debris;
+  particles: ParticlesLike;
+  audio: AudioLike;
+  hud: HudLike;
+  /** Where the player's ears are (the camera), metres. */
+  listener(): Vec3;
+  /**
+   * Tool options without `sim`, `onExplosion` and `onError`, which the game supplies. Read lazily through the
+   * prototype chain, so a getter (`get backdrop() { ... }`) can hand over an index that is finished later.
+   */
+  tools: Omit<ToolsOptions, 'sim' | 'onExplosion' | 'onError'>;
+  backdropTiles?(): { loaded: number; expected: number };
+}
+
+type CarveCause = Parameters<SimClientLike['carve']>[1];
+
+function byMaterial(data: Uint8Array): Record<number, number> {
+  const out: Record<number, number> = {};
+  for (let i = 0; i < data.length; i++) {
+    const m = data[i];
+    if (m) out[m] = (out[m] ?? 0) + 1;
+  }
+  return out;
+}
+
+function centroid(shapes: CarveShape[]): Vec3 {
+  const sum: Vec3 = [0, 0, 0];
+  for (const s of shapes) for (let i = 0; i < 3; i++) sum[i] += s.c[i];
+  return shapes.length ? [sum[0] / shapes.length, sum[1] / shapes.length, sum[2] / shapes.length] : sum;
+}
+
+const yieldThread = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+
+/**
+ * Everything that connects the finished modules: sim client replies to meshes, static colliders, debris, HUD, particles
+ * and audio, and the carve requests of tools and debris impacts back to the sim client. Holds no DOM and no renderer,
+ * so it runs under Vitest with fakes for the presentation parts.
+ */
+export class Game {
+  readonly tools: Tools;
+  readonly debris: Debris;
+  readonly client: SimClientLike;
+  /** What the tools carve through: submits to the sim client and applies the reply (meshes follow via onChunks). */
+  readonly sim: ToolSim;
+  readonly metrics = { worstSpawnMs: 0, worstStepMs: 0, worstChunksMs: 0, islands: 0 };
+  /** Simulated seconds stepped so far. */
+  simTime = 0;
+
+  private readonly deps: GameDeps;
+  private readonly inflight = new Set<Promise<unknown>>();
+  private impactBuffer: CarveShape[] = [];
+  private impactBusy = false;
+  private bulk = true; // until loadColliders() has finished the first time, chunk updates only collect keys
+  private readonly pending = new Set<number>();
+  private resetting: Promise<void> | undefined;
+  private version = 0;
+  private counted = { version: -1, voxels: 0 };
+  private readonly lastSfx = new Map<SfxName, number>();
+  private shownCharges = -1;
+
+  constructor(deps: GameDeps) {
+    this.deps = deps;
+    this.client = deps.client;
+    this.debris = deps.debris;
+    this.sim = {
+      mirror: deps.client.mirror,
+      carve: (shapes, cause) => this.submit(shapes, cause),
+    };
+    // prototype chain, not a spread: a getter in deps.tools must stay lazy
+    const opts = Object.create(deps.tools) as ToolsOptions;
+    opts.sim = this.sim;
+    opts.onExplosion = (e) => this.onExplosion(e);
+    opts.onError = (err) => console.error('[marina] carve request failed', err);
+    this.tools = new Tools(opts);
+
+    deps.client.onChunks((updates) => this.onChunks(updates));
+    deps.debris.onEvent((e) => this.onDebrisEvent(e));
+  }
+
+  // ---- stepping ----------------------------------------------------------------------------------------------------
+
+  /** One fixed simulation step: rockets, debris physics, and the impact carves that physics produced. */
+  step(dt: number): void {
+    this.simTime += dt;
+    this.tools.update(dt);
+    const t0 = performance.now();
+    const shapes = this.debris.step(dt);
+    this.metrics.worstStepMs = Math.max(this.metrics.worstStepMs, performance.now() - t0);
+    if (shapes.length) this.impactBuffer.push(...shapes);
+    this.flushImpacts();
+    const charges = this.tools.charges().length;
+    if (charges !== this.shownCharges) {
+      this.shownCharges = charges;
+      this.deps.hud.setCharges(charges);
+    }
+  }
+
+  /** True while a carve request or its reply handling is outstanding. */
+  busy(): boolean {
+    return this.inflight.size > 0;
+  }
+
+  /** Resolves when no carve request or reply handling is outstanding (including ones started while waiting). */
+  async settled(): Promise<void> {
+    while (this.inflight.size > 0) await Promise.allSettled([...this.inflight]);
+  }
+
+  /** Player left click: rocket launch, or a charge on the surface under the crosshair. */
+  use(tool: 'rocket' | 'charge', origin: Vec3, dir: Vec3): void {
+    if (tool === 'rocket') {
+      this.tools.use('rocket', origin, dir);
+      this.sfx('rocket_launch', origin);
+    } else if (this.tools.use('charge', origin, dir)) {
+      const placed = this.tools.charges().at(-1);
+      this.sfx('charge_place', placed?.p);
+    }
+  }
+
+  /** G: fire every placed charge as one batch. */
+  detonate(): void {
+    void this.tools.detonate();
+  }
+
+  // ---- carve replies -----------------------------------------------------------------------------------------------
+
+  private track<T>(p: Promise<T>): Promise<T> {
+    this.inflight.add(p);
+    const done = () => void this.inflight.delete(p);
+    p.then(done, done);
+    return p;
+  }
+
+  private submit(shapes: CarveShape[], cause: CarveCause): Promise<CarvedReply | Stale> {
+    const gen = this.client.gen;
+    return this.track(
+      this.client.carve(shapes, cause).then((r) => {
+        if (!('stale' in r) && gen === this.client.gen && r.gen === this.client.gen) this.handleReply(r, shapes, cause);
+        return r;
+      }),
+    );
+  }
+
+  /** Impact carves of one or more frames go out as one batch; while one is in flight the next frames' carves collect. */
+  private flushImpacts(): void {
+    if (this.impactBusy || this.impactBuffer.length === 0) return;
+    const batch = this.impactBuffer;
+    this.impactBuffer = [];
+    this.impactBusy = true;
+    this.track(
+      this.submit(batch, 'impact')
+        .catch((err) => console.error('[marina] impact carve failed', err))
+        .finally(() => {
+          this.impactBusy = false;
+          this.flushImpacts();
+        }),
+    );
+  }
+
+  /** A fresh (current generation) carved reply: damage, effects, sounds, and the islands it released. */
+  handleReply(reply: CarvedReply, shapes: CarveShape[], cause: CarveCause): void {
+    const { result } = reply;
+    this.deps.hud.addDamage(result.byMaterial);
+    const at = centroid(shapes);
+    if (cause === 'impact') {
+      for (const s of shapes) this.deps.particles.carve(s.c, s.kind === 'sphere' ? s.r : s.width / 2);
+    }
+    if (result.removed > 0) {
+      this.sfx(result.removed >= SOUND.crumbleLargeVoxels ? 'crumble_large' : 'crumble_small', at);
+    }
+    const glass = result.byMaterial[M.Glass] ?? 0;
+    if (glass > 0) {
+      this.deps.particles.glass(at, Math.min(1, glass / 400));
+      this.sfx('glass_shatter', at);
+    }
+    this.spawnIslands(reply.islands);
+  }
+
+  /** Islands the worker cut out of the grid become bodies. Their voxels count as destroyed here, once. */
+  spawnIslands(islands: Island[]): void {
+    let heaviest: Island | undefined;
+    for (const island of islands) {
+      this.deps.hud.addDamage(byMaterial(island.data));
+      const t0 = performance.now();
+      this.debris.spawn(island); // Debris tags the body with the tower it came from (>150 m inside a footprint)
+      const ms = performance.now() - t0;
+      this.metrics.islands++;
+      this.metrics.worstSpawnMs = Math.max(this.metrics.worstSpawnMs, ms);
+      if (ms >= SLOW_SPAWN_MS) {
+        console.info(`[marina] spawning an island of ${island.data.reduce((n, m) => n + (m ? 1 : 0), 0)} voxels took ${ms.toFixed(0)} ms`);
+      }
+      if (!heaviest || island.mass > heaviest.mass) heaviest = island;
+    }
+    if (heaviest && heaviest.mass >= SOUND.groanMass) this.sfx('steel_groan', heaviest.com);
+    if (heaviest && heaviest.mass >= SOUND.rumbleMass) this.sfx('collapse_rumble', heaviest.com);
+  }
+
+  // ---- events ------------------------------------------------------------------------------------------------------
+
+  private onExplosion(e: ExplosionEvent): void {
+    this.deps.particles.explosion(e.p, e.radius);
+    if (e.kind === 'charge') {
+      this.sfx('charge_detonate', e.p);
+      return;
+    }
+    const l = this.deps.listener();
+    const dist = Math.hypot(e.p[0] - l[0], e.p[1] - l[1], e.p[2] - l[2]);
+    this.sfx(dist > SOUND.farDistance ? 'explosion_far' : 'explosion_near', e.p);
+  }
+
+  private onDebrisEvent(e: DebrisEvent): void {
+    this.deps.particles.handleEvent(e);
+    if (e.kind === 'shatter') this.sfx('glass_shatter', e.p);
+    else if (e.kind === 'splash') this.sfx(e.energy >= SOUND.splashLargeEnergy ? 'splash_large' : 'splash_small', e.p);
+  }
+
+  private sfx(name: SfxName, p?: Vec3, gain?: number): void {
+    const last = this.lastSfx.get(name);
+    if (last !== undefined && this.simTime - last < SOUND.minGapSeconds) return;
+    this.lastSfx.set(name, this.simTime);
+    this.deps.audio.play(name, p, gain);
+  }
+
+  // ---- chunks and colliders ----------------------------------------------------------------------------------------
+
+  private onChunks(updates: ChunkUpdate[]): void {
+    const t0 = performance.now();
+    this.version++;
+    this.deps.meshes.apply(updates);
+    const keys = updates.map((u) => u.key);
+    if (this.bulk) for (const k of keys) this.pending.add(k);
+    else this.deps.statics.applyChunks(this.deps.client.mirror, keys);
+    const ms = performance.now() - t0;
+    if (!this.bulk) this.metrics.worstChunksMs = Math.max(this.metrics.worstChunksMs, ms);
+    if (!this.bulk && ms >= SLOW_SPAWN_MS) console.info(`[marina] applying ${updates.length} chunk updates took ${ms.toFixed(0)} ms`);
+  }
+
+  /**
+   * Builds the static colliders for every chunk of the mirror (and any chunk that changes meanwhile), in slices so the
+   * page keeps drawing. Chunk updates arriving during this call are queued and built before it returns.
+   */
+  async loadColliders(): Promise<void> {
+    this.bulk = true;
+    const mirror = this.deps.client.mirror;
+    for (const k of mirror.chunkKeys()) this.pending.add(k);
+    let sliceStart = performance.now();
+    while (this.pending.size > 0) {
+      const key = this.pending.values().next().value as number;
+      this.pending.delete(key);
+      this.deps.statics.applyChunks(mirror, [key]);
+      if (performance.now() - sliceStart >= COLLIDER_SLICE_MS) {
+        await yieldThread();
+        sliceStart = performance.now();
+      }
+    }
+    this.bulk = false; // same turn as the empty check above: no chunk update can slip in between
+  }
+
+  // ---- reset -------------------------------------------------------------------------------------------------------
+
+  /** R: the world as it was at load. Late replies of the old generation cannot bring anything back. */
+  reset(): Promise<void> {
+    if (!this.resetting) {
+      this.resetting = this.doReset().finally(() => {
+        this.resetting = undefined;
+      });
+    }
+    return this.resetting;
+  }
+
+  private async doReset(): Promise<void> {
+    this.bulk = true;
+    this.pending.clear();
+    this.impactBuffer = [];
+    this.tools.reset();
+    this.debris.clear();
+    this.deps.particles.clear();
+    this.deps.audio.stopAll();
+    this.deps.hud.reset();
+    this.lastSfx.clear();
+    this.shownCharges = -1;
+    await this.deps.client.reset(); // bumps the generation first: queued and in-flight carves settle as stale
+    this.debris.clear();
+    this.deps.statics.clear();
+    await this.loadColliders();
+  }
+
+  // ---- stats -------------------------------------------------------------------------------------------------------
+
+  /** The base of `stats()`; the debris part adds `bodies` and `impactCarves`. */
+  readStats = (): ReturnType<MarinaTestHook['stats']> => {
+    if (this.counted.version !== this.version) {
+      this.counted = { version: this.version, voxels: this.deps.client.mirror.count() };
+    }
+    return {
+      destroyed: this.deps.hud.destroyed,
+      bill: this.deps.hud.bill,
+      bodies: this.debris.count(),
+      voxels: this.counted.voxels,
+      explosions: this.tools.explosions(),
+      impactCarves: this.debris.impactCarves(),
+      zoneDrawCalls: this.deps.meshes.drawCalls(),
+      backdropTiles: this.deps.backdropTiles?.() ?? { loaded: 0, expected: 0 },
+    };
+  };
+}
+
+// ---- readiness and the hook ------------------------------------------------------------------------------------------
+
+export interface Readiness {
+  readonly ready: Promise<void>;
+  /** ms since navigation start, set by the first resolve(). */
+  readonly readyAt: number;
+  /** Call once zone meshes and every backdrop tile are uploaded and pointer input is enabled. */
+  resolve(): void;
+}
+
+export function createReadiness(now: () => number = () => performance.now()): Readiness {
+  let readyAt = 0;
+  let done = false;
+  let release!: () => void;
+  const ready = new Promise<void>((r) => (release = r));
+  return {
+    ready,
+    get readyAt() {
+      return readyAt;
+    },
+    resolve() {
+      if (done) return;
+      done = true;
+      readyAt = now();
+      release();
+    },
+  };
+}
+
+/**
+ * `window.__marina`: exists from the start (so a test can await `ready` while the world loads), and `wire()` adds the
+ * tool, debris and game parts once the game exists. Until then every other method throws "not wired".
+ */
+export function createGameHook(readiness: Readiness): { hook: MarinaTestHook; wire(game: Game, loop: GameLoop): void } {
+  const parts: Partial<MarinaTestHook>[] = [
+    {
+      ready: readiness.ready,
+      get readyAt() {
+        return readiness.readyAt;
+      },
+    },
+  ];
+  const hook = createHook(parts);
+  return {
+    hook,
+    wire(game, loop) {
+      parts.push(
+        toolsHookPart(game.tools),
+        // stats: the game's counters plus the debris part's `bodies` and `impactCarves`
+        debrisHookPart(game.debris, () => game.client.mirror, game.readStats),
+        {
+          advance: (seconds) => loop.advance(seconds),
+          reset: () => game.reset(),
+          frameTimes: () => loop.frameTimes(),
+          gridHash: () => game.client.hash(),
+        },
+      );
+    },
+  };
+}
+
+// ---- backdrop landmark collision -------------------------------------------------------------------------------------
+
+const LANDMARK_HALF = 700; // as in world/backdrop.ts: a landmark grid only allocates the chunks it touches
+const LANDMARK_Y: [number, number] = [-8, 260];
+
+/**
+ * Collision boxes for the backdrop's hand-built landmarks (rockets and the player cannot see their voxels: the backdrop
+ * worker meshes and discards them). Each landmark is rebuilt once on this thread and reduced to one box per `cell` x
+ * `cell` metre column, spanning that column's lowest to highest voxel, so a long sparse landmark (a bridge) does not
+ * become one huge box. `yieldBetween` runs after each landmark so loading keeps going.
+ */
+export async function landmarkBoxes(
+  landmarks: Landmark[],
+  opts: { cell?: number; yieldBetween?: () => Promise<void> } = {},
+): Promise<Aabb[]> {
+  const cell = opts.cell ?? 4;
+  const wait = opts.yieldBetween ?? yieldThread;
+  const boxes: Aabb[] = [];
+  for (const l of landmarks) {
+    const vs = 1;
+    const [x, z] = project(l.placement.lat, l.placement.lon);
+    const origin: Vec3 = [Math.floor(x) - LANDMARK_HALF, LANDMARK_Y[0], Math.floor(z) - LANDMARK_HALF];
+    const grid = new SparseGrid(vs, origin, [2 * LANDMARK_HALF / vs, (LANDMARK_Y[1] - LANDMARK_Y[0]) / vs, 2 * LANDMARK_HALF / vs]);
+    l.build(new VoxelWriter(grid, [x, 0, z], l.placement.rotY));
+    // column -> [x0, x1, z0, z1, y0, y1] in voxel indices
+    const columns = new Map<number, [number, number, number, number, number, number]>();
+    for (const key of grid.chunkKeys()) {
+      const [cx, cy, cz] = grid.unkey(key);
+      const data = grid.getChunk(cx, cy, cz)!;
+      for (let lz = 0; lz < 32; lz++) for (let ly = 0; ly < 32; ly++) for (let lx = 0; lx < 32; lx++) {
+        if (!data[lx + (ly << 5) + (lz << 10)]) continue;
+        const ix = cx * 32 + lx, iy = cy * 32 + ly, iz = cz * 32 + lz;
+        const col = Math.floor(ix / cell) * 4096 + Math.floor(iz / cell);
+        const c = columns.get(col);
+        if (!c) columns.set(col, [ix, ix, iz, iz, iy, iy]);
+        else {
+          if (ix < c[0]) c[0] = ix;
+          if (ix > c[1]) c[1] = ix;
+          if (iz < c[2]) c[2] = iz;
+          if (iz > c[3]) c[3] = iz;
+          if (iy < c[4]) c[4] = iy;
+          if (iy > c[5]) c[5] = iy;
+        }
+      }
+    }
+    for (const c of columns.values()) {
+      boxes.push({
+        min: [origin[0] + c[0] * vs, origin[1] + c[4] * vs, origin[2] + c[2] * vs],
+        max: [origin[0] + (c[1] + 1) * vs, origin[1] + (c[5] + 1) * vs, origin[2] + (c[3] + 1) * vs],
+      });
+    }
+    await wait();
+  }
+  return boxes;
+}
