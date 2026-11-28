@@ -8,8 +8,8 @@ import { aFrameTower, deckY, joinY, largeTower, neckBlock, span, threeTowers, to
 
 const cutY = 6;
 
-function cutLeg(grid: SparseGrid, leg: 'straight' | 'leaning', tower = 0): CarveResult {
-  const x = tower * towerPitch + towerLegX(cutY, leg);
+function cutLeg(grid: SparseGrid, leg: 'straight' | 'leaning', tower?: number): CarveResult {
+  const x = (tower ?? 0) * towerPitch + towerLegX(cutY, leg, tower === undefined ? undefined : 6);
   return carve(grid, {
     kind: 'slot', c: grid.toMetres([x + 3, cutY + 0.5, 3]), normal: [0, 0, -1],
     width: 3, depth: 3, height: 0.5,
@@ -159,6 +159,12 @@ describe('findFailures', () => {
     const tip = islands.find((island) => island.tip)?.tip;
     expect(tip).toBeDefined();
     expect(tip![2] * (leg === 'straight' ? 1 : -1)).toBeGreaterThan(0);
+    const remnant = leg === 'straight' ? 'leaning' : 'straight';
+    expect(grid.get(towerLegX(12, remnant), 12, 3)).toBe(leg === 'straight' ? M.Air : M.Concrete);
+    if (leg === 'straight') {
+      const eastLeg = islands.find((island) => island.min[1] < cutY * grid.voxelSize);
+      expect(eastLeg?.tip?.[2]).toBeGreaterThan(0);
+    }
     expectFallGap(grid, islands);
     expect(grid.count((material) => material === M.Anchor)).toBe(anchors);
     const crushed = takeCrushed(grid);

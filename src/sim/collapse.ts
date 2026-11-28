@@ -1,7 +1,7 @@
 import type { CarveResult, CarveShape, Island, Vec3 } from '../types';
 import { CHUNK, type SparseGrid } from '../voxel/grid';
 import { M, MATERIALS } from '../voxel/materials';
-import { Cells, checkSupports } from './support';
+import { Cells, checkBalance, checkSupports, type VoxelRun as Run } from './support';
 
 export type { CarveResult, CarveShape, Island } from '../types';
 
@@ -96,8 +96,6 @@ function expand(bounds: Region, x: number, y: number, z: number): void {
   min[2] = Math.min(min[2], z); max[2] = Math.max(max[2], z);
 }
 
-type Run = { x: number; endX: number; y: number; z: number };
-
 // A run stays in one chunk row, matching both the grid and island memory layout.
 function removeIsland(grid: SparseGrid, runs: Run[], tip?: Vec3): Island {
   const bounds: Region = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
@@ -128,12 +126,16 @@ function removeIsland(grid: SparseGrid, runs: Run[], tip?: Vec3): Island {
     const lz = z - z0;
     const dest = x - x0 + width * (ly + height * lz);
     let rowMass = 0;
-    for (let i = 0; i < length; i++) {
-      const material = chunk[start + i];
-      const weight = MATERIALS[material].density;
-      data[dest + i] = material;
+    for (let first = 0; first < length;) {
+      const material = chunk[start + first];
+      let end = first + 1;
+      while (end < length && chunk[start + end] === material) end++;
+      const weight = (end - first) * MATERIALS[material].density;
+      if (end === first + 1) data[dest + first] = material;
+      else data.fill(material, dest + first, dest + end);
       rowMass += weight;
-      mx += (x - x0 + i + 0.5) * weight;
+      mx += (x - x0 + (first + end) / 2) * weight;
+      first = end;
     }
     mass += rowMass;
     my += (ly + 0.5) * rowMass;
@@ -163,6 +165,15 @@ class GroundSearch {
   constructor(private readonly cells: Cells) {}
 
   detach(seed: number): Island | undefined {
+    const runs = this.walk(seed);
+    if (runs) return removeIsland(this.cells.grid, runs);
+  }
+
+  anchoredComponent(seed: number): Run[] | undefined {
+    return this.walk(seed, 1_500_000);
+  }
+
+  private walk(seed: number, limit?: number): Run[] | undefined {
     const { grid } = this.cells;
     const [width, height, depth] = grid.dims;
     const [x, y, z] = this.cells.point(seed);
@@ -175,8 +186,10 @@ class GroundSearch {
     const discovered: SearchedRun[] = [];
     const stack: SearchedRun[] = [];
     let grounded = false;
+    let stopped = false;
+    let voxels = 0;
     const visit = (x: number, endX: number, y: number, z: number) => {
-      if (grounded || x < 0 || x >= width || y < 0 || y >= height || z < 0 || z >= depth) return;
+      if (stopped || x < 0 || x >= width || y < 0 || y >= height || z < 0 || z >= depth) return;
       const cx = Math.floor(x / CHUNK);
       const chunk = grid.getChunk(cx, Math.floor(y / CHUNK), Math.floor(z / CHUNK));
       if (!chunk) return;
@@ -191,6 +204,7 @@ class GroundSearch {
       let queued = marks?.queued[row] ?? 0;
       if ((range & (marks?.grounded[row] ?? 0)) !== 0) {
         grounded = true;
+        stopped = true;
         return;
       }
       if ((range & ~queued) === 0) return;
@@ -199,7 +213,11 @@ class GroundSearch {
         const material = chunk[offset + i];
         if (material === M.Anchor) {
           grounded = true;
-          return;
+          if (limit === undefined) {
+            stopped = true;
+            return;
+          }
+          continue;
         }
         if (material === M.Air) continue;
         if (!marks) {
@@ -216,13 +234,17 @@ class GroundSearch {
         const run = { x: chunkX + start, endX: chunkX + end, y, z, marks, row, mask };
         discovered.push(run);
         stack.push(run);
+        if (limit !== undefined && (voxels += end - start + 1) > limit) {
+          stopped = true;
+          return;
+        }
         i = end;
       }
     };
 
     visit(x, x, y, z);
     // Down is pushed last and visited first, so a stable pillar usually only needs a vertical path.
-    while (stack.length && !grounded) {
+    while (stack.length && !stopped) {
       const { x, endX, y, z } = stack.pop()!;
       visit(x - 1, x - 1, y, z);
       visit(endX + 1, endX + 1, y, z);
@@ -231,11 +253,10 @@ class GroundSearch {
       visit(x, endX, y + 1, z);
       visit(x, endX, y - 1, z);
     }
-    if (grounded) {
+    if (grounded || limit !== undefined) {
       for (const { marks, row, mask } of discovered) marks.grounded[row] |= mask;
-    } else if (discovered.length) {
-      return removeIsland(grid, discovered);
     }
+    if (discovered.length && (limit === undefined ? !grounded : grounded && !stopped)) return discovered;
   }
 }
 
@@ -266,29 +287,11 @@ function* regionCells(cells: Cells, { min, max }: Region): Iterable<number> {
   }
 }
 
-/** Removes loose bodies. Island min/COM are in metres and size is in voxels. */
-export function findFailures(grid: SparseGrid, region: Region): Island[] {
-  const cells = new Cells(grid);
-  const islands: Island[] = [];
-  const damage = damageByGrid.get(grid);
-  const search = new GroundSearch(cells);
-  const detach = (seed: number) => {
-    const island = search.detach(seed);
-    if (island) islands.push(island);
-  };
-  for (const seed of regionCells(cells, region)) detach(seed);
-  if (!damage?.pending.size) return islands;
-  for (const cut of damage.pending) {
-    if (cells.point(cut).some((n, i) => n < region.min[i] || n > region.max[i])) cells.around(cut, detach);
-  }
-
-  const { falling, tips } = checkSupports(cells, damage.pending, damage.scars);
-  damage.pending.clear();
-  if (!falling.size) return islands;
-
+function release(cells: Cells, falling: Map<number, boolean>, tips: Map<number, Vec3>, islands: Island[], crushLayers: number): Set<number> {
+  const { grid } = cells;
   const edges = new Set<number>();
   const tally: Crushed = crushedByGrid.get(grid) ?? { removed: 0, byMaterial: {} };
-  const crushDepth = Math.ceil(2 / grid.voxelSize) * cells.layer;
+  const crushDepth = crushLayers * cells.layer;
   const rememberStanding = (cell: number) => {
     if (!falling.has(cell) && cells.material(cell) > M.Anchor) edges.add(cell);
   };
@@ -338,11 +341,63 @@ export function findFailures(grid: SparseGrid, region: Region): Island[] {
     islands.push(removeIsland(grid, runs, tips.get(tipCell)));
   }
   if (tally.removed > 0) crushedByGrid.set(grid, tally);
-  // A mechanical break can invalidate cached anchor paths along its new edges.
-  const afterBreak = new GroundSearch(cells);
+  return edges;
+}
+
+function findUnbalanced(cells: Cells, edges: Set<number>, crushLayers: number) {
+  const search = new GroundSearch(cells);
+  const falling = new Map<number, boolean>();
+  const tips = new Map<number, Vec3>();
   for (const seed of edges) {
-    const island = afterBreak.detach(seed);
+    const runs = search.anchoredComponent(seed);
+    if (!runs) continue;
+    const balance = checkBalance(cells.grid, runs, crushLayers);
+    if (!balance) continue;
+    for (const { x, endX, y, z } of runs) {
+      if (y < balance.releaseY) continue;
+      const start = cells.index(x, y, z);
+      tips.set(start, balance.tip);
+      for (let p = start; p <= start + endX - x; p++) falling.set(p, false);
+    }
+  }
+  return { falling, tips };
+}
+
+function detachLoose(cells: Cells, edges: Iterable<number>, islands: Island[]): void {
+  const search = new GroundSearch(cells);
+  for (const seed of edges) {
+    const island = search.detach(seed);
     if (island) islands.push(island);
+  }
+}
+
+/** Removes loose bodies. Island min/COM are in metres and size is in voxels. */
+export function findFailures(grid: SparseGrid, region: Region): Island[] {
+  const cells = new Cells(grid);
+  const islands: Island[] = [];
+  const damage = damageByGrid.get(grid);
+  const search = new GroundSearch(cells);
+  const detach = (seed: number) => {
+    const island = search.detach(seed);
+    if (island) islands.push(island);
+  };
+  for (const seed of regionCells(cells, region)) detach(seed);
+  if (!damage?.pending.size) return islands;
+  for (const cut of damage.pending) {
+    if (cells.point(cut).some((n, i) => n < region.min[i] || n > region.max[i])) cells.around(cut, detach);
+  }
+
+  const { falling, tips } = checkSupports(cells, damage.pending, damage.scars);
+  damage.pending.clear();
+  if (!falling.size) return islands;
+
+  const crushLayers = Math.ceil(2 / grid.voxelSize);
+  const edges = release(cells, falling, tips, islands, crushLayers);
+  detachLoose(cells, edges, islands);
+  const unbalanced = findUnbalanced(cells, edges, crushLayers);
+  if (unbalanced.falling.size) {
+    const newEdges = release(cells, unbalanced.falling, unbalanced.tips, islands, crushLayers);
+    detachLoose(cells, newEdges, islands);
   }
   return islands;
 }

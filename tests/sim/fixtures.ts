@@ -35,16 +35,16 @@ export const joinY = 41;
 export const deckY = 61;
 export const towerPitch = 32;
 
-export function towerLegX(y: number, leg: 'straight' | 'leaning'): number {
-  return leg === 'straight' ? 2 : 14 - Math.floor(Math.max(0, y - 1) * 6 / 39);
+export function towerLegX(y: number, leg: 'straight' | 'leaning', lean = 16): number {
+  return leg === 'straight' ? 2 : 8 + lean - Math.floor(Math.max(0, y - 1) * lean / 39);
 }
 
-function tower(writer: VoxelWriter): void {
+function tower(writer: VoxelWriter, lean?: number): void {
   for (const leg of ['straight', 'leaning'] as const) {
-    const x = towerLegX(1, leg);
+    const x = towerLegX(1, leg, lean);
     box(writer, [x, 0, 3], [x + 6, 1, 9], M.Anchor);
     for (let y = 1; y < joinY; y++) {
-      const x = towerLegX(y, leg);
+      const x = towerLegX(y, leg, lean);
       box(writer, [x, y, 3], [x + 6, y + 1, 9], M.Concrete);
     }
   }
@@ -52,7 +52,7 @@ function tower(writer: VoxelWriter): void {
 }
 
 export function aFrameTower(): SparseGrid {
-  const grid = new SparseGrid(voxel, [0, 0, 0], [24, 64, 14]);
+  const grid = new SparseGrid(voxel, [0, 0, 0], [32, 64, 14]);
   tower(new VoxelWriter(grid));
   return grid;
 }
@@ -60,7 +60,7 @@ export function aFrameTower(): SparseGrid {
 export function threeTowers(): SparseGrid {
   const grid = new SparseGrid(voxel, [0, 0, 0], [100, 65, 14]);
   const writer = new VoxelWriter(grid);
-  for (let i = 0; i < 3; i++) tower(writer.at([i * towerPitch * voxel, 0, 0]));
+  for (let i = 0; i < 3; i++) tower(writer.at([i * towerPitch * voxel, 0, 0]), 6);
   box(writer, [2, deckY, 2], [2 * towerPitch + 14 + 20, deckY + 3, 10], M.Steel);
   return grid;
 }

@@ -9,10 +9,27 @@ import { createSimCore } from '../../src/sim/sim.worker';
 import { StaticColliders } from '../../src/sim/static-colliders';
 import type { CarveShape, Footprint, FromSim, GroundData } from '../../src/types';
 import { SparseGrid } from '../../src/voxel/grid';
+import { inFootprint } from '../../src/world/registry';
 import { buildZone } from '../../src/world/zone';
 
 const footprints = JSON.parse(readFileSync('public/data/buildings.json', 'utf8')) as Footprint[];
 const ground = JSON.parse(readFileSync('public/data/ground.json', 'utf8')) as GroundData;
+const t1 = footprints.find(({ name }) => name === 'Marina Bay Sands Tower 1')!;
+
+function standingAbove90(grid: SparseGrid): () => boolean {
+  const xs = t1.outer.map(([x]) => x), zs = t1.outer.map(([, z]) => z);
+  const [x0, y0, z0] = grid.toVoxel([Math.min(...xs), 90, Math.min(...zs)]);
+  const [x1, , z1] = grid.toVoxel([Math.max(...xs), 90, Math.max(...zs)]);
+  const columns: [number, number][] = [];
+  for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
+    const [wx, , wz] = grid.toMetres([x + 0.5, 0, z + 0.5]);
+    if (inFootprint(t1, wx, wz)) columns.push([x, z]);
+  }
+  return () => columns.some(([x, z]) => {
+    for (let y = grid.dims[1] - 1; y >= y0; y--) if (grid.get(x, y, z)) return true;
+    return false;
+  });
+}
 
 async function runTowerFall(legs: ('west' | 'east')[], seconds: number, delay = 0) {
   await RAPIER.init();
@@ -25,12 +42,17 @@ async function runTowerFall(legs: ('west' | 'east')[], seconds: number, delay = 
   let spawnMs = 0;
   let firstTowerStep = 1;
   let mirror: SparseGrid;
+  let hasStandingAbove90: () => boolean;
+  let firstGridAtOrBelow90: number | undefined;
   let step = 0;
   let pending: { reply: FromSim; transfer?: ArrayBuffer[]; due: number } | undefined;
   const apply = (reply: FromSim, transfer?: ArrayBuffer[]) => {
     for (const { key, data } of reply.chunks) mirror.setChunk(...mirror.unkey(key), data);
     statics.applyChunks(mirror, mirror.takeDirty());
     if (reply.t !== 'carved') return;
+    if (legs.length === 1 && firstGridAtOrBelow90 === undefined && !hasStandingAbove90()) {
+      firstGridAtOrBelow90 = step / 60;
+    }
     for (const island of reply.islands) {
       const t0 = performance.now();
       debris.spawn(island);
@@ -52,7 +74,10 @@ async function runTowerFall(legs: ('west' | 'east')[], seconds: number, delay = 
   const core = createSimCore({
     build: (zone) => buildZone(footprints, zone),
     post: (reply, transfer) => {
-      if (reply.t === 'ready') mirror = new SparseGrid(core.grid.voxelSize, core.grid.origin, core.grid.dims);
+      if (reply.t === 'ready') {
+        mirror = new SparseGrid(core.grid.voxelSize, core.grid.origin, core.grid.dims);
+        hasStandingAbove90 = standingAbove90(mirror);
+      }
       if (reply.t === 'carved' && delay > 0) pending = { reply, transfer, due: step + delay };
       else apply(reply, transfer);
     },
@@ -97,7 +122,7 @@ async function runTowerFall(legs: ('west' | 'east')[], seconds: number, delay = 
     const top = debris.trackedTop('T1');
     return {
       voxels: mainIslandVoxels, spawnMs, firstStepMs, top, trackedTop: hook.trackedTop('T1'),
-      firstDebrisBelow60, carves: debris.impactCarves(),
+      firstDebrisBelow60, firstGridAtOrBelow90, standingAbove90: hasStandingAbove90!(), carves: debris.impactCarves(),
     };
   } finally {
     debris.clear();
@@ -119,7 +144,8 @@ it.each([0, 1, 3, 6])('drops T1 after the west-leg cut with %i steps of reply de
   console.info(`West leg, T1 after 25 s with ${delay} steps of reply delay`, result);
   expect(Number.isFinite(result.top)).toBe(true);
   expect(result.top).toBeLessThan(60);
-  // With debris below 60 m, the combined hook can only exceed 90 m due to a standing voxel.
+  expect(result.standingAbove90).toBe(false);
+  expect(result.firstGridAtOrBelow90 ?? Infinity).toBeLessThanOrEqual(25);
   expect(result.trackedTop).toBeLessThanOrEqual(90);
   expect(result.firstDebrisBelow60).toBeDefined();
 }, 150_000);

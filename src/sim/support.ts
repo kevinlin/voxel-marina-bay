@@ -1,5 +1,5 @@
-import type { Vec3 } from '../types';
-import type { SparseGrid } from '../voxel/grid';
+import type { Vec2, Vec3 } from '../types';
+import { CHUNK, type SparseGrid } from '../voxel/grid';
 import { M, MATERIALS } from '../voxel/materials';
 
 export class Cells {
@@ -40,6 +40,79 @@ export class Cells {
     if (cell + this.layer < this.end) visit(cell + this.layer);
     if (cell >= this.layer) visit(cell - this.layer);
   }
+}
+
+export type VoxelRun = { x: number; endX: number; y: number; z: number };
+
+function cross(a: Vec2, b: Vec2, p: Vec2): number {
+  return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+}
+
+function convexHull(points: Vec2[]): Vec2[] {
+  points.sort(([ax, az], [bx, bz]) => ax - bx || az - bz);
+  const half = (ordered: Vec2[]) => {
+    const hull: Vec2[] = [];
+    for (const p of ordered) {
+      while (hull.length > 1 && cross(hull[hull.length - 2], hull[hull.length - 1], p) <= 0) hull.pop();
+      hull.push(p);
+    }
+    hull.pop();
+    return hull;
+  };
+  return [...half(points), ...half(points.reverse())];
+}
+
+export function checkBalance(grid: SparseGrid, runs: VoxelRun[], crushLayers: number): { releaseY: number; tip: Vec3 } | undefined {
+  const contacts = new Map<number, Vec2>();
+  let base = -Infinity;
+  let mass = 0;
+  let mx = 0;
+  let mz = 0;
+  for (const { x, endX, y, z } of runs) {
+    const cx = Math.floor(x / CHUNK), cy = Math.floor(y / CHUNK), cz = Math.floor(z / CHUNK);
+    const chunk = grid.getChunk(cx, cy, cz)!;
+    const localY = y % CHUNK;
+    const row = CHUNK * (localY + CHUNK * (z % CHUNK));
+    const below = localY ? chunk : grid.getChunk(cx, cy - 1, cz);
+    const belowRow = CHUNK * ((localY + CHUNK - 1) % CHUNK + CHUNK * (z % CHUNK));
+    for (let col = x; col <= endX; col++) {
+      const offset = col % CHUNK;
+      const weight = MATERIALS[chunk[row + offset]].density;
+      mass += weight;
+      mx += (col + 0.5) * weight;
+      mz += (z + 0.5) * weight;
+      if (y === 0 || below?.[belowRow + offset] !== M.Anchor) continue;
+      base = Math.max(base, y);
+      const range = contacts.get(col);
+      if (range) {
+        range[0] = Math.min(range[0], z);
+        range[1] = Math.max(range[1], z + 1);
+      } else contacts.set(col, [z, z + 1]);
+    }
+  }
+  if (!contacts.size) return;
+
+  // The full anchor squares define the support polygon, including on rotated structures.
+  const hull = convexHull([...contacts].flatMap(([x, [z0, z1]]): Vec2[] => [[x, z0], [x, z1], [x + 1, z0], [x + 1, z1]]));
+  const com: Vec2 = [mx / mass, mz / mass];
+  let outside = false;
+  let distance = Infinity;
+  let dx = 0;
+  let dz = 0;
+  for (let i = 0; i < hull.length; i++) {
+    const a = hull[i], b = hull[(i + 1) % hull.length];
+    outside ||= cross(a, b, com) < 0;
+    const x = b[0] - a[0], z = b[1] - a[1];
+    const t = Math.max(0, Math.min(1, ((com[0] - a[0]) * x + (com[1] - a[1]) * z) / (x * x + z * z)));
+    const towardX = com[0] - a[0] - x * t, towardZ = com[1] - a[1] - z * t;
+    const gap = Math.hypot(towardX, towardZ);
+    if (gap >= distance) continue;
+    distance = gap;
+    dx = towardX;
+    dz = towardZ;
+  }
+  if (!outside || distance * grid.voxelSize <= 1) return;
+  return { releaseY: base + crushLayers, tip: [0.6 * dz / distance, 0, -0.6 * dx / distance] };
 }
 
 class Bearings {
