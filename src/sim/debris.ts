@@ -1,0 +1,447 @@
+import type RAPIER from '@dimforge/rapier3d-compat';
+import { Vector3, type Material, type Mesh, type Object3D } from 'three';
+import { LEVELS } from '../config';
+import type { CarveShape, Island, MarinaTestHook, Tower, Vec2, Vec3 } from '../types';
+import { CHUNK, type SparseGrid } from '../voxel/grid';
+import { MATERIALS } from '../voxel/materials';
+import { clipRingToRect, pointInRing, rectOf, ringArea } from '../world/ground';
+import { debrisBoxes, debrisMesh } from './debris-mesh';
+import { DEBRIS_BOX_GROUPS, voxelCollider, worldBounds } from './static-colliders';
+
+const BODY_LIMIT = 300;
+const CARVE_BUDGET = 6;
+const IMPACT_ENERGY = 2_500;
+const FRACTURE_ENERGY = 12_000;
+const FRACTURE_SIZE = 12; // metres along the longest axis
+const DEBRIS_VOXEL_GROUPS = (1 << 16) | 1;
+const TOWERS: Tower[] = ['T1', 'T2', 'T3'];
+
+type DebrisEvent = { kind: 'impact' | 'splash' | 'shatter'; p: Vec3; energy: number };
+type PieceData = Pick<Island, 'size' | 'voxelSize' | 'data'>;
+
+interface Piece extends PieceData {
+  body: RAPIER.RigidBody;
+  mesh: Mesh;
+  tags: Tower[];
+  mass: number;
+  volume: number;
+  radius: number;
+  wet: boolean;
+  waterVertex: number;
+  splashed: boolean;
+  center: Vector3;
+  linear: Vector3;
+  angular: Vector3;
+}
+
+interface Impact {
+  energy: number;
+  p: Vec3 | null;
+}
+
+function finite(v: RAPIER.Vector): boolean {
+  return Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
+}
+
+function inWorld(v: RAPIER.Vector): boolean {
+  return finite(v) && v.y >= -50 && v.x >= worldBounds.west && v.x <= worldBounds.east
+    && v.z >= worldBounds.north && v.z <= worldBounds.south;
+}
+
+function heightAt(mesh: Mesh, index: number): number {
+  const positions = mesh.geometry.getAttribute('position');
+  const m = mesh.matrix.elements;
+  return m[1] * positions.getX(index) + m[5] * positions.getY(index) + m[9] * positions.getZ(index) + m[13];
+}
+
+function stripGlass(island: Island, events: DebrisEvent[]): Uint8Array {
+  const shatters = (m: number) => MATERIALS[m].shatters;
+  if (!island.data.some(shatters)) return island.data;
+  const data = island.data.slice();
+  const [width, height, depth] = island.size;
+  const plane = width * height;
+  const pending: number[] = [];
+  const visit = (i: number): void => {
+    if (!shatters(data[i])) return;
+    pending.push(i);
+    data[i] = 0;
+  };
+  for (let seed = 0; seed < data.length; seed++) {
+    if (!shatters(data[seed])) continue;
+    visit(seed);
+    let count = 0, sx = 0, sy = 0, sz = 0;
+    while (pending.length) {
+      const i = pending.pop()!;
+      const x = i % width, y = Math.floor(i / width) % height, z = Math.floor(i / plane);
+      count++;
+      sx += x; sy += y; sz += z;
+      if (x > 0) visit(i - 1);
+      if (x + 1 < width) visit(i + 1);
+      if (y > 0) visit(i - width);
+      if (y + 1 < height) visit(i + width);
+      if (z > 0) visit(i - plane);
+      if (z + 1 < depth) visit(i + plane);
+    }
+    const p = [sx, sy, sz].map((sum, axis) => island.min[axis] + (sum / count + 0.5) * island.voxelSize) as Vec3;
+    events.push({ kind: 'shatter', p, energy: count });
+  }
+  return data;
+}
+
+function halfIsland(piece: PieceData, axis: number, start: number, end: number): PieceData {
+  const size = [...piece.size] as Vec3;
+  size[axis] = end - start;
+  const offset: Vec3 = [0, 0, 0];
+  offset[axis] = start;
+  const [width, height] = piece.size;
+  const data = new Uint8Array(size[0] * size[1] * size[2]);
+  for (let z = 0; z < size[2]; z++) for (let y = 0; y < size[1]; y++) {
+    const i = offset[0] + width * (y + offset[1] + height * (z + offset[2]));
+    data.set(piece.data.subarray(i, i + size[0]), size[0] * (y + size[1] * z));
+  }
+  return { size, data, voxelSize: piece.voxelSize };
+}
+
+export class Debris {
+  private readonly pieces = new Set<Piece>();
+  private readonly byCollider = new Map<number, Piece>();
+  private readonly listeners = new Set<(event: DebrisEvent) => void>();
+  private queue?: RAPIER.EventQueue;
+  private carves = 0;
+
+  constructor(
+    private readonly rapier: typeof RAPIER,
+    private readonly world: RAPIER.World,
+    private readonly scene: Object3D,
+    private readonly material: Material,
+    readonly towerFootprints: Record<Tower, Vec2[]> = { T1: [], T2: [], T3: [] },
+  ) {}
+
+  spawn(island: Island, tag?: Tower): void {
+    const events: DebrisEvent[] = [];
+    const data = stripGlass(island, events);
+    const tags = tag ? [tag] : this.tagsFor(island);
+    const desc = this.rapier.RigidBodyDesc.dynamic().setTranslation(...island.min);
+    if (island.tip) desc.setAngvel(new Vector3(...island.tip));
+    this.add({ data, size: island.size, voxelSize: island.voxelSize }, desc, tags);
+    this.enforceLimit(events);
+    this.emit(events);
+  }
+
+  step(dt: number): CarveShape[] {
+    for (const piece of this.pieces) {
+      const { body, center, linear, angular } = piece;
+      body.worldCom(center);
+      body.linvel(linear);
+      body.angvel(angular);
+      if (!inWorld(center) || !finite(linear) || !finite(angular) || !this.syncMesh(piece, false)) this.remove(piece);
+    }
+    if (!(dt > 0 && Number.isFinite(dt))) return [];
+    this.world.timestep = dt;
+    this.world.step(this.queue);
+
+    const events: DebrisEvent[] = [];
+    for (const piece of this.pieces) {
+      const center = piece.body.worldCom();
+      if (!inWorld(center) || !this.syncMesh(piece)) {
+        this.remove(piece);
+        continue;
+      }
+      const wet = this.belowWater(piece);
+      if (piece.wet !== wet) this.setWet(piece, wet);
+      if (wet && !piece.splashed) {
+        piece.splashed = true;
+        const point = new Vector3().fromBufferAttribute(piece.mesh.geometry.getAttribute('position'), piece.waterVertex)
+          .applyMatrix4(piece.mesh.matrix);
+        const vy = piece.linear.y + piece.angular.z * (point.x - piece.center.x) - piece.angular.x * (point.z - piece.center.z);
+        events.push({ kind: 'splash', p: [point.x, LEVELS.water, point.z], energy: 0.5 * piece.mass * vy ** 2 });
+      }
+    }
+
+    const strongest = new Map<Piece, Impact>();
+    const chunks = new Map<Piece, Map<number, Impact>>();
+    this.queue?.drainContactForceEvents((event) => {
+      let handle = event.collider1(), otherHandle = event.collider2();
+      if (!this.byCollider.has(handle)) [handle, otherHandle] = [otherHandle, handle];
+      const piece = this.byCollider.get(handle);
+      if (!piece) return;
+      const other = this.byCollider.get(otherHandle);
+      const target = this.world.getCollider(otherHandle);
+      if (!target) return;
+      const collider = this.world.getCollider(handle);
+      const impact = this.impactAt(piece, other, collider, target, event, dt);
+      if (!impact) return;
+
+      if (impact.energy > (strongest.get(piece)?.energy ?? 0)) strongest.set(piece, impact);
+      if (other && impact.energy > (strongest.get(other)?.energy ?? 0)) strongest.set(other, impact);
+      if (!other && impact.p && target.parent() === null && target.shapeType() === this.rapier.ShapeType.Voxels) {
+        let contacts = chunks.get(piece);
+        if (!contacts) chunks.set(piece, contacts = new Map());
+        if (impact.energy > (contacts.get(otherHandle)?.energy ?? 0)) contacts.set(otherHandle, impact);
+      }
+    });
+
+    const carves: CarveShape[] = [...chunks.values()].flatMap((hits) => [...hits.values()])
+      .sort((a, b) => b.energy - a.energy).slice(0, CARVE_BUDGET)
+      .map(({ p, energy }) => ({ kind: 'sphere', c: p!, r: Math.min(8, Math.cbrt(energy / IMPACT_ENERGY)) }));
+    this.carves += carves.length;
+    for (const [piece, impact] of strongest) {
+      if (impact.p) events.push({ kind: 'impact', p: impact.p, energy: impact.energy });
+      if (impact.energy >= FRACTURE_ENERGY && Math.max(...piece.size) * piece.voxelSize >= FRACTURE_SIZE) this.split(piece);
+    }
+    this.enforceLimit(events);
+    this.emit(events);
+    return carves;
+  }
+
+  clear(): void {
+    for (const piece of this.pieces) this.remove(piece);
+    this.queue?.free();
+    this.queue = undefined;
+    this.carves = 0;
+  }
+
+  count(): number { return this.pieces.size; }
+  impactCarves(): number { return this.carves; }
+
+  onEvent(cb: (event: DebrisEvent) => void): void {
+    this.listeners.add(cb);
+  }
+
+  trackedTop(tower: Tower): number {
+    let top = -Infinity;
+    for (const { tags, mesh } of this.pieces) {
+      if (!tags.includes(tower)) continue;
+      const count = mesh.geometry.getAttribute('position').count;
+      for (let i = 0; i < count; i++) top = Math.max(top, heightAt(mesh, i));
+    }
+    return top;
+  }
+
+  private tagsFor({ min, size, voxelSize }: Island): Tower[] {
+    if (min[1] + size[1] * voxelSize <= 150) return [];
+    const rect = { x0: min[0], z0: min[2], x1: min[0] + size[0] * voxelSize, z1: min[2] + size[2] * voxelSize };
+    return TOWERS.filter((tower) => Math.abs(ringArea(clipRingToRect(this.towerFootprints[tower], rect))) > 0);
+  }
+
+  private add(data: PieceData, desc: RAPIER.RigidBodyDesc, tags: Tower[], splashed = false): Piece | undefined {
+    const shape = voxelCollider(this.rapier, data.data, data.size, data.voxelSize);
+    if (!shape) return;
+    const { ColliderDesc, ActiveEvents } = this.rapier;
+    const body = this.world.createRigidBody(desc.setCcdEnabled(true));
+    const mesh = debrisMesh(data.data, data.size, data.voxelSize, this.material);
+    const piece: Piece = {
+      ...data, body, mesh, tags, mass: 0, volume: 0, radius: 0, wet: false, waterVertex: 0, splashed,
+      center: new Vector3(), linear: new Vector3(), angular: new Vector3(),
+    };
+    const attach = (collider: RAPIER.ColliderDesc) => {
+      const attached = this.world.createCollider(collider.setFriction(0.8).setRestitution(0.05)
+        .setActiveEvents(ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(20), body);
+      this.byCollider.set(attached.handle, piece);
+    };
+    // Rapier 0.21 drops voxel/trimesh contacts and can omit solver points for voxel/voxel impacts.
+    // Use the native shape between debris bodies, and disjoint, mass-bearing cuboids against fixed geometry.
+    attach(shape.setCollisionGroups(DEBRIS_VOXEL_GROUPS).setDensity(0));
+    for (const { center, half, mass } of debrisBoxes(data.data, data.size, data.voxelSize)) {
+      attach(ColliderDesc.cuboid(...half).setTranslation(...center).setMass(mass).setCollisionGroups(DEBRIS_BOX_GROUPS));
+      piece.mass += mass;
+      piece.volume += 8 * half[0] * half[1] * half[2];
+    }
+    const sphere = mesh.geometry.boundingSphere!;
+    piece.radius = sphere.radius + sphere.center.distanceTo(body.localCom());
+    this.queue ??= new this.rapier.EventQueue(true);
+    this.pieces.add(piece);
+    this.scene.add(mesh);
+    this.syncMesh(piece);
+    if (this.belowWater(piece)) {
+      this.setWet(piece, true);
+      piece.splashed = true;
+    }
+    return piece;
+  }
+
+  private remove(piece: Piece): void {
+    for (let i = 0; i < piece.body.numColliders(); i++) this.byCollider.delete(piece.body.collider(i).handle);
+    this.world.removeRigidBody(piece.body);
+    this.scene.remove(piece.mesh);
+    piece.mesh.geometry.dispose();
+    this.pieces.delete(piece);
+  }
+
+  private enforceLimit(events: DebrisEvent[]): void {
+    const excess = this.pieces.size - BODY_LIMIT;
+    if (excess <= 0) return;
+    const smallest = [...this.pieces].sort((a, b) => a.volume - b.volume).slice(0, excess);
+    for (const piece of smallest) {
+      const { x, y, z } = piece.body.worldCom();
+      events.push({ kind: 'shatter', p: [x, y, z], energy: piece.mass });
+      this.remove(piece);
+    }
+  }
+
+  private syncMesh({ mesh, body }: Piece, update = true): boolean {
+    const p = body.translation(), q = body.rotation();
+    if (!finite(p) || !finite(q) || !Number.isFinite(q.w)) return false;
+    if (update) {
+      mesh.position.copy(p);
+      mesh.quaternion.copy(q);
+      mesh.updateMatrix();
+    }
+    return true;
+  }
+
+  private belowWater(piece: Piece): boolean {
+    const { mesh } = piece;
+    const { min, max } = mesh.geometry.boundingBox!;
+    const m = mesh.matrix.elements;
+    const lowerBound = m[13] + m[1] * (m[1] < 0 ? max.x : min.x)
+      + m[5] * (m[5] < 0 ? max.y : min.y) + m[9] * (m[9] < 0 ? max.z : min.z);
+    if (lowerBound >= LEVELS.water) return false;
+    if (heightAt(mesh, piece.waterVertex) < LEVELS.water) return true;
+    const count = mesh.geometry.getAttribute('position').count;
+    for (let i = 0; i < count; i++) {
+      if (heightAt(mesh, i) < LEVELS.water) {
+        piece.waterVertex = i;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private setWet(piece: Piece, wet: boolean): void {
+    piece.wet = wet;
+    piece.body.setLinearDamping(wet ? 3 : 0);
+    piece.body.setAngularDamping(wet ? 4 : 0);
+  }
+
+  private impactAt(
+    piece: Piece, other: Piece | undefined, collider: RAPIER.Collider, target: RAPIER.Collider,
+    event: RAPIER.TempContactForceEvent, dt: number,
+  ): Impact | undefined {
+    const impulse = event.totalForceMagnitude() * dt;
+    if (!(impulse > 0)) return;
+    const relative = new Vector3().copy(piece.linear);
+    if (other) relative.sub(other.linear);
+    const maxSpeed = relative.length() + piece.angular.length() * piece.radius
+      + (other ? other.angular.length() * other.radius : 0);
+    if (maxSpeed < 3 || 0.5 * impulse * maxSpeed < IMPACT_ENERGY) return;
+    const normal = new Vector3(), point = new Vector3(), offset = new Vector3(), motion = new Vector3();
+    const forceDirection = event.maxForceDirection();
+    const cuboid = collider.shapeType() === this.rapier.ShapeType.Cuboid;
+    const voxelTarget = target.shapeType() === this.rapier.ShapeType.Voxels;
+    const boxPosition = cuboid ? collider.translation() : undefined;
+    const boxRotation = cuboid ? collider.rotation() : undefined;
+    let speed = 0;
+    let p: Vec3 | null = null;
+    this.world.contactPair(collider, target, (manifold, flipped) => {
+      const solverCount = manifold.numSolverContacts();
+      const count = solverCount || (cuboid ? manifold.numContacts() : 0);
+      manifold.normal(normal);
+      if (flipped) normal.negate();
+      if (Math.abs(normal.dot(forceDirection)) < 0.8) return;
+      for (let i = 0; i < count; i++) {
+        if (solverCount) {
+          if (!manifold.solverContactPoint(i, point)) continue;
+        } else {
+          // CCD can leave only geometric contacts after the force event has been queued.
+          const local = flipped ? manifold.localContactPoint2(i, point) : manifold.localContactPoint1(i, point);
+          if (!local) continue;
+          point.applyQuaternion(boxRotation!).add(boxPosition!);
+        }
+        if (!finite(point)) continue;
+        motion.copy(relative).add(offset.copy(point).sub(piece.center).crossVectors(piece.angular, offset));
+        if (other) motion.sub(offset.copy(point).sub(other.center).crossVectors(other.angular, offset));
+        const approach = motion.dot(normal);
+        if (approach > speed) {
+          if (!solverCount && voxelTarget) {
+            // Put the geometric contact on the actual chunk surface, even after CCD moved the cuboid.
+            const reach = Math.max(piece.voxelSize, Math.abs(manifold.contactDist(i)) + 0.1);
+            offset.copy(point).addScaledVector(normal, -reach);
+            const hit = target.castRay(new this.rapier.Ray(offset, normal), 2 * reach, false);
+            if (hit < 0) continue;
+            point.copy(offset).addScaledVector(normal, hit);
+          }
+          speed = approach;
+          p = point.toArray();
+        }
+      }
+    });
+    if (!p && other) speed = Math.abs(relative.dot(forceDirection));
+    const energy = 0.5 * impulse * speed;
+    if (speed >= 3 && Number.isFinite(energy) && energy >= IMPACT_ENERGY) return { p, energy };
+  }
+
+  private split(piece: Piece): void {
+    const axis = piece.size.indexOf(Math.max(...piece.size));
+    const mid = Math.floor(piece.size[axis] / 2);
+    const position = piece.mesh.position.clone();
+    const rotation = piece.mesh.quaternion.clone();
+    const linear = piece.body.linvel(), angular = piece.body.angvel(), center = piece.body.worldCom();
+    this.remove(piece);
+    for (const [start, end] of [[0, mid], [mid, piece.size[axis]]]) {
+      const origin = new Vector3().setComponent(axis, start * piece.voxelSize).applyQuaternion(rotation).add(position);
+      const desc = this.rapier.RigidBodyDesc.dynamic().setTranslation(origin.x, origin.y, origin.z)
+        .setRotation(rotation).setAngvel(angular);
+      const child = this.add(halfIsland(piece, axis, start, end), desc, piece.tags, piece.splashed);
+      if (child) {
+        const offset = new Vector3().copy(child.body.worldCom()).sub(center);
+        child.body.setLinvel(offset.crossVectors(angular, offset).add(linear), true);
+      }
+    }
+  }
+
+  private emit(events: DebrisEvent[]): void {
+    for (const event of events) for (const listener of this.listeners) listener(event);
+  }
+}
+
+function towerGrid(grid: SparseGrid, footprint: Vec2[]) {
+  if (footprint.length < 3) return { top: -Infinity, voxels: 0, deck: 0 };
+  const rect = rectOf(footprint);
+  const [x0, , z0] = grid.toVoxel([rect.x0, 0, rect.z0]);
+  const [x1, , z1] = grid.toVoxel([rect.x1, 0, rect.z1]);
+  const vs = grid.voxelSize;
+  let top = -Infinity, voxels = 0, deck = 0;
+  for (const key of grid.chunkKeys()) {
+    const [cx, cy, cz] = grid.unkey(key);
+    const bx = cx * CHUNK, by = cy * CHUNK, bz = cz * CHUNK;
+    if (bx > x1 || bz > z1 || bx + CHUNK <= x0 || bz + CHUNK <= z0) continue;
+    const chunk = grid.getChunk(cx, cy, cz)!;
+    for (let z = Math.max(bz, z0); z <= Math.min(bz + CHUNK - 1, z1); z++) {
+      for (let x = Math.max(bx, x0); x <= Math.min(bx + CHUNK - 1, x1); x++) {
+        if (!pointInRing(footprint, grid.origin[0] + (x + 0.5) * vs, grid.origin[2] + (z + 0.5) * vs)) continue;
+        const start = x - bx + CHUNK * CHUNK * (z - bz);
+        for (let y = 0; y < CHUNK; y++) {
+          if (!chunk[start + y * CHUNK]) continue;
+          voxels++;
+          const height = grid.origin[1] + (by + y + 1) * vs;
+          top = Math.max(top, height);
+          // The generated SkyPark starts at 186 m and its roof tops out at 195 m.
+          if (height - vs / 2 >= 186 && height - vs / 2 < 195) deck++;
+        }
+      }
+    }
+  }
+  return { top, voxels, deck };
+}
+
+export function debrisHookPart(
+  debris: Debris, mirror: () => SparseGrid, readStats?: MarinaTestHook['stats'],
+): Pick<MarinaTestHook, 'trackedTop' | 'towerVoxels' | 'deckVoxelsAbove' | 'stats'> {
+  const sample = (tower: Tower) => towerGrid(mirror(), debris.towerFootprints[tower]);
+  return {
+    trackedTop: (tower) => {
+      const top = Math.max(sample(tower).top, debris.trackedTop(tower));
+      return Number.isFinite(top) ? top : 0;
+    },
+    towerVoxels: (tower) => sample(tower).voxels,
+    deckVoxelsAbove: (tower) => sample(tower).deck,
+    stats: () => ({
+      ...(readStats ? readStats() : {
+        destroyed: 0, bill: 0, voxels: mirror().count(), explosions: 0,
+        zoneDrawCalls: 0, backdropTiles: { loaded: 0, expected: 0 },
+      }),
+      bodies: debris.count(), impactCarves: debris.impactCarves(),
+    }),
+  };
+}

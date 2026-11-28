@@ -1,0 +1,223 @@
+import RAPIER from '@dimforge/rapier3d-compat';
+import type { RigidBody } from '@dimforge/rapier3d-compat';
+import { Mesh, MeshBasicMaterial, Scene } from 'three';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { Debris, debrisHookPart } from '../../src/sim/debris';
+import { StaticColliders } from '../../src/sim/static-colliders';
+import type { CarveShape, GroundData, Island, Tower, Vec2, Vec3 } from '../../src/types';
+import { SparseGrid } from '../../src/voxel/grid';
+import { M, MATERIALS } from '../../src/voxel/materials';
+
+const dt = 1 / 60;
+const land: GroundData = {
+  land: [{ outer: [[-100, -100], [0, -100], [0, 100], [-100, 100]], holes: [] }],
+  water: [], parks: [], construction: [], roads: [],
+};
+const towerFootprints: Record<Tower, Vec2[]> = {
+  T1: [[-24, 0], [-8, 0], [-8, 16], [-24, 16]], T2: [], T3: [],
+};
+
+function cube(min: Vec3, size: Vec3 = [2, 2, 2], material: number = M.Concrete): Island {
+  const data = new Uint8Array(size[0] * size[1] * size[2]).fill(material);
+  const com: Vec3 = [min[0] + size[0] / 4, min[1] + size[1] / 4, min[2] + size[2] / 4];
+  return { min, size, data, voxelSize: 0.5, mass: data.length * MATERIALS[material].density, com };
+}
+
+let world: RAPIER.World;
+let scene: Scene;
+let material: MeshBasicMaterial;
+let debris: Debris;
+let statics: StaticColliders;
+
+beforeAll(async () => { await RAPIER.init(); });
+beforeEach(() => {
+  world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+  scene = new Scene();
+  material = new MeshBasicMaterial({ vertexColors: true });
+  statics = new StaticColliders(RAPIER, world, land);
+  debris = new Debris(RAPIER, world, scene, material, towerFootprints);
+});
+afterEach(() => {
+  debris.clear();
+  statics.clear();
+  world.free();
+  material.dispose();
+});
+
+function bodies(): RigidBody[] {
+  const result: RigidBody[] = [];
+  world.forEachRigidBody((body) => { if (body.isDynamic()) result.push(body); });
+  return result;
+}
+
+function advance(frames: number): CarveShape[] {
+  const result: CarveShape[] = [];
+  for (let i = 0; i < frames; i++) {
+    const shapes = debris.step(dt);
+    expect(shapes.length).toBeLessThanOrEqual(6);
+    result.push(...shapes);
+  }
+  return result;
+}
+
+describe('Debris', () => {
+  it('settles a 10³ island from 20 m on the land trimesh within five seconds', () => {
+    debris.spawn(cube([-20, 20, 0], [10, 10, 10]));
+    expect(advance(300)).toEqual([]);
+    const [body] = bodies();
+    expect(body.isSleeping()).toBe(true);
+    expect(body.worldCom().y).toBeCloseTo(4.5, 1);
+  });
+
+  it('splashes once and settles at −6 m on the water side of the shoreline', () => {
+    const splashes: Vec3[] = [];
+    debris.onEvent((event) => { if (event.kind === 'splash') splashes.push(event.p); });
+    debris.spawn(cube([-2, 10, 0]));
+    debris.spawn(cube([1, 10, 0]));
+    advance(600);
+    const [onLand, inWater] = bodies().sort((a, b) => a.worldCom().x - b.worldCom().x);
+    expect(onLand.worldCom().y).toBeCloseTo(2.5, 1);
+    expect(inWater.worldCom().y).toBeCloseTo(-5.5, 1);
+    expect(inWater.linearDamping()).toBeGreaterThan(onLand.linearDamping());
+    expect(inWater.angularDamping()).toBeGreaterThan(onLand.angularDamping());
+    expect(splashes).toHaveLength(1);
+    expect(splashes[0][0]).toBeGreaterThan(0);
+    expect(splashes[0][1]).toBe(0);
+  });
+
+  it('removes the smallest bodies as dust when 400 islands spawn', () => {
+    let shatters = 0;
+    debris.onEvent((event) => { if (event.kind === 'shatter') shatters++; });
+    debris.spawn(cube([0, 20, 0], [1, 1, 1], M.Steel));
+    const smallest = bodies()[0];
+    for (let i = 1; i < 400; i++) debris.spawn(cube([i * 2, 20, 0], [2, 2, 2], M.Foliage));
+    expect(smallest.isValid()).toBe(false);
+    expect(debris.count()).toBe(300);
+    expect(bodies()).toHaveLength(300);
+    expect(scene.children).toHaveLength(300);
+    expect(shatters).toBe(100);
+  });
+
+  it.each(['NaN velocity', 'outside WORLD_BOX', 'below −50 m'])('removes a body with %s in one step', (problem) => {
+    debris.spawn(cube([0, 15, 0]));
+    const [body] = bodies();
+    if (problem === 'NaN velocity') body.setLinvel({ x: NaN, y: 0, z: 0 }, true);
+    if (problem === 'outside WORLD_BOX') body.setTranslation({ x: 10_000, y: 15, z: 0 }, true);
+    if (problem === 'below −50 m') body.setTranslation({ x: 0, y: -60, z: 0 }, true);
+    expect(debris.step(dt)).toEqual([]);
+    expect(debris.count()).toBe(0);
+    expect(body.isValid()).toBe(false);
+    expect(scene.children).toHaveLength(0);
+  });
+
+  it('emits one shatter per face-connected glass cluster and strips glass from geometry and physics', () => {
+    const sample = cube([0, 20, 0], [5, 1, 1], M.Glass);
+    sample.data[2] = M.Concrete;
+    const shatters: Vec3[] = [];
+    debris.onEvent((event) => { if (event.kind === 'shatter') shatters.push(event.p); });
+    debris.spawn(sample);
+    const mesh = scene.children[0] as Mesh;
+    expect(shatters).toEqual([[0.5, 20.25, 0.25], [2, 20.25, 0.25]]);
+    expect(bodies()[0].mass()).toBeCloseTo(MATERIALS[M.Concrete].density);
+    expect(bodies()[0].worldCom().x).toBeCloseTo(1.25);
+    expect(mesh.geometry.boundingBox?.getSize(mesh.position.clone()).x).toBeCloseTo(0.5);
+    expect(mesh.geometry.getAttribute('color').normalized).toBe(true);
+    expect(sample.data[0]).toBe(M.Glass);
+    debris.spawn(cube([0, 25, 0], [2, 2, 2], M.Glass));
+    expect(shatters).toHaveLength(3);
+    expect(debris.count()).toBe(1);
+  });
+
+  it('carves the fixture tower at a real contact and keeps the six strongest impacts', () => {
+    const grid = new SparseGrid(0.5, [-48, 2, 0], [96, 48, 32]);
+    for (let i = 0; i < 8; i++) {
+      const x = 12 * i;
+      for (let z = 0; z < 10; z++) for (let y = 0; y < 36; y++) for (let dx = 0; dx < 10; dx++) {
+        grid.set(x + dx, y, z, M.Concrete);
+      }
+      // Equal size, drop distance and touchdown frame. Only the material (mass) differs.
+      debris.spawn(cube([-47.5 + i * 6, 27, 0.5], [8, 8, 8], i < 2 ? M.Concrete : M.Steel));
+    }
+    statics.applyChunks(grid, grid.chunkKeys());
+    const shapes = advance(160);
+    expect(shapes).toHaveLength(6);
+    expect(shapes.every((shape) => shape.kind === 'sphere' && Math.abs(shape.c[1] - 20) < 2)).toBe(true);
+    expect(shapes.every((shape) => shape.c[0] >= -36 && shape.c[2] >= 0 && shape.c[2] <= 5)).toBe(true);
+    const hook = debrisHookPart(debris, () => grid);
+    expect(hook.stats?.().impactCarves).toBe(6);
+    expect(hook.stats?.().bodies).toBe(8);
+  });
+
+  it('fractures a large body on landing and retains both halves in the simulation', () => {
+    const island = cube([-50, 22, 0], [24, 4, 4]);
+    debris.spawn(island);
+    let frames = 0;
+    while (debris.count() === 1 && frames++ < 240) debris.step(dt);
+    expect(bodies()).toHaveLength(2);
+    expect(scene.children).toHaveLength(2);
+    expect(bodies().reduce((mass, body) => mass + body.mass(), 0)).toBeCloseTo(island.mass, 1);
+    expect(bodies().map((body) => body.worldCom().x).sort((a, b) => a - b)).toEqual([
+      expect.closeTo(-47, 1), expect.closeTo(-41, 1),
+    ]);
+    expect(advance(240)).toEqual([]);
+    expect(bodies().every((body) => body.isSleeping())).toBe(true);
+  });
+
+  it('traces a fast lateral impact on a one-voxel wall against the struck face', () => {
+    world.gravity.y = 0;
+    const grid = new SparseGrid(0.5, [0, 8, 0], [32, 32, 32]);
+    for (let y = 0; y < 32; y++) for (let z = 0; z < 32; z++) grid.set(0, y, z, M.Concrete);
+    statics.applyChunks(grid, grid.takeDirty());
+    debris.spawn(cube([-6, 12, 4], [8, 8, 8], M.Steel));
+    const [body] = bodies();
+    body.setLinvel({ x: 100, y: 0, z: 0 }, true);
+    const hits = advance(8);
+    expect(hits).toHaveLength(1);
+    expect(hits[0].c[0]).toBeCloseTo(0, 1);
+    expect(hits[0].c[1]).toBeGreaterThan(11.5);
+    expect(body.worldCom().x).toBeLessThan(0);
+  });
+
+  it('tracks a tagged body after leaving the footprint and reads the current mirror on reset', () => {
+    let grid = new SparseGrid(0.5, [-24, 150, 0], [64, 100, 32]);
+    grid.set(2, 2, 2, M.Concrete);
+    grid.set(3, 80, 2, M.Concrete);
+    grid.set(40, 95, 2, M.Concrete);
+    const hook = debrisHookPart(debris, () => grid);
+    expect(hook.trackedTop?.('T1')).toBe(190.5);
+    expect(hook.towerVoxels?.('T1')).toBe(2);
+    expect(hook.deckVoxelsAbove?.('T1')).toBe(1);
+
+    debris.spawn({ ...cube([-8.5, 200, 6]), tip: [0, 0, 0.2] }); // only the edge of this island overlaps T1
+    debris.spawn(cube([30, 215, 0]));
+    expect(bodies()[0].angvel().z).toBeCloseTo(0.2);
+    bodies()[0].setLinvel({ x: 60, y: 0, z: 0 }, true);
+    advance(60);
+    expect(bodies()[0].worldCom().x).toBeGreaterThan(10);
+    expect(hook.trackedTop?.('T1')).toBeGreaterThan(191);
+    expect(hook.trackedTop?.('T1')).toBeLessThan(200);
+
+    debris.clear();
+    grid = new SparseGrid(0.5, [-24, 150, 0], [64, 100, 32]);
+    expect(hook.trackedTop?.('T1')).toBe(0);
+    expect(hook.stats?.().bodies).toBe(0);
+    expect(hook.stats?.().impactCarves).toBe(0);
+  });
+
+  it('clear disposes the debris geometry, bodies and attached colliders and permits another spawn', () => {
+    debris.spawn(cube([0, 20, 0]));
+    debris.spawn(cube([4, 20, 0]));
+    const meshes = scene.children as Mesh[];
+    let disposals = 0;
+    for (const mesh of meshes) mesh.geometry.addEventListener('dispose', () => { disposals++; });
+    debris.clear();
+    expect(debris.count()).toBe(0);
+    expect(bodies()).toHaveLength(0);
+    expect(world.colliders.len()).toBe(2);
+    expect(scene.children).toHaveLength(0);
+    expect(disposals).toBe(2);
+    debris.spawn(cube([0, 20, 0]));
+    advance(1);
+    expect(debris.count()).toBe(1);
+  });
+});

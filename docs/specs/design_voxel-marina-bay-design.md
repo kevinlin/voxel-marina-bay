@@ -106,7 +106,7 @@ In the backdrop (1 m, static):
 ### Tools (v1)
 
 - **Rocket.** Fired from the camera, explodes on impact, removes a rough sphere about 2.5 m in radius, shoves nearby debris.
-- **Cutting charge.** Stick several on surfaces, set them all off with one key. Each cuts a slot through whatever it's on (about 4 m wide, 1 m deep). This is the tool for legs and columns.
+- **Cutting charge.** Stick several on surfaces, set them all off with one key. Each cuts a slot right through the member it's stuck to (about 4-6 m wide, through the member's full depth up to 15 m). This is the tool for legs and columns.
 - **How much work a leg takes (user decision).** A ring of about 6 to 10 charges around the outside of one MBS leg, about a minute of play, is enough to fail it. The load check treats a leg as failed once most of its cross-section is gone, core included; the player never has to get inside. Legs need a core and columns so cuts look structural, but no walkable interiors or openings.
 
 ### Materials
