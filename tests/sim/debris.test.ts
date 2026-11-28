@@ -3,6 +3,7 @@ import type { RigidBody } from '@dimforge/rapier3d-compat';
 import { Mesh, MeshBasicMaterial, Scene } from 'three';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { Debris, debrisHookPart } from '../../src/sim/debris';
+import { meshIsland } from '../../src/sim/debris-mesh';
 import { StaticColliders } from '../../src/sim/static-colliders';
 import type { CarveShape, GroundData, Island, Tower, Vec2, Vec3 } from '../../src/types';
 import { SparseGrid } from '../../src/voxel/grid';
@@ -113,10 +114,12 @@ describe('Debris', () => {
   it('emits one shatter per face-connected glass cluster and strips glass from geometry and physics', () => {
     const sample = cube([0, 20, 0], [5, 1, 1], M.Glass);
     sample.data[2] = M.Concrete;
+    sample.mesh = meshIsland(sample, false);
     const shatters: Vec3[] = [];
     debris.onEvent((event) => { if (event.kind === 'shatter') shatters.push(event.p); });
     debris.spawn(sample);
     const mesh = scene.children[0] as Mesh;
+    expect(mesh.geometry.getAttribute('position').array).toBe(sample.mesh.positions);
     expect(shatters).toEqual([[0.5, 20.25, 0.25], [2, 20.25, 0.25]]);
     expect(bodies()[0].mass()).toBeCloseTo(MATERIALS[M.Concrete].density);
     expect(bodies()[0].worldCom().x).toBeCloseTo(1.25);
@@ -126,6 +129,25 @@ describe('Debris', () => {
     debris.spawn(cube([0, 25, 0], [2, 2, 2], M.Glass));
     expect(shatters).toHaveLength(3);
     expect(debris.count()).toBe(1);
+  });
+
+  it('keeps glass on large islands until hard contact creates small fragments', () => {
+    const island = cube([-70, 15, 0], [28, 28, 28]);
+    island.data.fill(M.Glass, 0, 28 * 28); // one glass skin at the original minimum Z
+    island.mass += 28 * 28 * (MATERIALS[M.Glass].density - MATERIALS[M.Concrete].density);
+    const shatters: Vec3[] = [];
+    debris.onEvent((event) => { if (event.kind === 'shatter') shatters.push(event.p); });
+    debris.spawn(island);
+    expect(shatters).toEqual([]);
+    expect(bodies()[0].mass()).toBeCloseTo(island.mass, 1);
+    expect((scene.children[0] as Mesh).geometry.boundingBox?.min.z).toBe(0);
+
+    for (let i = 0; debris.count() === 1 && i < 300; i++) debris.step(dt);
+    expect(debris.count()).toBe(2);
+    expect(shatters[0][1]).toBeCloseTo(2, 0);
+    expect(shatters).toHaveLength(3); // impact and one glass cluster from each half
+    expect(bodies().reduce((mass, body) => mass + body.mass(), 0)).toBeCloseTo(island.mass - 28 * 28 * MATERIALS[M.Glass].density, 1);
+    expect(scene.children.every((mesh) => (mesh as Mesh).geometry.boundingBox!.min.z >= 0.5)).toBe(true);
   });
 
   it('carves the fixture tower at a real contact and keeps the six strongest impacts', () => {

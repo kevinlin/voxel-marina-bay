@@ -7,8 +7,17 @@ export type { CarveResult, CarveShape, Island } from '../types';
 
 type Region = CarveResult['region'];
 type Damage = { pending: Set<number>; scars: Map<number, number> };
+type Crushed = Pick<CarveResult, 'removed' | 'byMaterial'>;
 // Retain the original bearing material so several smaller cuts can weaken the same section.
 const damageByGrid = new WeakMap<SparseGrid, Damage>();
+const crushedByGrid = new WeakMap<SparseGrid, Crushed>();
+
+/** Returns and clears supports crushed since the last read. */
+export function takeCrushed(grid: SparseGrid): Crushed {
+  const tally = crushedByGrid.get(grid);
+  crushedByGrid.delete(grid);
+  return tally ?? { removed: 0, byMaterial: {} };
+}
 
 function slot(shape: Extract<CarveShape, { kind: 'slot' }>) {
   const [nx, ny, nz] = shape.normal;
@@ -278,6 +287,25 @@ export function findFailures(grid: SparseGrid, region: Region): Island[] {
   if (!falling.size) return islands;
 
   const edges = new Set<number>();
+  const tally: Crushed = crushedByGrid.get(grid) ?? { removed: 0, byMaterial: {} };
+  const crushDepth = Math.ceil(2 / grid.voxelSize) * cells.layer;
+  const rememberStanding = (cell: number) => {
+    if (!falling.has(cell) && cells.material(cell) > M.Anchor) edges.add(cell);
+  };
+  const crushBelow = (cell: number) => {
+    // Clear the stub beneath a failed profile so its rigid body can gain speed before impact.
+    for (let below = cell - cells.layer; below >= Math.max(0, cell - crushDepth); below -= cells.layer) {
+      if (falling.has(below)) break;
+      const [x, y, z] = cells.point(below);
+      const material = grid.get(x, y, z);
+      if (material === M.Anchor) break;
+      if (material === M.Air) continue;
+      grid.set(x, y, z, M.Air);
+      tally.removed++;
+      tally.byMaterial[material] = (tally.byMaterial[material] ?? 0) + 1;
+      cells.around(below, rememberStanding);
+    }
+  };
   for (const [seed, collected] of falling) {
     if (collected) continue;
     const runs: Run[] = [];
@@ -295,6 +323,7 @@ export function findFailures(grid: SparseGrid, region: Region): Island[] {
         for (let p = first; p <= last; p++) {
           falling.set(p, true);
           if (p < tipCell && tips.has(p)) tipCell = p;
+          if (!falling.has(p - cells.layer)) crushBelow(p);
         }
         runs.push({ x: x + first - cell, endX: x + last - cell, y, z });
       } else if (collected === undefined && cells.material(cell) > M.Anchor) {
@@ -308,6 +337,7 @@ export function findFailures(grid: SparseGrid, region: Region): Island[] {
     }
     islands.push(removeIsland(grid, runs, tips.get(tipCell)));
   }
+  if (tally.removed > 0) crushedByGrid.set(grid, tally);
   // A mechanical break can invalidate cached anchor paths along its new edges.
   const afterBreak = new GroundSearch(cells);
   for (const seed of edges) {

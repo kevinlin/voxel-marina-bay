@@ -30,6 +30,16 @@ function chunks(): Collider[] {
   return result;
 }
 
+it('ignores a chunk update that arrives after the physics world is freed', () => {
+  const closed = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+  const colliders = new StaticColliders(RAPIER, closed, ground);
+  colliders.clear();
+  closed.free();
+  const grid = new SparseGrid(0.5, [0, 2, 0], [32, 32, 32]);
+  grid.set(0, 0, 0, M.Concrete);
+  expect(() => colliders.applyChunks(grid, grid.takeDirty())).not.toThrow();
+});
+
 it('creates one fixed voxel collider per occupied chunk, aligned to its world origin', () => {
   const grid = new SparseGrid(0.5, [4, 15, 7], [64, 32, 32]);
   grid.set(31, 8, 0, M.Concrete);

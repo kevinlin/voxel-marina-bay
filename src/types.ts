@@ -33,6 +33,8 @@ export interface Island {
   mass: number;
   com: Vec3;
   tip?: Vec3;
+  /** Body-local metres, with four-byte normal and colour strides. Small-island meshes omit shattering voxels. */
+  mesh?: MeshBuffers;
 }
 
 // --- landmarks ---

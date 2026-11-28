@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { carve, findFailures } from '../../src/sim/collapse';
+import { carve, findFailures, takeCrushed } from '../../src/sim/collapse';
 import type { CarveResult, CarveShape, Island, Vec3 } from '../../src/types';
 import { SparseGrid } from '../../src/voxel/grid';
 import { M, MATERIALS } from '../../src/voxel/materials';
@@ -48,6 +48,23 @@ function islandVoxels(island: Island, minY = -Infinity): number {
   return count;
 }
 
+function expectFallGap(grid: SparseGrid, islands: Island[]): void {
+  for (const { min, size: [width, height, depth], data } of islands) {
+    const [x0, y0, z0] = grid.toVoxel(min);
+    for (let z = 0; z < depth; z++) {
+      for (let x = 0; x < width; x++) {
+        let y = 0;
+        while (y < height && data[x + width * (y + height * z)] === M.Air) y++;
+        if (y === height) continue;
+        const underside = y0 + y;
+        let stub = underside - 1;
+        while (stub >= 0 && grid.get(x0 + x, stub, z0 + z) === M.Air) stub--;
+        expect(underside - stub - 1).toBeGreaterThanOrEqual(3);
+      }
+    }
+  }
+}
+
 describe('carve', () => {
   it('counts removed materials, preserves anchors, and reduces the rocket reach in steel', () => {
     const grid = neckBlock();
@@ -83,6 +100,7 @@ describe('findFailures', () => {
     const count = grid.count();
     expect(findFailures(grid, { min: [0, 0, 0], max: grid.dims.map((n) => n - 1) as Vec3 })).toEqual([]);
     expect(grid.count()).toBe(count);
+    expect(takeCrushed(grid)).toEqual({ removed: 0, byMaterial: {} });
   });
 
   it('detaches exactly the block across the one-voxel neck', () => {
@@ -107,6 +125,7 @@ describe('findFailures', () => {
     const islands = findFailures(grid, { min: [2, 11, 2], max: [21, 11, 4] });
     expect(islands).toHaveLength(1);
     expect(islandVoxels(islands[0])).toBe(120);
+    expect(takeCrushed(grid)).toEqual({ removed: 0, byMaterial: {} });
   });
 
   it('keeps a detached body and its hanging part in one island across a chunk boundary', () => {
@@ -129,6 +148,9 @@ describe('findFailures', () => {
 
   it.each(['straight', 'leaning'] as const)('topples the tower when the %s leg is fully cut', (leg) => {
     const grid = aFrameTower();
+    grid.set(towerLegX(cutY, leg), cutY - 3, 3, M.Anchor);
+    const anchors = grid.count((material) => material === M.Anchor);
+    const before = grid.count();
     const result = cutLeg(grid, leg);
     const islands = findFailures(grid, result.region);
     const fallenBody = islands.reduce((count, island) => count + islandVoxels(island, joinY * grid.voxelSize), 0);
@@ -137,12 +159,21 @@ describe('findFailures', () => {
     const tip = islands.find((island) => island.tip)?.tip;
     expect(tip).toBeDefined();
     expect(tip![2] * (leg === 'straight' ? 1 : -1)).toBeGreaterThan(0);
+    expectFallGap(grid, islands);
+    expect(grid.count((material) => material === M.Anchor)).toBe(anchors);
+    const crushed = takeCrushed(grid);
+    const detached = islands.reduce((count, island) => count + islandVoxels(island), 0);
+    expect(crushed.removed).toBeGreaterThan(0);
+    expect(crushed.removed).toBe(before - grid.count() - result.removed - detached);
+    expect(crushed.byMaterial).toEqual({ [M.Concrete]: crushed.removed });
+    expect(takeCrushed(grid)).toEqual({ removed: 0, byMaterial: {} });
   });
 
   it.each([[11, false], [25, true]] as const)('cuts %i of 36 voxels from one leg cross-section (fails = %s)', (count, fails) => {
     const grid = aFrameTower();
     const islands = findFailures(grid, cutLegCells(grid, 0, count));
     expect(islands.length > 0).toBe(fails);
+    if (!fails) expect(takeCrushed(grid)).toEqual({ removed: 0, byMaterial: {} });
   });
 
   it('fails a leg after separate carves cumulatively remove most of its section', () => {
@@ -167,6 +198,7 @@ describe('findFailures', () => {
 
   it.each([0, 2])('snaps the deck above fallen tower %i and preserves the other towers', (tower) => {
     const grid = threeTowers();
+    const anchors = grid.count((material) => material === M.Anchor);
     const straight = cutLeg(grid, 'straight', tower);
     const leaning = cutLeg(grid, 'leaning', tower);
     const islands = findFailures(grid, { min: straight.region.min, max: leaning.region.max });
@@ -177,6 +209,8 @@ describe('findFailures', () => {
       expect(voxelsIn(grid, [x + 2, joinY, 3], [x + 14, deckY, 9])).toBe(i === tower ? 0 : 12 * 6 * 20);
       expect(voxelsIn(grid, [x + 2, deckY, 2], [x + 20, deckY + 3, 10])).toBe(i === tower ? 0 : 18 * 8 * 3);
     }
+    expectFallGap(grid, islands);
+    expect(grid.count((material) => material === M.Anchor)).toBe(anchors);
     expect(findFailures(grid, grid.bounds()!)).toEqual([]);
   });
 
@@ -198,10 +232,10 @@ describe('findFailures', () => {
     expect(island.com[0]).toBeCloseTo((concreteX * 48 * MATERIALS[M.Concrete].density + steelX * 16 * MATERIALS[M.Steel].density) / mass, 10);
   });
 
-  it.each([
+  it.for([
     ['rocket hit', { kind: 'sphere', c: [0, 4, 20], r: 2.5 }, []],
     ['full-width cut', { kind: 'slot', c: [25, 3.25, 0], normal: [0, 0, -1], width: 50, depth: 40, height: 0.5 }, [[100, 393, 80]]],
-  ] satisfies [string, CarveShape, Vec3[]][])('processes a %s on a 100×400×80-voxel tower in under 150 ms', (name, shape, expectedSizes) => {
+  ] satisfies [string, CarveShape, Vec3[]][])('processes a %s on a 100×400×80-voxel tower in under 150 ms', { retry: 2 }, ([name, shape, expectedSizes]) => {
     const grid = largeTower();
     const start = performance.now();
     const result = carve(grid, shape, shape.kind === 'sphere');

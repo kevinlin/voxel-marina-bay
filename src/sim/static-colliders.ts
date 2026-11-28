@@ -41,6 +41,8 @@ export class StaticColliders {
   }
 
   applyChunks(grid: SparseGrid, keys: number[]): void {
+    // A worker reply may arrive after its Rapier world has been freed.
+    if (!this.world.colliders) return;
     if (!this.terrain.length) this.addTerrain();
     for (const key of new Set(keys)) {
       const previous = this.chunks.get(key);

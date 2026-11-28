@@ -1,12 +1,36 @@
-import { BufferAttribute, BufferGeometry, Mesh, type Material } from 'three';
-import type { Vec3 } from '../types';
+import { Box3, BufferAttribute, BufferGeometry, Mesh, Sphere, Vector3, type Material } from 'three';
+import type { Island, MeshBuffers, Vec3 } from '../types';
 import { CHUNK, SparseGrid } from '../voxel/grid';
 import { MATERIALS } from '../voxel/materials';
-import { meshGrid } from '../voxel/mesher';
+import { meshChunk, meshGrid } from '../voxel/mesher';
 
-export function debrisMesh(data: Uint8Array, size: Vec3, voxelSize: number, material: Material): Mesh {
-  const grid = new SparseGrid(voxelSize, [0, 0, 0], size);
+export const LARGE_ISLAND = 20_000; // occupied voxels, including glass
+
+export function occupiedVoxels(data: Uint8Array): number {
+  let count = 0;
+  let i = 0;
+  if (data.byteOffset % 4 === 0) {
+    const words = new Uint32Array(data.buffer, data.byteOffset, Math.floor(data.length / 4));
+    // A detached structure may span millions of empty cells in its bounding box.
+    for (let w = 0; w < words.length; w++) {
+      const m = words[w];
+      if (!m) continue;
+      if (m & 0x000000ff) count++;
+      if (m & 0x0000ff00) count++;
+      if (m & 0x00ff0000) count++;
+      if (m & 0xff000000) count++;
+    }
+    i = words.length * 4;
+  }
+  for (; i < data.length; i++) if (data[i]) count++;
+  return count;
+}
+
+type IslandCells = Pick<Island, 'data' | 'size' | 'voxelSize'>;
+
+function* fillIslandGrid(grid: SparseGrid, { data, size }: IslandCells, keepGlass: boolean): Generator<void> {
   const [width, height, depth] = size;
+  let filled = 0;
   for (let cz = 0; cz < depth; cz += CHUNK) for (let cy = 0; cy < height; cy += CHUNK) for (let cx = 0; cx < width; cx += CHUNK) {
     const chunk = new Uint8Array(CHUNK ** 3);
     const run = Math.min(CHUNK, width - cx);
@@ -14,32 +38,135 @@ export function debrisMesh(data: Uint8Array, size: Vec3, voxelSize: number, mate
       const i = cx + width * (y + height * z);
       chunk.set(data.subarray(i, i + run), CHUNK * (y - cy + CHUNK * (z - cz)));
     }
-    if (chunk.some((m) => m !== 0)) grid.setChunk(cx / CHUNK, cy / CHUNK, cz / CHUNK, chunk);
-  }
-
-  const { positions, normals, colors, indices } = meshGrid(grid);
-  const geometry = new BufferGeometry();
-  // Four-byte vertex strides match the static voxel renderer's WebGL attributes.
-  const normal = new Int8Array(positions.length / 3 * 4);
-  const color = new Uint8Array(normal.length);
-  for (let v = 0; v < normal.length / 4; v++) {
-    const from = v * 3, to = v * 4;
-    for (let i = 0; i < 3; i++) {
-      normal[to + i] = normals[from + i];
-      color[to + i] = colors[from + i];
+    if (!keepGlass) {
+      for (let i = 0; i < chunk.length; i++) if (MATERIALS[chunk[i]].shatters) chunk[i] = 0;
     }
-    color[to + 3] = 255;
+    if (chunk.some((m) => m !== 0)) grid.setChunk(cx / CHUNK, cy / CHUNK, cz / CHUNK, chunk);
+    if (++filled % 32 === 0) yield;
   }
+}
+
+export function meshIsland(island: IslandCells, keepGlass = true): MeshBuffers {
+  const grid = new SparseGrid(island.voxelSize, [0, 0, 0], island.size);
+  const filling = fillIslandGrid(grid, island, keepGlass);
+  while (!filling.next().done) { /* the worker can finish the whole island before replying */ }
+  const mesh = meshGrid(grid);
+  const normals = new Int8Array(mesh.positions.length / 3 * 4);
+  const colors = new Uint8Array(normals.length);
+  packAttributes(mesh, normals, colors, 0);
+  return { ...mesh, normals, colors };
+}
+
+function packAttributes(mesh: MeshBuffers, normals: Int8Array, colors: Uint8Array, vertex: number): void {
+  // Four-byte vertex strides avoid conversion in ANGLE's Metal backend.
+  for (let read = 0, write = vertex * 4; read < mesh.positions.length; read += 3, write += 4) {
+    normals[write] = mesh.normals[read];
+    normals[write + 1] = mesh.normals[read + 1];
+    normals[write + 2] = mesh.normals[read + 2];
+    colors[write] = mesh.colors[read];
+    colors[write + 1] = mesh.colors[read + 1];
+    colors[write + 2] = mesh.colors[read + 2];
+    colors[write + 3] = 255;
+  }
+}
+
+/** Fractures originate on the main thread. Yield after each chunk so they can span physics steps. */
+export function* meshFracture(island: IslandCells): Generator<void, MeshBuffers> {
+  const grid = new SparseGrid(island.voxelSize, [0, 0, 0], island.size);
+  yield* fillIslandGrid(grid, island, true);
+  const chunks: MeshBuffers[] = [];
+  let components = 0, indexCount = 0;
+  for (const key of grid.chunkKeys()) {
+    const chunk = meshChunk(grid, ...grid.unkey(key));
+    chunks.push(chunk);
+    components += chunk.positions.length;
+    indexCount += chunk.indices.length;
+    yield;
+  }
+  const positions = new Float32Array(components), normals = new Int8Array(components / 3 * 4);
+  const colors = new Uint8Array(normals.length), indices = new Uint32Array(indexCount);
+  let vertex = 0, index = 0;
+  for (const chunk of chunks) {
+    positions.set(chunk.positions, vertex * 3);
+    packAttributes(chunk, normals, colors, vertex);
+    for (const i of chunk.indices) indices[index++] = i + vertex;
+    vertex += chunk.positions.length / 3;
+    yield;
+  }
+  return { positions, normals, colors, indices };
+}
+
+export function debrisMesh({ positions, normals, colors, indices }: MeshBuffers, material: Material, extent?: Vec3): Mesh {
+  const geometry = new BufferGeometry();
   geometry.setAttribute('position', new BufferAttribute(positions, 3));
-  geometry.setAttribute('normal', new BufferAttribute(normal, 4));
-  geometry.setAttribute('color', new BufferAttribute(color, 4, true));
+  const stride = normals.length === positions.length ? 3 : 4;
+  geometry.setAttribute('normal', new BufferAttribute(normals, stride));
+  geometry.setAttribute('color', new BufferAttribute(colors, stride, true));
   geometry.setIndex(new BufferAttribute(indices, 1));
-  geometry.computeBoundingBox();
-  geometry.computeBoundingSphere();
+  if (extent) geometry.boundingBox = new Box3(new Vector3(), new Vector3(...extent));
+  else geometry.computeBoundingBox();
+  geometry.boundingSphere = geometry.boundingBox!.getBoundingSphere(new Sphere());
   const mesh = new Mesh(geometry, material);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;
+}
+
+/** A bounded compound for large debris. Start at 2 m and coarsen further for complex silhouettes. */
+export function coarseBoxes({ data, size: [width, height, depth], voxelSize }: IslandCells) {
+  const limit = 96;
+  let counts: Uint32Array | undefined;
+  for (let stride = Math.ceil(2 / voxelSize); ; stride *= 2) {
+    const nx = Math.ceil(width / stride), ny = Math.ceil(height / stride), nz = Math.ceil(depth / stride);
+    if (nx * ny * nz > 65_536) continue;
+    const next = new Uint32Array(nx * ny * nz);
+    if (counts) {
+      const px = Math.ceil(width / (stride / 2)), py = Math.ceil(height / (stride / 2)), pz = Math.ceil(depth / (stride / 2));
+      let i = 0;
+      for (let z = 0; z < pz; z++) for (let y = 0; y < py; y++) for (let x = 0; x < px; x++) {
+        next[(x >> 1) + nx * ((y >> 1) + ny * (z >> 1))] += counts[i++];
+      }
+    } else {
+      const column = Uint32Array.from({ length: width }, (_, x) => Math.floor(x / stride));
+      const words = data.byteOffset % 4 === 0
+        ? new Uint32Array(data.buffer, data.byteOffset, Math.floor(data.length / 4)) : null;
+      for (let z = 0; z < depth; z++) for (let y = 0; y < height; y++) {
+        const row = width * (y + height * z);
+        const cellRow = nx * (Math.floor(y / stride) + ny * Math.floor(z / stride));
+        let x = 0;
+        if (words) {
+          for (; x < width && (row + x) % 4 !== 0; x++) if (data[row + x]) next[cellRow + column[x]]++;
+          for (; x + 4 <= width; x += 4) {
+            if (!words[(row + x) >>> 2]) continue;
+            for (let k = x; k < x + 4; k++) if (data[row + k]) next[cellRow + column[k]]++;
+          }
+        }
+        for (; x < width; x++) if (data[row + x]) next[cellRow + column[x]]++;
+      }
+    }
+    counts = next;
+    const occupied = new Uint8Array(counts.length);
+    for (let z = 0; z < nz; z++) for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
+      const i = x + nx * (y + ny * z);
+      const volume = Math.min(stride, width - x * stride) * Math.min(stride, height - y * stride) * Math.min(stride, depth - z * stride);
+      if (counts[i] * 4 >= volume) occupied[i] = 1;
+    }
+    // Very thin debris can fall below 25% everywhere. Keep its occupied cells in that case.
+    if (!occupied.includes(1)) for (let i = 0; i < counts.length; i++) if (counts[i]) occupied[i] = 1;
+    const boxes = [];
+    for (const box of debrisBoxes(occupied, [nx, ny, nz], stride * voxelSize)) {
+      boxes.push(box);
+      if (boxes.length > limit) break;
+    }
+    if (boxes.length > limit) continue;
+    const extent = [width * voxelSize, height * voxelSize, depth * voxelSize];
+    for (const { center, half } of boxes) for (let axis = 0; axis < 3; axis++) {
+      const excess = Math.max(0, center[axis] + half[axis] - extent[axis]);
+      center[axis] -= excess / 2;
+      half[axis] -= excess / 2;
+    }
+    return boxes;
+  }
 }
 
 /** Pack equal-density solid cells into disjoint cuboids. Their masses add up to the voxel mass. */

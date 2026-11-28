@@ -4,7 +4,8 @@ import { buildZone } from '../world/zone';
 import { CHUNK, type SparseGrid } from '../voxel/grid';
 import { meshChunk } from '../voxel/mesher';
 import type { SimSetup } from './client';
-import { carve, findFailures } from './collapse';
+import { carve, findFailures, takeCrushed } from './collapse';
+import { LARGE_ISLAND, meshIsland, occupiedVoxels } from './debris-mesh';
 import { hashGrid, isEmptyChunk } from './hash';
 
 export interface SimCore {
@@ -94,11 +95,10 @@ function union(a: Region | undefined, b: Region): Region {
 
 function buffersOf(chunks: ChunkUpdate[], islands: Island[] = []): ArrayBuffer[] {
   const set = new Set<ArrayBuffer>();
-  for (const c of chunks) {
-    if (c.data) set.add(c.data.buffer as ArrayBuffer);
-    if (c.mesh) for (const a of [c.mesh.positions, c.mesh.normals, c.mesh.colors, c.mesh.indices]) set.add(a.buffer as ArrayBuffer);
+  for (const { data, mesh } of [...chunks, ...islands]) {
+    if (data) set.add(data.buffer as ArrayBuffer);
+    if (mesh) for (const a of [mesh.positions, mesh.normals, mesh.colors, mesh.indices]) set.add(a.buffer as ArrayBuffer);
   }
-  for (const i of islands) set.add(i.data.buffer as ArrayBuffer);
   return [...set];
 }
 
@@ -152,6 +152,11 @@ export function createSimCore({ build, post }: SimCoreOptions): SimCore {
       if (region) {
         result.region = region;
         islands = findFailures(grid, region);
+        // Supports crushed under a load failure count as removed, so the HUD's destroyed/bill include them.
+        const crushed = takeCrushed(grid);
+        result.removed += crushed.removed;
+        for (const [m, n] of Object.entries(crushed.byMaterial)) result.byMaterial[+m] = (result.byMaterial[+m] ?? 0) + n;
+        for (const island of islands) island.mesh = meshIsland(island, occupiedVoxels(island.data) > LARGE_ISLAND);
       }
       const dirty = grid.takeDirty();
       pruneEmpty(grid, dirty);
