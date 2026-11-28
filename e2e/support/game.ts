@@ -1,0 +1,165 @@
+import type { Page } from '@playwright/test';
+import type { MarinaTestHook, Tower, Vec3 } from '../../src/types';
+import { TIMEOUTS } from './target';
+
+// Typed handle on window.__marina. Every call is a thin page.evaluate over the real hook: nothing is stubbed or cached,
+// so a scenario can only pass if the game itself reports it.
+
+export type Leg = 'west' | 'east';
+export interface ChargePoint {
+  p: Vec3;
+  n: Vec3;
+}
+export type Stats = ReturnType<MarinaTestHook['stats']>;
+export type Hit = ReturnType<MarinaTestHook['lastHit']>;
+
+export interface FrameSample {
+  /** window.__marina.frameTimes() read at the end of the window (last 1,200 rAF deltas, ms). */
+  frames: number[];
+  /** rAF callbacks an independent counter inside the page saw during the window (frames delivered since it started). */
+  browserFrames: number;
+  /** Wall time the window really lasted, ms (setTimeout overshoots a little). */
+  elapsedMs: number;
+}
+
+export class Game {
+  constructor(readonly page: Page) {}
+
+  /** Fresh navigation. Does not wait for the game: MB-02 looks at the page before and independent of `ready`. */
+  async open(): Promise<void> {
+    await this.page.goto('/', { waitUntil: 'domcontentloaded' });
+  }
+
+  /** Waits for the hook to be installed and `ready` to resolve; returns the game's own `readyAt` (ms since navigation start). */
+  async whenReady(): Promise<number> {
+    await this.page.waitForFunction(() => window.__marina !== undefined, undefined, {
+      timeout: TIMEOUTS.ready,
+      polling: 50, // interval, not rAF: the page may be busy uploading when the hook appears
+    });
+    return this.page.evaluate(async (timeoutMs) => {
+      const hook = window.__marina!;
+      const timeout = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`window.__marina.ready did not resolve within ${timeoutMs} ms`)), timeoutMs),
+      );
+      await Promise.race([hook.ready, timeout]);
+      return hook.readyAt;
+    }, TIMEOUTS.ready);
+  }
+
+  /** open() then whenReady(). */
+  async load(): Promise<number> {
+    await this.open();
+    return this.whenReady();
+  }
+
+  /**
+   * Click "Click to play" the way a player would, so timing scenarios run in the playing state (audio context resumed,
+   * start screen gone). Returns false if no such control showed up; that is reported, not fatal, because MB-02 owns the
+   * start screen and a refused pointer lock must not fail a frame-time scenario.
+   */
+  async enterGame(): Promise<boolean> {
+    try {
+      await this.page.getByText(/click to play/i).first().click({ timeout: 5_000 });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  stats(): Promise<Stats> {
+    return this.page.evaluate(() => window.__marina!.stats());
+  }
+  gridHash(): Promise<number> {
+    return this.page.evaluate(() => window.__marina!.gridHash());
+  }
+  lastHit(): Promise<Hit> {
+    return this.page.evaluate(() => window.__marina!.lastHit());
+  }
+  trackedTop(tower: Tower): Promise<number> {
+    return this.page.evaluate((t) => window.__marina!.trackedTop(t), tower);
+  }
+  towerVoxels(tower: Tower): Promise<number> {
+    return this.page.evaluate((t) => window.__marina!.towerVoxels(t), tower);
+  }
+  deckVoxelsAbove(tower: Tower): Promise<number> {
+    return this.page.evaluate((t) => window.__marina!.deckVoxelsAbove(t), tower);
+  }
+  legRing(tower: Tower, leg: Leg, count: number): Promise<ChargePoint[]> {
+    return this.page.evaluate(([t, l, c]) => window.__marina!.legRing(t, l, c), [tower, leg, count] as const);
+  }
+
+  /** Places every charge in one page round trip, in the order given. */
+  async placeCharges(points: ChargePoint[]): Promise<void> {
+    await this.page.evaluate((pts) => {
+      for (const c of pts) window.__marina!.placeCharge(c.p, c.n);
+    }, points);
+  }
+  async detonate(): Promise<void> {
+    await this.page.evaluate(() => window.__marina!.detonate());
+  }
+  async fireRocket(from: Vec3, dir: Vec3): Promise<void> {
+    await this.page.evaluate(([f, d]) => window.__marina!.fireRocket(f, d), [from, dir] as const);
+  }
+
+  /** Fixed 1/60 s steps, waits for worker replies. Correctness only; never use it to measure time. */
+  async advance(seconds: number): Promise<void> {
+    await this.page.evaluate((s) => window.__marina!.advance(s), seconds);
+  }
+  async reset(): Promise<void> {
+    await this.page.evaluate(() => window.__marina!.reset());
+  }
+  /** detonate() immediately followed by reset() in the same task, so the worker's carve replies arrive after the reset. */
+  async detonateThenResetAtOnce(): Promise<void> {
+    await this.page.evaluate(() => {
+      const hook = window.__marina!;
+      hook.detonate();
+      return hook.reset();
+    });
+  }
+
+  /**
+   * Advance in `stepSeconds` chunks until `done()` holds or `maxSeconds` of simulated time have passed.
+   * Chunking does not change the simulation (each chunk is a whole number of 1/60 s steps when stepSeconds is a multiple of 1/60).
+   * Returns whether `done()` held and how many simulated seconds were used; the caller still asserts the outcome.
+   */
+  async advanceUntil(
+    done: () => Promise<boolean>,
+    opts: { maxSeconds: number; stepSeconds: number },
+  ): Promise<{ met: boolean; simulatedSeconds: number }> {
+    let simulatedSeconds = 0;
+    while (simulatedSeconds < opts.maxSeconds) {
+      await this.advance(opts.stepSeconds);
+      simulatedSeconds += opts.stepSeconds;
+      if (await done()) return { met: true, simulatedSeconds };
+    }
+    return { met: await done(), simulatedSeconds };
+  }
+
+  /**
+   * Real time, never advance(): let `durationMs` of real frames go by (optionally detonating at the start of the window)
+   * and return the hook's frame buffer next to an independent in-page rAF count. Done in one evaluate so the window
+   * starts exactly at the detonation and no driver round trip lands inside it. The timer is armed before detonate(),
+   * so a main-thread stall inside detonate() counts toward the window instead of pushing its end out.
+   */
+  sampleFrames(opts: { durationMs: number; detonate?: boolean }): Promise<FrameSample> {
+    return this.page.evaluate(
+      async ({ durationMs, detonate }) => {
+        const hook = window.__marina!;
+        let browserFrames = 0;
+        let live = true;
+        const tick = () => {
+          browserFrames++;
+          if (live) requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+        const t0 = performance.now();
+        const windowEnds = new Promise<void>((resolve) => setTimeout(resolve, durationMs));
+        if (detonate) hook.detonate();
+        await windowEnds;
+        live = false;
+        return { frames: hook.frameTimes(), browserFrames, elapsedMs: performance.now() - t0 };
+      },
+      { durationMs: opts.durationMs, detonate: opts.detonate ?? false },
+    );
+  }
+}
