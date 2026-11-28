@@ -1,0 +1,43 @@
+export const M = {
+  Air: 0,
+  Anchor: 1,
+  Concrete: 2,
+  Steel: 3,
+  Glass: 4,
+  Frame: 5,
+  Stone: 6,
+  White: 7,
+  Foliage: 8,
+  Paving: 9,
+  Roof: 10,
+  Trunk: 11,
+  Soil: 12,
+} as const;
+
+export interface MaterialDef {
+  name: string;
+  rgb: [number, number, number];
+  strength: number;
+  rocketResist: number;
+  shatters: boolean;
+  density: number;
+  price: number;
+}
+
+// Indexed by material id. strength is T4's to tune, price is T10's; values are placeholders.
+// Anchor is the only material that never breaks and the only one collapse treats as ground.
+export const MATERIALS: MaterialDef[] = [
+  { name: 'Air', rgb: [0, 0, 0], strength: 0, rocketResist: 0, shatters: false, density: 0, price: 0 },
+  { name: 'Anchor', rgb: [92, 88, 82], strength: Infinity, rocketResist: Infinity, shatters: false, density: 1, price: 0 },
+  { name: 'Concrete', rgb: [178, 170, 158], strength: 10, rocketResist: 0, shatters: false, density: 2.4, price: 40 },
+  { name: 'Steel', rgb: [96, 102, 110], strength: 30, rocketResist: 1, shatters: false, density: 7.8, price: 120 },
+  { name: 'Glass', rgb: [120, 148, 168], strength: 2, rocketResist: 0, shatters: true, density: 2.5, price: 60 },
+  { name: 'Frame', rgb: [44, 48, 54], strength: 12, rocketResist: 0, shatters: false, density: 2.7, price: 80 },
+  { name: 'Stone', rgb: [150, 146, 140], strength: 14, rocketResist: 0, shatters: false, density: 2.6, price: 50 },
+  { name: 'White', rgb: [236, 236, 232], strength: 8, rocketResist: 0, shatters: false, density: 2.0, price: 45 },
+  { name: 'Foliage', rgb: [72, 130, 60], strength: 1, rocketResist: 0, shatters: false, density: 0.3, price: 5 },
+  { name: 'Paving', rgb: [190, 190, 186], strength: 6, rocketResist: 0, shatters: false, density: 2.2, price: 20 },
+  { name: 'Roof', rgb: [118, 112, 108], strength: 5, rocketResist: 0, shatters: false, density: 1.5, price: 30 },
+  { name: 'Trunk', rgb: [64, 52, 44], strength: 4, rocketResist: 0, shatters: false, density: 0.8, price: 15 },
+  { name: 'Soil', rgb: [110, 90, 70], strength: 3, rocketResist: 0, shatters: false, density: 1.6, price: 10 },
+];
