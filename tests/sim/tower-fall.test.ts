@@ -121,7 +121,7 @@ async function runTowerFall(legs: ('west' | 'east')[], seconds: number, delay = 
     }
     const top = debris.trackedTop('T1');
     return {
-      voxels: mainIslandVoxels, spawnMs, firstStepMs, top, trackedTop: hook.trackedTop('T1'),
+      voxels: mainIslandVoxels, spawnMs, firstStepMs, top, trackedTop: hook.trackedTop('T1'), roofTop: hook.roofTop('T1'),
       firstDebrisBelow60, firstGridAtOrBelow90, standingAbove90: hasStandingAbove90!(), carves: debris.impactCarves(),
     };
   } finally {
@@ -137,6 +137,7 @@ it('drops the real T1 below 60 m after through-cutting both legs', async () => {
   console.info('Both legs, T1 after 20 s', result);
   expect(Number.isFinite(result.top)).toBe(true);
   expect(result.top).toBeLessThan(60);
+  expect(result.roofTop).toBeLessThan(60);
 }, 150_000);
 
 it.each([0, 1, 3, 6])('drops T1 after the west-leg cut with %i steps of reply delay', async (delay) => {
@@ -147,5 +148,6 @@ it.each([0, 1, 3, 6])('drops T1 after the west-leg cut with %i steps of reply de
   expect(result.standingAbove90).toBe(false);
   expect(result.firstGridAtOrBelow90 ?? Infinity).toBeLessThanOrEqual(25);
   expect(result.trackedTop).toBeLessThanOrEqual(90);
+  expect(result.roofTop).toBeLessThan(60);
   expect(result.firstDebrisBelow60).toBeDefined();
 }, 150_000);

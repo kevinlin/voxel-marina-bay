@@ -7,6 +7,8 @@ const METHODS = [
   'advance',
   'legRing',
   'trackedTop',
+  'roofTop',
+  'standingTop',
   'towerVoxels',
   'deckVoxelsAbove',
   'gridHash',

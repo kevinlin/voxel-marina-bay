@@ -49,13 +49,14 @@ Feature: Players knock down a breakable Marina Bay Sands inside a static Marina 
 
   @MB-04b
   Scenario: MB-04b Cutting one T1 leg with a ring of 8 charges topples the tower
+    # With one leg cut, the uncut leg's stump may stay standing up to the legs' join (about 84 m), and a fallen chunk
+    # may come to rest on it. The tower has toppled when its roof section is down and nothing of T1 stands above the join.
     Given the game is ready
     And T1 stands: trackedTop('T1') is above 60 m
-    # With one leg cut, the uncut leg's stump may stay standing up to the legs' join (about 84 m); the tower body above
-    # the join must be down. 90 m separates the two: a body still leaning on the stump reads above 100 m.
     When a ring of 8 charges is placed on the west leg of T1 only
     And the charges are detonated and the simulation advances 25 s
-    Then trackedTop('T1') is below 90 m, the legs' join height: nothing of T1 above the join stands or hangs
+    Then roofTop('T1') is below 60 m: the roof section has come down
+    And standingTop('T1') is below 90 m, the legs' join height: no standing T1 structure remains above the join
 
   @MB-05
   Scenario: MB-05 T1 falls toward T2 and smashes it with no tool used on T2

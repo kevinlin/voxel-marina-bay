@@ -78,6 +78,12 @@ export class Game {
   trackedTop(tower: Tower): Promise<number> {
     return this.page.evaluate((t) => window.__marina!.trackedTop(t), tower);
   }
+  roofTop(tower: Tower): Promise<number> {
+    return this.page.evaluate((t) => window.__marina!.roofTop(t), tower);
+  }
+  standingTop(tower: Tower): Promise<number> {
+    return this.page.evaluate((t) => window.__marina!.standingTop(t), tower);
+  }
   towerVoxels(tower: Tower): Promise<number> {
     return this.page.evaluate((t) => window.__marina!.towerVoxels(t), tower);
   }

@@ -272,6 +272,28 @@ describe('Debris', () => {
     expect(strike()).toHaveLength(1);
   });
 
+  it('follows the roof through a fall and a fracture; standingTop ignores debris', () => {
+    const grid = new SparseGrid(0.5, [-24, 0, 0], [64, 400, 32]);
+    grid.set(2, 160, 2, M.Concrete); // a standing stump inside T1's footprint, top at 80.5 m
+    const hook = debrisHookPart(debris, () => grid);
+    expect(hook.roofTop?.('T1')).toBe(80.5); // nothing detached yet: the standing top
+
+    debris.spawn(cube([-40, 180, 4], [48, 20, 8])); // 24 m long, reaches 190 m, overlaps T1 from x = -24
+    expect(hook.roofTop?.('T1')).toBeCloseTo(189.75, 5);
+    expect(hook.standingTop?.('T1')).toBe(80.5);
+
+    advance(600); // falls ~180 m onto the land at +2 and fractures on landing
+    expect(bodies().length).toBeGreaterThanOrEqual(2);
+    const roof = hook.roofTop?.('T1') ?? NaN;
+    expect(roof).toBeGreaterThan(1);
+    expect(roof).toBeLessThan(15);
+    expect(hook.standingTop?.('T1')).toBe(80.5);
+    expect(hook.trackedTop?.('T1')).toBe(80.5); // the stump dominates trackedTop; roofTop tells the roof apart
+
+    debris.clear();
+    expect(hook.roofTop?.('T1')).toBe(80.5); // markers go with the debris
+  });
+
   it('tracks a tagged body after leaving the footprint and reads the current mirror on reset', () => {
     let grid = new SparseGrid(0.5, [-24, 150, 0], [64, 100, 32]);
     grid.set(2, 2, 2, M.Concrete);

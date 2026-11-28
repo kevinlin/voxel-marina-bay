@@ -1,5 +1,5 @@
 import type RAPIER from '@dimforge/rapier3d-compat';
-import { Vector3, type Material, type Mesh, type Object3D } from 'three';
+import { Quaternion, Vector3, type Material, type Mesh, type Object3D } from 'three';
 import { LEVELS } from '../config';
 import type { CarveShape, Island, MarinaTestHook, MeshBuffers, Tower, Vec2, Vec3 } from '../types';
 import { CHUNK, type SparseGrid } from '../voxel/grid';
@@ -20,6 +20,11 @@ const CRUSH_INTERVAL = 0.25;
 const IMPACT_RETRY = 0.10;
 const DEBRIS_VOXEL_GROUPS = (1 << 16) | 1;
 const TOWERS: Tower[] = ['T1', 'T2', 'T3'];
+/** An island whose top reaches this height inside a tower's footprint carries that tower's roof. MBS roof: 195 m. */
+const ROOF_MIN_Y = 185;
+
+/** Where a tower's roof is: a point in the local frame of the body that holds it (follows splits), or its last height. */
+interface Roof { piece: Piece | undefined; local: Vector3; lastY: number }
 
 type DebrisEvent = { kind: 'impact' | 'splash' | 'shatter'; p: Vec3; energy: number };
 type PieceData = Pick<Island, 'size' | 'voxelSize' | 'data'>;
@@ -153,6 +158,7 @@ function halfIsland(piece: PieceData, axis: number, start: number, end: number):
 
 export class Debris {
   private readonly pieces = new Set<Piece>();
+  private readonly roofs = new Map<Tower, Roof>();
   private readonly byCollider = new Map<number, Piece>();
   private readonly listeners = new Set<(event: DebrisEvent) => void>();
   private readonly fractures = new Map<Piece, Generator<void, Fragment[]>>();
@@ -179,7 +185,8 @@ export class Debris {
     const desc = this.rapier.RigidBodyDesc.dynamic().setTranslation(...island.min);
     if (island.tip) desc.setAngvel(new Vector3(...island.tip));
     const physics = coarse ? { mass: island.mass, center: new Vector3(...island.com).sub(new Vector3(...island.min)) } : undefined;
-    this.add({ data, size: island.size, voxelSize: island.voxelSize }, desc, tags, false, island.mesh, coarse ? voxels : 0, physics);
+    const piece = this.add({ data, size: island.size, voxelSize: island.voxelSize }, desc, tags, false, island.mesh, coarse ? voxels : 0, physics);
+    if (piece) for (const tower of tags) this.markRoof(tower, piece, island);
     this.enforceLimit(events);
     this.emit(events);
   }
@@ -296,12 +303,49 @@ export class Debris {
       else this.split(piece, this.fragments(piece), events);
     }
     this.enforceLimit(events);
+    for (const roof of this.roofs.values()) this.roofY(roof);
     this.emit(events);
     return carves;
   }
 
+  /** Current height (m) of the tower's roof once it has broken free, or undefined while it was never detached. */
+  roofTop(tower: Tower): number | undefined {
+    const roof = this.roofs.get(tower);
+    return roof ? this.roofY(roof) : undefined;
+  }
+
+  private roofY(roof: Roof): number {
+    if (roof.piece && this.pieces.has(roof.piece)) {
+      const t = roof.piece.body.translation(), q = roof.piece.body.rotation();
+      roof.lastY = roof.local.clone().applyQuaternion(new Quaternion(q.x, q.y, q.z, q.w)).y + t.y;
+    } else {
+      roof.piece = undefined; // removed (dust, out of the world): keep the last known height
+    }
+    return roof.lastY;
+  }
+
+  /** Puts the tower's roof marker on its highest voxel inside the tower's footprint, if this island reaches the roof. */
+  private markRoof(tower: Tower, piece: Piece, island: Island): void {
+    if (this.roofs.has(tower)) return;
+    const { min, size, voxelSize: vs, data } = island;
+    if (min[1] + size[1] * vs < ROOF_MIN_Y) return;
+    const ring = this.towerFootprints[tower];
+    for (let y = size[1] - 1; y >= 0; y--) {
+      for (let z = 0; z < size[2]; z++) {
+        for (let x = 0; x < size[0]; x++) {
+          if (!data[x + size[0] * (y + size[1] * z)]) continue;
+          if (!pointInRing(ring, min[0] + (x + 0.5) * vs, min[2] + (z + 0.5) * vs)) continue;
+          const local = new Vector3((x + 0.5) * vs, (y + 0.5) * vs, (z + 0.5) * vs);
+          this.roofs.set(tower, { piece, local, lastY: min[1] + local.y });
+          return;
+        }
+      }
+    }
+  }
+
   clear(): void {
     for (const piece of this.pieces) this.remove(piece);
+    this.roofs.clear();
     this.queue?.free();
     this.queue = undefined;
     this.recentImpacts.length = 0;
@@ -576,6 +620,8 @@ export class Debris {
     const position = piece.mesh.position.clone();
     const rotation = piece.mesh.quaternion.clone();
     const linear = piece.body.linvel(), angular = piece.body.angvel(), center = piece.body.worldCom();
+    const roofs = [...this.roofs.values()].filter((roof) => roof.piece === piece);
+    for (const roof of roofs) this.roofY(roof);
     this.remove(piece);
     for (const { start, data, size, voxelSize, voxels, mesh, shatters } of fragments) {
       const origin = new Vector3().setComponent(axis, start * piece.voxelSize).applyQuaternion(rotation).add(position);
@@ -586,6 +632,12 @@ export class Debris {
       const desc = this.rapier.RigidBodyDesc.dynamic().setTranslation(origin.x, origin.y, origin.z)
         .setRotation(rotation).setAngvel(angular);
       const child = this.add({ data, size, voxelSize }, desc, piece.tags, piece.splashed, mesh, voxels > LARGE_ISLAND ? voxels : 0);
+      for (const roof of roofs) {
+        const along = roof.local.getComponent(axis) - start * piece.voxelSize;
+        if (along < 0 || along >= size[axis] * voxelSize) continue;
+        roof.local = roof.local.clone().setComponent(axis, along);
+        roof.piece = child; // undefined if the fragment could not be built: the last height stays
+      }
       if (child) {
         const offset = new Vector3().copy(child.body.worldCom()).sub(center);
         child.body.setLinvel(offset.crossVectors(angular, offset).add(linear), true);
@@ -633,11 +685,19 @@ function towerGrid(grid: SparseGrid, footprint: Vec2[]) {
 
 export function debrisHookPart(
   debris: Debris, mirror: () => SparseGrid, readStats?: MarinaTestHook['stats'],
-): Pick<MarinaTestHook, 'trackedTop' | 'towerVoxels' | 'deckVoxelsAbove' | 'stats'> {
+): Pick<MarinaTestHook, 'trackedTop' | 'roofTop' | 'standingTop' | 'towerVoxels' | 'deckVoxelsAbove' | 'stats'> {
   const sample = (tower: Tower) => towerGrid(mirror(), debris.towerFootprints[tower]);
   return {
     trackedTop: (tower) => {
       const top = Math.max(sample(tower).top, debris.trackedTop(tower));
+      return Number.isFinite(top) ? top : 0;
+    },
+    roofTop: (tower) => {
+      const top = debris.roofTop(tower) ?? sample(tower).top;
+      return Number.isFinite(top) ? top : 0;
+    },
+    standingTop: (tower) => {
+      const top = sample(tower).top;
       return Number.isFinite(top) ? top : 0;
     },
     towerVoxels: (tower) => sample(tower).voxels,

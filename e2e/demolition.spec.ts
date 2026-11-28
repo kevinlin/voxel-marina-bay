@@ -16,7 +16,7 @@ const READY = 'Given the game is ready';
 const RING = 8;
 /** A tower that still stands has voxels or bodies tagged to it above this height, m. */
 const STANDING_TOP_M = 60;
-/** One leg cut: the uncut leg's stump may stand up to the legs' join (~84 m); the tower body above it must be down. */
+/** One leg cut: the uncut leg's stump may stand up to the legs' join (~84 m); no standing T1 structure above it. */
 const ONE_LEG_TOP_M = 90;
 const WINDOW_MS = 10_000;
 
@@ -144,8 +144,11 @@ test('MB-04b Cutting one T1 leg with a ring of 8 charges topples the tower', { t
     await game.advance(25);
   });
 
-  await test.step("Then trackedTop('T1') is below 90 m, the legs' join height: nothing of T1 above the join stands or hangs", async () => {
-    expect(await game.trackedTop('T1'), "trackedTop('T1') after cutting one leg").toBeLessThan(ONE_LEG_TOP_M);
+  await test.step("Then roofTop('T1') is below 60 m: the roof section has come down", async () => {
+    expect(await game.roofTop('T1'), "roofTop('T1') after cutting one leg").toBeLessThan(STANDING_TOP_M);
+  });
+  await test.step("And standingTop('T1') is below 90 m, the legs' join height: no standing T1 structure remains above the join", async () => {
+    expect(await game.standingTop('T1'), "standingTop('T1') after cutting one leg").toBeLessThan(ONE_LEG_TOP_M);
   });
 });
 
