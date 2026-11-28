@@ -62,6 +62,38 @@ function advance(frames: number): CarveShape[] {
 }
 
 describe('Debris', () => {
+  function concreteSlab() {
+    const grid = new SparseGrid(0.5, [-48, 2, 0], [32, 32, 32]);
+    for (let z = 8; z < 16; z++) for (let x = 8; x < 16; x++) grid.set(x, 0, z, M.Concrete);
+    statics.applyChunks(grid, grid.takeDirty());
+  }
+
+  it('lets 200 voxels of rubble rest on concrete for ten seconds without crushing it', () => {
+    concreteSlab();
+    debris.spawn(cube([-43.5, 2.51, 4.5], [5, 8, 5]));
+    expect(advance(600)).toEqual([]);
+    expect(bodies()[0].isSleeping()).toBe(true);
+    expect(bodies()[0].worldCom().y).toBeCloseTo(4.5, 1);
+  });
+
+  it('crushes concrete under a sustained heavy load at most four times per simulated second', () => {
+    concreteSlab();
+    debris.spawn(cube([-47, 2.51, 1], [20, 20, 20], M.Steel));
+    const frames: number[] = [];
+    for (let i = 0; i < 60; i++) {
+      const shapes = advance(1);
+      if (!shapes.length) continue;
+      expect(shapes).toHaveLength(1);
+      expect(shapes[0]).toMatchObject({ kind: 'sphere', r: 1.5 });
+      expect(shapes[0].c[1]).toBeGreaterThanOrEqual(2);
+      expect(shapes[0].c[1]).toBeLessThanOrEqual(2.5);
+      frames.push(i);
+    }
+    expect(frames.length).toBeGreaterThanOrEqual(2);
+    expect(frames.length).toBeLessThanOrEqual(4);
+    for (let i = 1; i < frames.length; i++) expect(frames[i] - frames[i - 1]).toBeGreaterThanOrEqual(15);
+  });
+
   it('settles a 10³ island from 20 m on the land trimesh within five seconds', () => {
     debris.spawn(cube([-20, 20, 0], [10, 10, 10]));
     expect(advance(300)).toEqual([]);

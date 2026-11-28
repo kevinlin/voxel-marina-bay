@@ -6,13 +6,17 @@ import { CHUNK, type SparseGrid } from '../voxel/grid';
 import { M, MATERIALS } from '../voxel/materials';
 import { clipRingToRect, pointInRing, rectOf, ringArea } from '../world/ground';
 import { coarseBoxes, debrisBoxes, debrisMesh, LARGE_ISLAND, meshFracture, meshIsland, occupiedVoxels } from './debris-mesh';
-import { DEBRIS_BOX_GROUPS, voxelCollider, worldBounds } from './static-colliders';
+import { chunkSupport, DEBRIS_BOX_GROUPS, voxelCollider, worldBounds } from './static-colliders';
 
 const BODY_LIMIT = 300;
 const CARVE_BUDGET = 6;
 const IMPACT_ENERGY = 2_500;
 const FRACTURE_ENERGY = 12_000;
 const FRACTURE_SIZE = 12; // metres along the longest axis
+const MIN_CRUSH_LOAD = 20_000; // force floor keeps ordinary rubble from wearing holes in slabs
+const CRUSH_FORCE_PER_STRENGTH = 2_000; // Rapier force per strength unit per square metre
+const CRUSH_DWELL = 0.05;
+const CRUSH_INTERVAL = 0.25;
 const DEBRIS_VOXEL_GROUPS = (1 << 16) | 1;
 const TOWERS: Tower[] = ['T1', 'T2', 'T3'];
 
@@ -34,11 +38,18 @@ interface Piece extends PieceData {
   center: Vector3;
   linear: Vector3;
   angular: Vector3;
+  crushLoadTime: number;
+  nextCrush: number;
 }
 
 interface Impact {
   energy: number;
   p: Vec3 | null;
+}
+
+interface Crush {
+  p: Vec3;
+  ratio: number;
 }
 
 interface Fragment extends PieceData {
@@ -140,6 +151,7 @@ export class Debris {
   private readonly fractures = new Map<Piece, Generator<void, Fragment[]>>();
   private queue?: RAPIER.EventQueue;
   private carves = 0;
+  private time = 0;
 
   constructor(
     private readonly rapier: typeof RAPIER,
@@ -173,6 +185,7 @@ export class Debris {
       if (!inWorld(center) || !finite(linear) || !finite(angular) || !this.syncMesh(piece, false)) this.remove(piece);
     }
     if (!(dt > 0 && Number.isFinite(dt))) return [];
+    this.time += dt;
     const events: DebrisEvent[] = [];
     this.advanceFracture(events);
     this.world.timestep = dt;
@@ -197,6 +210,7 @@ export class Debris {
 
     const strongest = new Map<Piece, Impact>();
     const chunks = new Map<Piece, Map<number, Impact>>();
+    const crushing = new Map<Piece, Crush>();
     this.queue?.drainContactForceEvents((event) => {
       let handle = event.collider1(), otherHandle = event.collider2();
       if (!this.byCollider.has(handle)) [handle, otherHandle] = [otherHandle, handle];
@@ -209,11 +223,20 @@ export class Debris {
       const useOther = other && collider.shapeType() === this.rapier.ShapeType.Voxels;
       const impact = useOther ? this.impactAt(other, piece, target, collider, event, dt)
         : this.impactAt(piece, other, collider, target, event, dt);
+      const isChunk = !other && target.parent() === null && target.shapeType() === this.rapier.ShapeType.Voxels;
+      if (isChunk && this.time + 1e-9 >= piece.nextCrush) {
+        // The contact carries the load of any debris supported above this body as well.
+        const load = event.totalForceMagnitude();
+        if (load > MIN_CRUSH_LOAD) {
+          const crush = this.crushAt(collider, target, event.maxForceDirection(), load, piece.voxelSize);
+          if (crush && crush.ratio > (crushing.get(piece)?.ratio ?? 0)) crushing.set(piece, crush);
+        }
+      }
       if (!impact) return;
 
       if (impact.energy > (strongest.get(piece)?.energy ?? 0)) strongest.set(piece, impact);
       if (other && impact.energy > (strongest.get(other)?.energy ?? 0)) strongest.set(other, impact);
-      if (!other && impact.p && target.parent() === null && target.shapeType() === this.rapier.ShapeType.Voxels) {
+      if (isChunk && impact.p) {
         let contacts = chunks.get(piece);
         if (!contacts) chunks.set(piece, contacts = new Map());
         if (impact.energy > (contacts.get(otherHandle)?.energy ?? 0)) contacts.set(otherHandle, impact);
@@ -223,6 +246,19 @@ export class Debris {
     const carves: CarveShape[] = [...chunks.values()].flatMap((hits) => [...hits.values()])
       .sort((a, b) => b.energy - a.energy).slice(0, CARVE_BUDGET)
       .map(({ p, energy }) => ({ kind: 'sphere', c: p!, r: Math.min(8, Math.cbrt(energy / IMPACT_ENERGY)) }));
+    for (const piece of this.pieces) {
+      piece.crushLoadTime = crushing.has(piece) ? piece.crushLoadTime + dt : Math.max(0, piece.crushLoadTime - dt);
+    }
+    if (carves.length < CARVE_BUDGET) {
+      for (const [piece, crush] of [...crushing].sort((a, b) => b[1].ratio - a[1].ratio)) {
+        if (piece.crushLoadTime + 1e-9 < CRUSH_DWELL) continue;
+        if (carves.some((shape) => shape.kind === 'sphere' && Math.hypot(...shape.c.map((n, axis) => n - crush.p[axis])) < shape.r)) continue;
+        carves.push({ kind: 'sphere', c: crush.p, r: 1.5 });
+        piece.nextCrush = this.time + CRUSH_INTERVAL;
+        piece.crushLoadTime = 0;
+        if (carves.length === CARVE_BUDGET) break;
+      }
+    }
     this.carves += carves.length;
     for (const [piece, impact] of strongest) {
       if (impact.p) events.push({ kind: 'impact', p: impact.p, energy: impact.energy });
@@ -242,6 +278,7 @@ export class Debris {
     this.queue?.free();
     this.queue = undefined;
     this.carves = 0;
+    this.time = 0;
   }
 
   count(): number { return this.pieces.size; }
@@ -287,7 +324,7 @@ export class Debris {
     const piece: Piece = {
       ...data, body, mesh, tags, coarse, glass: coarse && data.data.includes(M.Glass),
       mass: 0, volume: 0, radius: 0, wet: false, waterVertex: 0, splashed,
-      center: new Vector3(), linear: new Vector3(), angular: new Vector3(),
+      center: new Vector3(), linear: new Vector3(), angular: new Vector3(), crushLoadTime: 0, nextCrush: 0,
     };
     const attach = (collider: RAPIER.ColliderDesc) => {
       const attached = this.world.createCollider(collider.setFriction(0.8).setRestitution(0.05)
@@ -377,6 +414,45 @@ export class Debris {
     piece.wet = wet;
     piece.body.setLinearDamping(wet ? 3 : 0);
     piece.body.setAngularDamping(wet ? 4 : 0);
+  }
+
+  private crushAt(
+    collider: RAPIER.Collider, target: RAPIER.Collider, direction: RAPIER.Vector, load: number, voxelSize: number,
+  ): Crush | undefined {
+    const point = new Vector3(), normal = new Vector3(), origin = new Vector3();
+    const position = collider.translation(), rotation = collider.rotation();
+    let best: Crush | undefined;
+    this.world.contactPair(collider, target, (manifold, flipped) => {
+      manifold.normal(normal);
+      if (flipped) normal.negate();
+      if (Math.abs(normal.dot(direction)) < 0.8) return;
+      const solverCount = manifold.numSolverContacts();
+      const count = solverCount || manifold.numContacts();
+      for (let i = 0; i < count; i++) {
+        if (solverCount) {
+          if (!manifold.solverContactPoint(i, point)) continue;
+        } else {
+          const local = flipped ? manifold.localContactPoint2(i, point) : manifold.localContactPoint1(i, point);
+          if (!local) continue;
+          point.applyQuaternion(rotation).add(position);
+          const reach = Math.max(voxelSize, Math.abs(manifold.contactDist(i)) + 0.1);
+          origin.copy(point).addScaledVector(normal, -reach);
+          const hit = target.castRay(new this.rapier.Ray(origin, normal), reach * 2, false);
+          if (hit < 0) continue;
+          point.copy(origin).addScaledVector(normal, hit);
+        }
+        if (!finite(point)) continue;
+        const support = chunkSupport(target, point, normal);
+        if (!support) continue;
+        const capacity = Math.max(MIN_CRUSH_LOAD, support.strength * Math.max(1, support.area) * CRUSH_FORCE_PER_STRENGTH);
+        const ratio = load / capacity;
+        if (ratio > (best?.ratio ?? 1)) {
+          // Keep the crater on the loaded side of the face so it removes the compressed layer.
+          best = { p: point.addScaledVector(normal, voxelSize * 0.75).toArray(), ratio };
+        }
+      }
+    });
+    return best;
   }
 
   private impactAt(

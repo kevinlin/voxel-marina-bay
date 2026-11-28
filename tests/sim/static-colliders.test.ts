@@ -1,10 +1,10 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import type { Collider } from '@dimforge/rapier3d-compat';
 import { afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
-import { StaticColliders } from '../../src/sim/static-colliders';
+import { chunkSupport, StaticColliders } from '../../src/sim/static-colliders';
 import type { GroundData } from '../../src/types';
 import { CHUNK, SparseGrid } from '../../src/voxel/grid';
-import { M } from '../../src/voxel/materials';
+import { M, MATERIALS } from '../../src/voxel/materials';
 
 const ground: GroundData = {
   land: [{ outer: [[-20, -20], [20, -20], [20, 20], [-20, 20]], holes: [
@@ -51,6 +51,21 @@ it('creates one fixed voxel collider per occupied chunk, aligned to its world or
   expect(left.containsPoint({ x: 19.75, y: 19.25, z: 7.25 })).toBe(true);
   expect(right.containsPoint({ x: 20.25, y: 20.25, z: 7.25 })).toBe(true);
   expect(right.containsPoint({ x: 20.25, y: 19.25, z: 7.25 })).toBe(false);
+});
+
+it('reads the contacted material and changes the estimated support area after a chunk update', () => {
+  const grid = new SparseGrid(0.5, [8, 10, 16], [32, 32, 32]);
+  for (let z = 0; z < 3; z++) for (let x = 0; x < 3; x++) grid.set(x, 0, z, M.Concrete);
+  grid.set(1, 0, 1, M.Steel);
+  statics.applyChunks(grid, grid.takeDirty());
+  const p = { x: 8.75, y: 10.5, z: 16.75 };
+  const down = { x: 0, y: -1, z: 0 };
+  expect(chunkSupport(chunks()[0], p, down)).toMatchObject({ strength: MATERIALS[M.Steel].strength, area: 2.25 });
+
+  grid.set(1, 0, 1, M.Anchor);
+  grid.set(0, 0, 0, M.Air);
+  statics.applyChunks(grid, grid.takeDirty());
+  expect(chunkSupport(chunks()[0], p, down)).toMatchObject({ strength: Infinity, area: 2 });
 });
 
 it('rebuilds only supplied keys and removes both absent and allocated-empty chunks', () => {

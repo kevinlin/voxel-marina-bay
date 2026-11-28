@@ -3,6 +3,7 @@ import { LEVELS, WORLD_BOX } from '../config';
 import { project } from '../geo/project';
 import type { GroundData, Vec3 } from '../types';
 import { CHUNK, type SparseGrid } from '../voxel/grid';
+import { MATERIALS } from '../voxel/materials';
 import { landTriangles } from '../world/ground';
 
 const [west, north] = project(WORLD_BOX.n, WORLD_BOX.w);
@@ -12,6 +13,33 @@ export const worldBounds = { west, north, east, south };
 // The high 16 bits are the membership mask and the low 16 bits are the filter mask.
 export const DEBRIS_BOX_GROUPS = (2 << 16) | 4;
 const STATIC_GROUPS = (4 << 16) | 2;
+
+const chunkCells = new WeakMap<RAPIER.Collider, { data: Uint8Array; origin: Vec3; voxelSize: number }>();
+
+/** Strength of the contacted voxel and the occupied face area around it. */
+export function chunkSupport(collider: RAPIER.Collider, p: RAPIER.Vector, inward: RAPIER.Vector) {
+  const chunk = chunkCells.get(collider);
+  if (!chunk) return;
+  const { data, origin, voxelSize } = chunk;
+  const n = [inward.x, inward.y, inward.z];
+  const cell = [p.x, p.y, p.z].map((value, axis) => Math.floor((value - origin[axis]) / voxelSize + n[axis] * 0.3));
+  const at = ([x, y, z]: number[]) => x >= 0 && y >= 0 && z >= 0 && x < CHUNK && y < CHUNK && z < CHUNK
+    ? data[x + CHUNK * (y + CHUNK * z)] : 0;
+  const material = at(cell);
+  if (!material) return;
+
+  const abs = n.map(Math.abs);
+  const axis = abs.indexOf(Math.max(...abs));
+  const u = (axis + 1) % 3, v = (axis + 2) % 3;
+  const sample = [...cell];
+  let occupied = 0;
+  for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) {
+    sample[u] = cell[u] + i;
+    sample[v] = cell[v] + j;
+    if (at(sample)) occupied++;
+  }
+  return { strength: MATERIALS[material].strength, area: occupied * voxelSize ** 2 };
+}
 
 export function voxelCollider(rapier: typeof RAPIER, data: Uint8Array, size: Vec3, voxelSize: number) {
   let count = 0;
@@ -57,7 +85,9 @@ export class StaticColliders {
       const shape = voxelCollider(this.rapier, data, [CHUNK, CHUNK, CHUNK], grid.voxelSize);
       if (!shape) continue;
       const p = grid.toMetres([cx * CHUNK, cy * CHUNK, cz * CHUNK]);
-      this.chunks.set(key, this.world.createCollider(shape.setTranslation(...p).setCollisionGroups(STATIC_GROUPS)));
+      const collider = this.world.createCollider(shape.setTranslation(...p).setCollisionGroups(STATIC_GROUPS));
+      this.chunks.set(key, collider);
+      chunkCells.set(collider, { data, origin: p, voxelSize: grid.voxelSize });
     }
   }
 
