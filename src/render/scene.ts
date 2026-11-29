@@ -4,12 +4,13 @@ import {
   HemisphereLight,
   PCFShadowMap,
   PerspectiveCamera,
+  PMREMGenerator,
   Scene,
   SRGBColorSpace,
   Vector3,
   WebGLRenderer,
 } from 'three';
-import type { Material } from 'three';
+import type { Material, WebGLRenderTarget } from 'three';
 import { CSM } from 'three/addons/csm/CSM.js';
 import { Sky } from 'three/addons/objects/Sky.js';
 import type { Ground } from './ground';
@@ -33,6 +34,8 @@ export interface SceneKit {
   quality: Quality;
   /** Make a material receive CSM sun shadows (composes with an existing onBeforeCompile, e.g. the voxel material). */
   useShadows(material: Material): void;
+  /** Generate and bind the fixed sky's environment when the voxel textures arrive. */
+  enableSkyEnvironment(): void;
   /** Add the ground group, wire its materials into CSM, and drive its water each frame. */
   attachGround(ground: Ground): void;
   /** Per frame, before render: advances water and adapts render scale. dt in seconds. */
@@ -71,6 +74,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneKit {
   u.sunPosition.value.copy(sun);
   sky.name = 'sky';
   scene.add(sky);
+  let environment: WebGLRenderTarget | undefined;
 
   scene.add(new HemisphereLight(0xb4cae6, 0x8c7d68, 1.1));
 
@@ -135,6 +139,19 @@ export function createScene(canvas: HTMLCanvasElement): SceneKit {
     csm,
     quality,
     useShadows,
+    enableSkyEnvironment() {
+      if (!environment) {
+        const skyScene = new Scene();
+        skyScene.add(sky.clone());
+        const generator = new PMREMGenerator(renderer);
+        try {
+          environment = generator.fromScene(skyScene);
+        } finally {
+          generator.dispose();
+        }
+      }
+      scene.environment = environment.texture;
+    },
     attachGround,
     update(dt) {
       quality.sample(dt);
@@ -150,6 +167,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneKit {
       window.removeEventListener('resize', resize);
       csm.remove();
       csm.dispose();
+      environment?.dispose();
       renderer.dispose();
     },
   };

@@ -26,7 +26,7 @@ interface Region {
  * non-empty region. A changed chunk rebuilds only its own region. All region meshes share one material; the old
  * BufferGeometry is disposed whenever a region is rebuilt or emptied.
  *
- * The mesher's 3-byte normal and colour attributes are repacked to 4 bytes on merge: 4-byte-aligned vertex formats
+ * The mesher's 3-byte normal attributes are repacked to 4 bytes on merge: 4-byte-aligned vertex formats
  * are uploaded as-is, while 3-byte ones make ANGLE/Metal convert the buffer on the CPU.
  */
 export class ChunkMeshes {
@@ -99,16 +99,13 @@ export class ChunkMeshes {
     for (const m of region.chunks.values()) {
       const n = m.positions.length / 3;
       positions.set(m.positions, v * 3);
+      colors.set(m.colors, v * 4);
       for (let k = 0; k < n; k++) {
         const d = (v + k) * 4;
         const s = k * 3;
         normals[d] = m.normals[s];
         normals[d + 1] = m.normals[s + 1];
         normals[d + 2] = m.normals[s + 2];
-        colors[d] = m.colors[s];
-        colors[d + 1] = m.colors[s + 1];
-        colors[d + 2] = m.colors[s + 2];
-        colors[d + 3] = 255;
       }
       for (let k = 0; k < m.indices.length; k++) index[i + k] = m.indices[k] + v;
       v += n;

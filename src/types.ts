@@ -10,7 +10,7 @@ export type Vec2 = [number, number];
 export interface MeshBuffers {
   positions: Float32Array;
   normals: Int8Array;
-  colors: Uint8Array;
+  colors: Uint8Array; // RGBA bytes per vertex (sRGB x AO in RGB, material id in A)
   indices: Uint32Array;
 }
 

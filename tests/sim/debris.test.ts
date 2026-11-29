@@ -1,6 +1,6 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import type { RigidBody } from '@dimforge/rapier3d-compat';
-import { Mesh, MeshBasicMaterial, Scene } from 'three';
+import { Mesh, MeshBasicMaterial, Scene, Vector3 } from 'three';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { Debris, debrisHookPart } from '../../src/sim/debris';
 import { meshIsland } from '../../src/sim/debris-mesh';
@@ -59,6 +59,20 @@ function advance(frames: number): CarveShape[] {
     result.push(...shapes);
   }
   return result;
+}
+
+function expectPattern(mesh: Mesh, originalOrigin: Vec3, worldOrigin: Vector3, rotation: Mesh['quaternion']) {
+  mesh.updateMatrixWorld();
+  const p = mesh.geometry.getAttribute('position');
+  const texPos = mesh.geometry.getAttribute('texPos');
+  expect(texPos?.count).toBe(p.count);
+  expect(texPos.itemSize).toBe(3);
+  for (let i = 0; i < p.count; i++) {
+    const local = new Vector3().fromBufferAttribute(p, i);
+    expect(new Vector3().fromBufferAttribute(texPos, i).toArray()).toEqual(local.clone().add(new Vector3(...originalOrigin)).toArray());
+    const expected = local.clone().applyQuaternion(rotation).add(worldOrigin);
+    expect(mesh.localToWorld(local).distanceTo(expected)).toBeLessThan(0.0001);
+  }
 }
 
 describe('Debris', () => {
@@ -233,6 +247,29 @@ describe('Debris', () => {
     ]);
     expect(advance(240)).toEqual([]);
     expect(bodies().every((body) => body.isSleeping())).toBe(true);
+  });
+
+  it('keeps the source world pattern on a translated, rotated island and both impact fragments', () => {
+    const island = cube([-50, 22, 3], [24, 4, 4]);
+    island.mesh = meshIsland(island);
+    debris.spawn(island);
+    const parent = scene.children[0] as Mesh;
+    const [body] = bodies();
+    // A quarter turn about Y leaves the box level for the impact while changing its horizontal axes.
+    const rotation = parent.quaternion.clone().set(0, Math.SQRT1_2, 0, Math.SQRT1_2);
+    body.setRotation(rotation, true);
+    body.setTranslation({ x: -45, y: 22, z: 8 }, true);
+    debris.step(dt);
+    expect(parent.geometry.getAttribute('position').array).toBe(island.mesh.positions);
+    expectPattern(parent, island.min, new Vector3().copy(body.translation()), rotation);
+    let frames = 0;
+    while (debris.count() === 1 && frames++ < 240) debris.step(dt);
+    expect(scene.children).toHaveLength(2);
+    for (const [i, mesh] of (scene.children as Mesh[]).entries()) {
+      const offset = i * 6;
+      const worldOrigin = new Vector3(offset, 0, 0).applyQuaternion(parent.quaternion).add(parent.position);
+      expectPattern(mesh, [-50 + offset, 22, 3], worldOrigin, parent.quaternion);
+    }
   });
 
   it('traces a fast lateral impact on a one-voxel wall against the struck face', () => {

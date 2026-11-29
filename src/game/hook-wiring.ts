@@ -392,7 +392,7 @@ export function createReadiness(now: () => number = () => performance.now()): Re
  * `window.__marina`: exists from the start (so a test can await `ready` while the world loads), and `wire()` adds the
  * tool, debris and game parts once the game exists. Until then every other method throws "not wired".
  */
-export function createGameHook(readiness: Readiness): {
+export function createGameHook(readiness: Readiness, textures?: Pick<MarinaTestHook, 'textures'>): {
   hook: MarinaTestHook;
   /** `selected` is the player's current tool (for `hook.tool()`); without it `tool()` stays "not wired". */
   wire(game: Game, loop: GameLoop, selected?: () => ToolId): void;
@@ -405,6 +405,7 @@ export function createGameHook(readiness: Readiness): {
       },
     },
   ];
+  if (textures) parts.push(textures);
   const hook = createHook(parts);
   return {
     hook,

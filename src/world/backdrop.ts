@@ -104,13 +104,13 @@ export function mergeMeshes(meshes: MeshBuffers[]): MeshBuffers {
   }
   const positions = new Float32Array(nv * 3);
   const normals = new Int8Array(nv * 3);
-  const colors = new Uint8Array(nv * 3);
+  const colors = new Uint8Array(nv * 4);
   const indices = new Uint32Array(ni);
   let v = 0, i = 0;
   for (const m of meshes) {
     positions.set(m.positions, v * 3);
     normals.set(m.normals, v * 3);
-    colors.set(m.colors, v * 3);
+    colors.set(m.colors, v * 4);
     for (let k = 0; k < m.indices.length; k++) indices[i + k] = m.indices[k] + v;
     v += m.positions.length / 3;
     i += m.indices.length;

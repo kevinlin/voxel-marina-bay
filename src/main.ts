@@ -14,11 +14,12 @@ import { mbsTowerFootprints } from './game/tools';
 import { ChunkMeshes } from './render/chunks';
 import { buildGround } from './render/ground';
 import { createScene } from './render/scene';
-import { createVoxelMaterial } from './render/voxel-material';
+import { createVoxelMaterial, setVoxelTextures } from './render/voxel-material';
+import { loadVoxelTextures } from './render/voxel-textures';
 import { Debris } from './sim/debris';
 import { SimClient } from './sim/client';
 import { StaticColliders } from './sim/static-colliders';
-import type { Footprint, GroundData, MeshBuffers, Vec3 } from './types';
+import type { Footprint, GroundData, MeshBuffers, TextureStatus, Vec3 } from './types';
 import { createHud } from './ui/hud';
 import { createStartScreen } from './ui/start-screen';
 import type { BackdropMsg } from './world/backdrop';
@@ -32,16 +33,16 @@ function addTile(scene: Scene, material: ConstructorParameters<typeof Mesh>[1], 
   const n = m.positions.length / 3;
   if (n === 0 || m.indices.length === 0) return undefined;
   const normals = new Int8Array(n * 4);
-  const colors = new Uint8Array(n * 4);
   for (let k = 0; k < n; k++) {
-    normals.set(m.normals.subarray(k * 3, k * 3 + 3), k * 4);
-    colors.set(m.colors.subarray(k * 3, k * 3 + 3), k * 4);
-    colors[k * 4 + 3] = 255;
+    const s = k * 3, d = k * 4;
+    normals[d] = m.normals[s];
+    normals[d + 1] = m.normals[s + 1];
+    normals[d + 2] = m.normals[s + 2];
   }
   const geo = new BufferGeometry();
   geo.setAttribute('position', new BufferAttribute(m.positions, 3));
   geo.setAttribute('normal', new BufferAttribute(normals, 4, false));
-  geo.setAttribute('color', new BufferAttribute(colors, 4, true));
+  geo.setAttribute('color', new BufferAttribute(m.colors, 4, true));
   geo.setIndex(new BufferAttribute(m.indices, 1));
   geo.computeBoundingSphere();
   geo.computeBoundingBox();
@@ -55,15 +56,65 @@ function addTile(scene: Scene, material: ConstructorParameters<typeof Mesh>[1], 
 }
 
 const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
+const params = new URLSearchParams(location.search);
+const requestedMode = params.get('tex') ?? import.meta.env.VITE_TEX_MODE ?? 'on';
+const textureMode = requestedMode === 'off' || requestedMode === 'flat' || requestedMode === 'probe' ? requestedMode : 'on';
+const neutral = params.get('neutral') === '1';
+const textureStatus: Omit<TextureStatus, 'gpuTextures'> = {
+  state: textureMode === 'off' ? 'off' : 'loading', layers: 0, boundMaterials: 0, framesSinceBound: 0,
+};
+let gpuTextures = () => 0;
 
 // window.__marina exists from the first line so a test can await `ready` while the world loads.
 const readiness = createReadiness();
-const gameHook = createGameHook(readiness);
+const gameHook = createGameHook(readiness, { textures: () => ({ ...textureStatus, gpuTextures: gpuTextures() }) });
 window.__marina = gameHook.hook;
 
 async function main() {
   const kit = createScene(canvas);
   const base = import.meta.env.BASE_URL;
+  gpuTextures = () => kit.renderer.info.memory.textures;
+  const backdropMaterial = createVoxelMaterial(1);
+  const zoneMaterial = createVoxelMaterial(0.5);
+  const debrisMaterial = createVoxelMaterial(0.5, { texPos: true });
+  const voxelMaterials = [zoneMaterial, backdropMaterial, debrisMaterial];
+  for (const material of voxelMaterials) kit.useShadows(material);
+
+  if (textureMode !== 'off') {
+    void loadVoxelTextures(base, textureMode).then((tex) => {
+      try {
+        kit.renderer.initTexture(tex.albedo);
+        kit.renderer.initTexture(tex.normal);
+        if (!neutral) kit.enableSkyEnvironment();
+        for (const material of voxelMaterials) {
+          if (neutral) material.defines!.VOXEL_NEUTRAL = 1;
+          setVoxelTextures(material, tex);
+        }
+      } catch (error) {
+        tex.dispose();
+        throw error;
+      }
+
+      // Wait for an actual voxel draw, even if the uploads finish before any worker has sent a mesh.
+      const beforeRender = voxelMaterials.map((material) => material.onBeforeRender);
+      for (const material of voxelMaterials) material.onBeforeRender = (_r, _s, _c, _g, mesh) => {
+        const afterRender = mesh.onAfterRender;
+        mesh.onAfterRender = (...args) => {
+          mesh.onAfterRender = afterRender;
+          afterRender.apply(mesh, args);
+          voxelMaterials.forEach((m, i) => { m.onBeforeRender = beforeRender[i]; });
+          textureStatus.state = 'bound';
+          textureStatus.layers = tex.layers.length;
+          textureStatus.boundMaterials = voxelMaterials.length;
+        };
+      };
+    }).catch((error) => {
+      kit.scene.environment = null;
+      for (const material of voxelMaterials) setVoxelTextures(material, null);
+      textureStatus.state = 'failed';
+      console.warn('[marina] voxel textures unavailable', error);
+    });
+  }
 
   // ---- data (Rapier's wasm initialises meanwhile) ----
   const [ground, footprints] = await Promise.all([
@@ -76,8 +127,6 @@ async function main() {
   // ---- the backdrop worker is the long pole: start it first ----
   const backdropWorker = new Worker(new URL('./world/backdrop.worker.ts', import.meta.url), { type: 'module' });
   const tiles = { loaded: 0, expected: 0 };
-  const backdropMaterial = createVoxelMaterial(1);
-  kit.useShadows(backdropMaterial);
   let tBackdrop = 0;
   const backdropDone = new Promise<void>((resolve, reject) => {
     backdropWorker.onmessage = (e: MessageEvent<BackdropMsg>) => {
@@ -98,14 +147,12 @@ async function main() {
   // ---- sim client, meshes, physics ----
   const simWorker = new Worker(new URL('./sim/sim.worker.ts', import.meta.url), { type: 'module' });
   const client = new SimClient(simWorker, { footprints });
-  const zoneMaterial = createVoxelMaterial(0.5);
-  kit.useShadows(zoneMaterial);
   const meshes = new ChunkMeshes(kit.scene, zoneMaterial);
 
   const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
   const statics = new StaticColliders(RAPIER, world, ground);
   const towers = mbsTowerFootprints(footprints);
-  const debris = new Debris(RAPIER, world, kit.scene, zoneMaterial, towers);
+  const debris = new Debris(RAPIER, world, kit.scene, debrisMaterial, towers);
 
   // ---- backdrop collision: OSM buildings at once, hand-built landmarks once their voxels are reduced to boxes ----
   let backdropIndex = new BackdropIndex(backdropFootprints(footprints));
@@ -187,7 +234,7 @@ async function main() {
   });
 
   // ?cam=x,y,z,tx,ty,tz puts the (flying) player at an eye position looking at a target: for screenshots.
-  const q = new URLSearchParams(location.search).get('cam')?.split(',').map(Number);
+  const q = params.get('cam')?.split(',').map(Number);
   if (q && q.length >= 6 && q.every(Number.isFinite)) {
     const d: Vec3 = [q[3] - q[0], q[4] - q[1], q[5] - q[2]];
     const len = Math.hypot(...d);
@@ -206,7 +253,9 @@ async function main() {
     render: (frameDt) => {
       particles.update(frameDt);
       kit.update(frameDt);
+      const alreadyBound = textureStatus.state === 'bound';
       kit.render();
+      if (alreadyBound) textureStatus.framesSinceBound++;
     },
     busy: () => game.busy(),
     settle: () => game.settled(),

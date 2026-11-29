@@ -14,7 +14,7 @@ function vertex(m: MeshBuffers, i: number) {
   return {
     p: [m.positions[i * 3], m.positions[i * 3 + 1], m.positions[i * 3 + 2]],
     n: [m.normals[i * 3], m.normals[i * 3 + 1], m.normals[i * 3 + 2]],
-    c: [m.colors[i * 3], m.colors[i * 3 + 1], m.colors[i * 3 + 2]],
+    c: Array.from(m.colors.subarray(i * 4, i * 4 + 3)),
   };
 }
 
@@ -36,7 +36,7 @@ describe('meshChunk', () => {
     expect(verts(m)).toBe(24);
     expect(m.indices.length).toBe(36);
     expect(m.normals.length).toBe(72);
-    expect(m.colors.length).toBe(72);
+    expect(m.colors.length).toBe(96);
     expect(Math.max(...m.indices)).toBe(23);
     // one quad per direction
     const dirs = new Set<string>();
@@ -79,6 +79,17 @@ describe('meshChunk', () => {
     const seen = new Set<string>();
     for (let i = 0; i < verts(m); i++) seen.add(vertex(m, i).c.join(','));
     expect(seen).toEqual(new Set([MATERIALS[M.Steel].rgb.join(','), MATERIALS[M.Glass].rgb.join(',')]));
+  });
+
+  it('stores the face material id in the fourth colour byte of every vertex', () => {
+    const g = mk();
+    g.set(1, 1, 1, M.Steel);
+    g.set(5, 1, 1, M.Glass);
+    const m = meshChunk(g, 0, 0, 0);
+    expect(m.colors.length).toBe(verts(m) * 4);
+    for (let i = 0; i < verts(m); i++) {
+      expect(m.colors[i * 4 + 3]).toBe(m.positions[i * 3] < 2 ? M.Steel : M.Glass);
+    }
   });
 
   it('two voxels in adjacent chunks share no internal face (5 + 5 quads)', () => {
@@ -175,7 +186,8 @@ describe('meshChunk', () => {
     const ma = meshChunk(a, 0, 0, 0);
     const mb0 = meshChunk(b, 0, 0, 0);
     const mb1 = meshChunk(b, 1, 0, 0);
-    const sumColours = (...ms: MeshBuffers[]) => ms.reduce((s, m) => s + m.colors.reduce((x, y) => x + y, 0), 0);
+    const sumColours = (...ms: MeshBuffers[]) => ms.reduce((s, m) =>
+      s + m.colors.reduce((x, y, i) => i % 4 === 3 ? x : x + y, 0), 0);
     // the split shape has extra quads along the chunk seam, but every shared-face cell must be culled
     expect(quads(mb0) + quads(mb1)).toBeGreaterThanOrEqual(quads(ma));
     const wallBottom = (m: MeshBuffers) => {
@@ -190,7 +202,7 @@ describe('meshChunk', () => {
     let dark = 0;
     for (const m of [mb0, mb1])
       for (let i = 0; i < verts(m); i++)
-        if (m.normals[i * 3 + 1] === 1 && m.positions[i * 3 + 1] === 1 && m.colors[i * 3] + m.colors[i * 3 + 1] + m.colors[i * 3 + 2] < full) dark++;
+        if (m.normals[i * 3 + 1] === 1 && m.positions[i * 3 + 1] === 1 && lum(vertex(m, i).c) < full) dark++;
     expect(dark).toBeGreaterThan(0);
   });
 
