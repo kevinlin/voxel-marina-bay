@@ -7,7 +7,7 @@ import type { SfxName } from '../../src/audio/audio';
 afterEach(() => vi.restoreAllMocks());
 
 /** Sounds whose files are generated after this code is integrated (T7b). Remove a name here once its file exists. */
-const PENDING_FILES: SfxName[] = ['satchel_throw', 'airstrike_whistle', 'cannon_fire', 'meteor_incoming', 'meteor_impact'];
+const TOOL_SOUNDS: SfxName[] = ['satchel_throw', 'airstrike_whistle', 'cannon_fire', 'meteor_incoming', 'meteor_impact'];
 
 describe('SFX_NAMES', () => {
   it('lists the 14 original files and the five tool sounds, without duplicates', () => {
@@ -15,14 +15,10 @@ describe('SFX_NAMES', () => {
     expect(new Set(SFX_NAMES).size).toBe(19);
     expect(SFX_NAMES).toContain('ambience_bay');
     expect(SFX_NAMES).toContain('wind_high');
-    for (const n of PENDING_FILES) expect(SFX_NAMES).toContain(n);
+    for (const n of TOOL_SOUNDS) expect(SFX_NAMES).toContain(n);
   });
 
-  it.each(SFX_NAMES.filter((n) => !PENDING_FILES.includes(n)))('%s has a file in public/audio', (name) => {
-    expect(existsSync(new URL(`../../public/audio/${name}.mp3`, import.meta.url))).toBe(true);
-  });
-
-  it.skip.each(PENDING_FILES)('%s has a file in public/audio (pending generation)', (name) => {
+  it.each(SFX_NAMES)('%s has a file in public/audio', (name) => {
     expect(existsSync(new URL(`../../public/audio/${name}.mp3`, import.meta.url))).toBe(true);
   });
 });
