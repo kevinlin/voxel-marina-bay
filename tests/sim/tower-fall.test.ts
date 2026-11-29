@@ -50,6 +50,11 @@ async function runTowerFall(legs: ('west' | 'east')[], seconds: number, delay = 
     for (const { key, data } of reply.chunks) mirror.setChunk(...mirror.unkey(key), data);
     statics.applyChunks(mirror, mirror.takeDirty());
     if (reply.t !== 'carved') return;
+    // This fixture applies worker replies directly, so it must wake supports as Game.handleReply does.
+    if (reply.result.removedBounds) {
+      const { min, max } = reply.result.removedBounds;
+      debris.wakeInBox([min[0] - 1, min[1] - 1, min[2] - 1], [max[0] + 1, max[1] + 1, max[2] + 1]);
+    }
     if (legs.length === 1 && firstGridAtOrBelow90 === undefined && !hasStandingAbove90()) {
       firstGridAtOrBelow90 = step / 60;
     }

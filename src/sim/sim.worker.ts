@@ -93,6 +93,11 @@ function union(a: Region | undefined, b: Region): Region {
   return a;
 }
 
+function worldBounds(grid: SparseGrid, region: Region): Region {
+  // The carve region includes the last removed voxel. Its outer face is one voxel farther out.
+  return { min: grid.toMetres(region.min), max: grid.toMetres(region.max.map((n) => n + 1) as Vec3) };
+}
+
 function buffersOf(chunks: ChunkUpdate[], islands: Island[] = []): ArrayBuffer[] {
   const set = new Set<ArrayBuffer>();
   for (const { data, mesh } of [...chunks, ...islands]) {
@@ -142,7 +147,7 @@ export function createSimCore({ build, post }: SimCoreOptions): SimCore {
       }
       const shapes: CarveShape[] = msg.shapes;
       const resist = msg.cause === 'rocket';
-      const result: CarveResult = { removed: 0, byMaterial: {}, region: { min: [0, 0, 0], max: [-1, -1, -1] }, removedBounds: null }; // C0: T1 fills removedBounds
+      const result: CarveResult = { removed: 0, byMaterial: {}, region: { min: [0, 0, 0], max: [-1, -1, -1] }, removedBounds: null };
       let region: Region | undefined;
       grid.takeDirty();
       for (const shape of shapes) {
@@ -160,7 +165,13 @@ export function createSimCore({ build, post }: SimCoreOptions): SimCore {
         const crushed = takeCrushed(grid);
         result.removed += crushed.removed;
         for (const [m, n] of Object.entries(crushed.byMaterial)) result.byMaterial[+m] = (result.byMaterial[+m] ?? 0) + n;
-        for (const island of islands) island.mesh = meshIsland(island, occupiedVoxels(island.data) > LARGE_ISLAND);
+        const bounds = worldBounds(grid, region);
+        if (crushed.region) union(bounds, worldBounds(grid, crushed.region));
+        for (const island of islands) {
+          union(bounds, { min: island.min, max: island.min.map((n, i) => n + island.size[i] * island.voxelSize) as Vec3 });
+          island.mesh = meshIsland(island, occupiedVoxels(island.data) > LARGE_ISLAND);
+        }
+        result.removedBounds = bounds;
       }
       const dirty = grid.takeDirty();
       pruneEmpty(grid, dirty);

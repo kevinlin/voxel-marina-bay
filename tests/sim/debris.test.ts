@@ -1,11 +1,13 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import type { RigidBody } from '@dimforge/rapier3d-compat';
 import { Mesh, MeshBasicMaterial, Scene, Vector3 } from 'three';
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ZONE } from '../../src/config';
 import { Debris, debrisHookPart } from '../../src/sim/debris';
 import { meshIsland } from '../../src/sim/debris-mesh';
+import { createSimCore } from '../../src/sim/sim.worker';
 import { StaticColliders } from '../../src/sim/static-colliders';
-import type { CarveShape, GroundData, Island, Tower, Vec2, Vec3 } from '../../src/types';
+import type { CarveShape, FromSim, GroundData, Island, Tower, Vec2, Vec3 } from '../../src/types';
 import { SparseGrid } from '../../src/voxel/grid';
 import { M, MATERIALS } from '../../src/voxel/materials';
 
@@ -47,7 +49,7 @@ afterEach(() => {
 
 function bodies(): RigidBody[] {
   const result: RigidBody[] = [];
-  world.forEachRigidBody((body) => { if (body.isDynamic()) result.push(body); });
+  world.forEachRigidBody((body) => result.push(body));
   return result;
 }
 
@@ -76,18 +78,56 @@ function expectPattern(mesh: Mesh, originalOrigin: Vec3, worldOrigin: Vector3, r
 }
 
 describe('Debris', () => {
-  function concreteSlab() {
+  function concreteSlab(material: number = M.Concrete) {
     const grid = new SparseGrid(0.5, [-48, 2, 0], [32, 32, 32]);
-    for (let z = 8; z < 16; z++) for (let x = 8; x < 16; x++) grid.set(x, 0, z, M.Concrete);
+    for (let z = 8; z < 16; z++) for (let x = 8; x < 16; x++) grid.set(x, 0, z, material);
     statics.applyChunks(grid, grid.takeDirty());
     return grid;
   }
+
+  function elevatedSlab() {
+    const origin: Vec3 = [-48, 2, 0];
+    const grid = new SparseGrid(0.5, origin, [32, 32, 32]);
+    for (let z = 8; z < 16; z++) for (let x = 8; x < 16; x++) grid.set(x, 12, z, M.Concrete);
+    for (let z = 8; z < 10; z++) for (let x = 8; x < 10; x++) {
+      grid.set(x, 0, z, M.Anchor);
+      for (let y = 1; y < 12; y++) grid.set(x, y, z, M.Concrete);
+    }
+    const mirror = new SparseGrid(grid.voxelSize, origin, grid.dims);
+    let reply: Extract<FromSim, { t: 'carved' }> | undefined;
+    const core = createSimCore({ build: () => grid, post: (msg) => {
+      if ('chunks' in msg) {
+        for (const { key, data } of msg.chunks) mirror.setChunk(...mirror.unkey(key), data);
+        statics.applyChunks(mirror, mirror.takeDirty());
+      }
+      if (msg.t === 'carved') reply = msg;
+    } });
+    core.handle({ t: 'init', zone: ZONE, gen: 0 });
+    return (c: Vec3, r: number) => {
+      core.handle({ t: 'carve', gen: 0, id: 1, cause: 'charge', shapes: [{ kind: 'sphere', c, r }] });
+      if (!reply?.result.removedBounds) throw new Error('expected removedBounds in carved reply');
+      return reply.result.removedBounds;
+    };
+  }
+
+  it('a resting cube freezes', () => {
+    debris.spawn(cube([-30, 6, 0], [8, 8, 8]));
+    expect(debris.awakeCount()).toBe(1);
+    expect(debris.movingBounds()).toEqual([{ min: [-30, 6, 0], max: [-26, 10, 4] }]);
+    advance(240);
+    const [body] = bodies();
+    expect(debris.awakeCount()).toBe(0);
+    expect(debris.movingBounds()).toEqual([]);
+    expect(body.bodyType()).toBe(RAPIER.RigidBodyType.Fixed);
+    expect(body.isCcdEnabled()).toBe(false);
+    for (let i = 0; i < body.numColliders(); i++) expect(body.collider(i).activeEvents()).toBe(0);
+  });
 
   it('lets 200 voxels of rubble rest on concrete for ten seconds without crushing it', () => {
     concreteSlab();
     debris.spawn(cube([-43.5, 2.51, 4.5], [5, 8, 5]));
     expect(advance(600)).toEqual([]);
-    expect(bodies()[0].isSleeping()).toBe(true);
+    expect(bodies()[0].isFixed()).toBe(true);
     expect(bodies()[0].worldCom().y).toBeCloseTo(4.5, 1);
   });
 
@@ -107,30 +147,122 @@ describe('Debris', () => {
     expect(frames.length).toBeGreaterThanOrEqual(2);
     expect(frames.length).toBeLessThanOrEqual(4);
     for (let i = 1; i < frames.length; i++) expect(frames[i] - frames[i - 1]).toBeGreaterThanOrEqual(15);
-    expect(advance(240).length).toBeGreaterThanOrEqual(10);
-    expect(bodies()[0].isSleeping()).toBe(false);
+    advance(180);
+    expect(bodies()[0].isFixed()).toBe(true);
+    expect(advance(60)).toEqual([]);
   });
 
-  it('starts falling in the first step after removing a sleeping body’s slab', () => {
-    const grid = concreteSlab();
-    debris.spawn(cube([-43.5, 2.51, 4.5]));
+  it('wakes when its support is carved', () => {
+    const cut = elevatedSlab();
+    debris.spawn(cube([-42, 8.51, 6]));
     advance(360);
     const [body] = bodies();
-    expect(body.isSleeping()).toBe(true);
+    expect(body.isFixed()).toBe(true);
     const y = body.worldCom().y;
 
-    grid.setChunk(0, 0, 0, undefined);
-    statics.applyChunks(grid, grid.takeDirty());
+    const bounds = cut([-41.5, 8.25, 6.5], 1.5);
+    debris.wakeInBox(bounds.min, bounds.max);
+    expect(body.isDynamic()).toBe(true);
     debris.step(dt);
-    expect(body.worldCom().y).toBeLessThan(y);
     expect(body.linvel().y).toBeLessThan(0);
+    advance(59);
+    expect(body.worldCom().y).toBeLessThan(y - 0.5);
+  });
+
+  it('wakes when a remote cut releases its support in the same reply', () => {
+    const cut = elevatedSlab();
+    debris.spawn(cube([-42, 8.51, 6]));
+    advance(240);
+    const [body] = bodies();
+    expect(body.isFixed()).toBe(true);
+
+    const bounds = cut([-43.5, 3.25, 4.5], 0.8);
+    expect(bounds.max[1]).toBe(8.5);
+    // Allow for the Rapier contact margin, as Game.handleReply does.
+    debris.wakeInBox(bounds.min, [bounds.max[0], bounds.max[1] + 1, bounds.max[2]]);
+    expect(body.isDynamic()).toBe(true);
+  });
+
+  it('a frozen pile falls when its base piece is evicted', () => {
+    debris.spawn(cube([-42, 2.01, -2], [6, 2, 6]));
+    advance(240);
+    debris.spawn(cube([-42, 3.01, -2], [6, 3, 6]));
+    advance(240);
+    debris.spawn(cube([-42, 4.51, -2], [6, 3, 6]));
+    advance(300);
+    const [base, middle, top] = bodies().sort((a, b) => a.translation().y - b.translation().y);
+    expect([base, middle, top].every((body) => body.isFixed())).toBe(true);
+    expect(top.worldCom().y).toBeCloseTo(5.25, 1);
+    for (let i = 0; i < 298; i++) debris.spawn(cube([10_000 + i * 4, 20, 0], [6, 3, 6]));
+    expect(base.isValid()).toBe(false);
+    expect(middle.isDynamic()).toBe(true);
+    expect(top.isDynamic()).toBe(true);
+    const y = top.worldCom().y;
+    advance(30);
+    expect(top.worldCom().y).toBeLessThan(y - 0.5);
+  });
+
+  it('wakes in a blast', () => {
+    debris.spawn(cube([-30, 2.01, 0]));
+    debris.spawn(cube([-20, 2.01, 0]));
+    advance(240);
+    const [near, far] = bodies().sort((a, b) => a.translation().x - b.translation().x);
+    expect(near.isFixed() && far.isFixed()).toBe(true);
+    debris.wakeNear([-35.9, 2.5, 0.5], 6);
+    expect(near.isDynamic()).toBe(true);
+    expect(near.isCcdEnabled()).toBe(true);
+    expect(near.collider(0).activeEvents()).toBe(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS);
+    expect(far.isFixed()).toBe(true);
+    expect(debris.awakeCount()).toBe(1);
+  });
+
+  it('wakes on an energetic hit from moving debris', () => {
+    debris.spawn(cube([-40, 2.01, 0], [4, 4, 4]));
+    advance(240);
+    const [stationary] = bodies();
+    expect(stationary.isFixed()).toBe(true);
+    debris.spawn(cube([-46, 2.5, 0], [4, 4, 4], M.Steel));
+    const striker = bodies().find((body) => body.isDynamic())!;
+    striker.setLinvel({ x: 36, y: 0, z: 0 }, true);
+    advance(12);
+    expect(stationary.isDynamic()).toBe(true);
+  });
+
+  it('a resting heavy piece stops crushing', () => {
+    concreteSlab(M.Anchor);
+    debris.spawn(cube([-44, 2.51, 4], [10, 20, 10], M.Steel));
+    advance(240);
+    expect(bodies()[0].isFixed()).toBe(true);
+    expect(advance(300)).toEqual([]);
+  });
+
+  it('water test is O(1)', () => {
+    const sample = cube([30, 5, 0], [20, 20, 20]);
+    // The empty corner dips under before any solid part of the piece does.
+    sample.data.fill(0);
+    for (let i = 0; i < sample.data.length; i++) {
+      const x = i % 20, y = Math.floor(i / 20) % 20;
+      if (x <= 2 || y >= 17) sample.data[i] = M.Concrete;
+    }
+    debris.spawn(sample);
+    const [body] = bodies();
+    body.setRotation({ x: 0, y: 0, z: -Math.sin(Math.PI / 8), w: Math.cos(Math.PI / 8) }, true);
+    const positions = (scene.children[0] as Mesh).geometry.getAttribute('position');
+    const reads = [vi.spyOn(positions, 'getX'), vi.spyOn(positions, 'getY'), vi.spyOn(positions, 'getZ')];
+    debris.step(dt);
+    expect(body.linearDamping()).toBe(0);
+    body.setTranslation({ x: 30, y: 0.75, z: 0 }, true);
+    debris.step(dt);
+    expect(body.linearDamping()).toBe(3);
+    expect(reads.reduce((total, spy) => total + spy.mock.calls.length, 0)).toBeLessThanOrEqual(8);
+    reads.forEach((spy) => spy.mockRestore());
   });
 
   it('settles a 10³ island from 20 m on the land trimesh within five seconds', () => {
     debris.spawn(cube([-20, 20, 0], [10, 10, 10]));
     expect(advance(300)).toEqual([]);
     const [body] = bodies();
-    expect(body.isSleeping()).toBe(true);
+    expect(body.isFixed()).toBe(true);
     expect(body.worldCom().y).toBeCloseTo(4.5, 1);
   });
 
@@ -246,7 +378,7 @@ describe('Debris', () => {
       expect.closeTo(-47, 1), expect.closeTo(-41, 1),
     ]);
     expect(advance(240)).toEqual([]);
-    expect(bodies().every((body) => body.isSleeping())).toBe(true);
+    expect(bodies().every((body) => body.isFixed())).toBe(true);
   });
 
   it('keeps the source world pattern on a translated, rotated island and both impact fragments', () => {
