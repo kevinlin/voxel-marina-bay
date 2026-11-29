@@ -2,7 +2,7 @@ import { GRID, ZONE } from '../config';
 import { project } from '../geo/project';
 import { gridDims } from '../sim/client';
 import type { Footprint, Vec3 } from '../types';
-import { SparseGrid } from '../voxel/grid';
+import { CHUNK, SparseGrid } from '../voxel/grid';
 import { VoxelWriter } from '../voxel/writer';
 import { ZONE_LANDMARKS, zoneFootprints } from './registry';
 import { buildStructure, footprintColumns } from './structure';
@@ -24,35 +24,23 @@ export function extrudeFootprint(grid: SparseGrid, f: Footprint, y0: number, y1:
 }
 
 /** The initial rasterisation is clipped to ZONE even when a zone-owned outline crosses the border. */
-class InitialZoneGrid extends SparseGrid {
-  private readonly min: Vec3;
-  private readonly max: Vec3;
-
-  constructor(zone: typeof ZONE, bounds: typeof GRID) {
-    super(zone.voxel, bounds.min, gridDims(bounds, zone.voxel));
-    this.min = zone.min.map((m, i) => Math.ceil((m - bounds.min[i]) / zone.voxel)) as Vec3;
-    this.max = zone.max.map((m, i) => Math.floor((m - bounds.min[i]) / zone.voxel)) as Vec3;
-  }
-
-  override set(x: number, y: number, z: number, m: number): void {
-    if (x >= this.min[0] && x < this.max[0] && y >= this.min[1] && y < this.max[1] && z >= this.min[2] && z < this.max[2]) {
-      super.set(x, y, z, m);
-    }
-  }
-}
-
-/** Builds only zone-owned buildings and landmarks into a fresh, world-sized sparse grid. */
 export function buildZone(footprints: Footprint[], zone: typeof ZONE = ZONE, bounds: typeof GRID = GRID): SparseGrid {
-  const initial = new InitialZoneGrid(zone, bounds);
-  for (const f of zoneFootprints(footprints, zone).sort((a, b) => a.minHeight - b.minHeight)) buildStructure(initial, f);
+  // Built as it always was, on a grid spanning only ZONE (its dims clip what lies outside), then moved chunk by chunk into
+  // the GRID-sized grid. GRID.min is a whole number of chunks below ZONE.min, so no voxel is touched, chunk order is kept,
+  // and the landmark builders' hot loops stay on one SparseGrid class (an overriding subclass cost ~0.5 s of load).
+  const local = new SparseGrid(zone.voxel, zone.min, gridDims(zone, zone.voxel));
+  for (const f of zoneFootprints(footprints, zone).sort((a, b) => a.minHeight - b.minHeight)) buildStructure(local, f);
   for (const l of ZONE_LANDMARKS) {
     const [x, z] = project(l.placement.lat, l.placement.lon);
-    l.build(new VoxelWriter(initial, [x, 0, z], l.placement.rotY));
+    l.build(new VoxelWriter(local, [x, 0, z], l.placement.rotY));
   }
-  const grid = new SparseGrid(initial.voxelSize, initial.origin, initial.dims);
-  for (const key of initial.chunkKeys()) {
-    const position = initial.unkey(key);
-    grid.setChunk(...position, initial.getChunk(...position));
+  const grid = new SparseGrid(zone.voxel, bounds.min, gridDims(bounds, zone.voxel));
+  const chunkM = CHUNK * zone.voxel;
+  const offset = [0, 1, 2].map((i) => (zone.min[i] - bounds.min[i]) / chunkM);
+  if (!offset.every(Number.isInteger)) throw new Error('buildZone: GRID.min must be a whole number of chunks below ZONE.min');
+  for (const key of local.chunkKeys()) {
+    const [cx, cy, cz] = local.unkey(key);
+    grid.setChunk(cx + offset[0], cy + offset[1], cz + offset[2], local.getChunk(cx, cy, cz));
   }
   grid.takeDirty();
   return grid;
