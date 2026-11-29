@@ -17,6 +17,11 @@ export const SFX_NAMES = [
   'splash_large',
   'ambience_bay',
   'wind_high',
+  'satchel_throw',
+  'airstrike_whistle',
+  'cannon_fire',
+  'meteor_incoming',
+  'meteor_impact',
 ] as const;
 export type SfxName = (typeof SFX_NAMES)[number];
 
