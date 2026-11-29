@@ -1,13 +1,17 @@
+import path from 'node:path';
 import { defineConfig } from '@playwright/test';
-import { BASE_URL, DEVICE_SCALE_FACTOR, TIMEOUTS, VIEWPORT, WEB_SERVER_COMMAND } from './e2e/support/target';
+import { BASE_URL, DEVICE_SCALE_FACTOR, OUTPUT_DIR, TIMEOUTS, VIEWPORT, WEB_SERVER_COMMAND } from './e2e/support/target';
 
 // Acceptance gate for the voxel Marina Bay demolition game.
 // Headed Chrome only: the timing scenarios (MB-08, MB-09) measure real frames on the real GPU.
 // Vitest collects tests/**/*.test.ts only, and this config collects e2e/**/*.spec.ts only, so neither picks up the other.
+//
+// Everything a run writes goes under OUTPUT_DIR (env E2E_OUTPUT_DIR, default e2e/.artifacts; see e2e/support/target.ts),
+// so two runs that name different directories never overwrite each other's results.json, report or attachments.
 export default defineConfig({
   testDir: './e2e',
   testMatch: '**/*.spec.ts',
-  outputDir: './e2e/.artifacts/test-results',
+  outputDir: path.join(OUTPUT_DIR, 'test-results'),
 
   // One browser at a time: parallel tabs would share the GPU and corrupt the frame-time scenarios.
   fullyParallel: false,
@@ -21,8 +25,8 @@ export default defineConfig({
 
   reporter: [
     ['list'],
-    ['json', { outputFile: './e2e/.artifacts/results.json' }],
-    ['html', { outputFolder: './e2e/.artifacts/report', open: 'never' }],
+    ['json', { outputFile: path.join(OUTPUT_DIR, 'results.json') }],
+    ['html', { outputFolder: path.join(OUTPUT_DIR, 'report'), open: 'never' }],
   ],
 
   webServer: {
