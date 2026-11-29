@@ -16,6 +16,10 @@ const METHODS = [
   'stats',
   'frameTimes',
   'reset',
+  'useTool',
+  'tool',
+  'voxelAt',
+  'textures',
 ] as const;
 
 const FIELDS = ['ready', 'readyAt'] as const;

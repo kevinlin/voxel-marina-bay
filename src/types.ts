@@ -99,6 +99,17 @@ export type FromSim =
 // --- test hook (T7 owns src/game/hook.ts; e2e uses it) ---
 export type Tower = 'T1' | 'T2' | 'T3';
 
+/** The six tools on the belt (keys 1-6). Semantics: docs/specs/plan_textures-weapons-help.md, "Tool semantics". */
+export type ToolId = 'rocket' | 'charge' | 'satchel' | 'airstrike' | 'cannon' | 'meteor';
+
+export interface TextureStatus {
+  state: 'off' | 'loading' | 'bound' | 'failed';
+  layers: number; // layers in each bound array (0 until bound)
+  boundMaterials: number; // voxel materials (zone, backdrop, debris) using the arrays
+  framesSinceBound: number;
+  gpuTextures: number; // renderer.info.memory.textures, for leak checks across R
+}
+
 export interface MarinaTestHook {
   ready: Promise<void>; // resolves when zone meshes + all backdrop tiles are uploaded AND input is enabled
   readyAt: number; // ms since navigation start when ready resolved
@@ -126,6 +137,10 @@ export interface MarinaTestHook {
   };
   frameTimes(): number[]; // last 1,200 real requestAnimationFrame deltas in ms
   reset(): Promise<void>; // resolves after 'reset-done' is applied
+  useTool(tool: ToolId, from: Vec3, dir: Vec3): void; // same path as a left click with that tool selected
+  tool(): ToolId; // the player's current selection
+  voxelAt(p: Vec3): number; // material id in the mirror grid at world point p (0 = air)
+  textures(): TextureStatus;
 }
 
 declare global {

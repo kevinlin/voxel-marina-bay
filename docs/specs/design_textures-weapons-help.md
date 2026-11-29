@@ -57,8 +57,8 @@ Status: approved by user 2026-11-29 ("Look good. Proceed"). Extends [design_voxe
 - **Material id reaches the GPU.** The mesher writes the material id per vertex (the colour attribute already gets a 4th byte when repacked in `src/render/chunks.ts`; use it). All mesh producers follow: zone chunks, backdrop worker, debris islands.
 - **One texture array per map, layer = material id.** Albedo, normal, roughness (pack as the builder sees fit). 1024 x 1024 per layer, GPU mipmaps. Shipped as one WebP per layer per map under `public/tex/`, decoded off the main thread (`createImageBitmap` + `OffscreenCanvas` in a worker) into two `DataArrayTexture`s. About 220 MB of GPU memory at 19 layers x 2 maps, fine on the target machine. (My call, 2026-11-29: KTX2 was the first choice, but KTX-Software has no Homebrew formula and needs a manually downloaded installer. Revisit if memory or download size becomes a problem.)
 - **Texture is detail, palette is tone.** Albedo layers are normalised to mean 1 and multiplied onto the vertex colour (material rgb x AO). Before textures load, detail = 1, so the game looks exactly like today. `MATERIALS[].rgb` stays the single source of tone (particles, debris, HUD use it too). (My call.)
-- **Mapping.** Faces are axis-aligned, so planar mapping on the two in-face axes, per-material tile size in metres. Coordinates are the voxel's original grid position (object space), so detail stays glued to debris: debris geometry is built in original world coordinates and moved by `bodyPose x spawnPose^-1`, or the builder's equivalent.
-- **Lighting.** Normal map in the face's tangent frame; roughness map x table roughness; metalness per material. Sky reflections: PMREM environment from the existing `Sky`, set once (sun is fixed).
+- **Mapping.** Faces are axis-aligned, so planar mapping on the two in-face axes, per-material tile size in metres. Coordinates come from the voxel's original world position, so detail stays glued to debris: debris keeps its body-local geometry and carries the original position in a per-vertex attribute, through fractures too. Exact data contract: the plan's "Frozen contracts".
+- **Lighting.** Normal map in the face's tangent frame; roughness map x table roughness; metalness per material. Sky reflections: PMREM environment from the existing `Sky`, set when the textures bind, so the fallback stays identical to today.
 - **Distance.** Detail and normal fade out as texels go sub-pixel (mips plus the existing `fwidth` fade), so the 1 m backdrop stays calm.
 - **Sources.**
   - Generic (scanned CC0 sets): concrete, steel, frame (dark painted aluminium), stone (granite), white (render/plaster), paving, roof, foliage, trunk (bark), soil, anchor (ground rock/concrete). Glass for ordinary towers from photo-referenced generation.
@@ -79,13 +79,13 @@ Belt modelled on the reference: number keys pick, mouse wheel steps, Q swaps to 
 | 5 | Cannon | Hitscan slug that bores straight through: spheres about 1.2 m radius every 1 m along the ray until a penetration budget is spent (steel spends more than concrete, glass almost nothing). Built for cutting legs from range |
 | 6 | Meteor | Click marks a point; a rock falls from about 400 m and hits after about 3 s; sphere about 12 m plus a bored column below it. The SkyPark tool |
 
-- Each fire is one `carve` call (one collapse analysis), same as a detonation today.
+- Each blast is one `carve` batch at the moment it goes off (air strike: three batches 0.4 s apart). Blasts use the rocket rule (steel resists), the cannon and charges the charge rule. G with charges and satchels live sends the charges batch, then the satchels batch. Timed tools run on simulation time like rockets in flight. Full table: the plan's "Tool semantics".
 - Test hook gains one deterministic entry point, `useTool(tool, from, dir)`, kept in sync with `MarinaTestHook`.
 - New sounds via ElevenLabs: satchel throw, air-strike whistle, cannon shot, meteor incoming, meteor impact. Existing explosion sounds cover the blasts.
 
 ## Controls help
 
-- A panel in a corner of the HUD listing every control. H opens and closes it; clickable while the menu is up. Collapsed it shows one chip: "H · Controls".
+- A panel in a corner of the HUD listing every control. H opens and closes it. Collapsed it shows one chip: "H · Controls". In the menu, the start dialog already lists every control (it is modal and pointer lock blocks clicks in play, so H is the only interaction).
 - Open on first play, then remembers its state (localStorage, wrapped in try/catch).
 - One controls list feeds both this panel and the start screen (today it lives only in `src/ui/start-screen.ts`).
 - Native `<details>`/`<summary>` unless the `modern-web-guidance` skill says otherwise.
