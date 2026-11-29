@@ -80,7 +80,7 @@ Belt modelled on the reference: number keys pick, mouse wheel steps, Q swaps to 
 | 6 | Meteor | Click marks a point; a rock falls from about 400 m and hits after about 3 s; sphere about 12 m plus a bored column below it. The SkyPark tool |
 
 - Each fire is one `carve` call (one collapse analysis), same as a detonation today.
-- Test hook gains one deterministic entry point per new tool, kept in sync with `MarinaTestHook`.
+- Test hook gains one deterministic entry point, `useTool(tool, from, dir)`, kept in sync with `MarinaTestHook`.
 - New sounds via ElevenLabs: satchel throw, air-strike whistle, cannon shot, meteor incoming, meteor impact. Existing explosion sounds cover the blasts.
 
 ## Controls help
