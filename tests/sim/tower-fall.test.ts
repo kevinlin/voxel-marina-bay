@@ -31,7 +31,7 @@ function standingAbove90(grid: SparseGrid): () => boolean {
   });
 }
 
-async function runTowerFall(legs: ('west' | 'east')[], seconds: number, delay = 0) {
+async function runTowerFall(legs: ('west' | 'east')[], seconds: number, delay = 0, colliderOffset = 0) {
   await RAPIER.init();
   const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
   const material = new MeshBasicMaterial();
@@ -48,7 +48,10 @@ async function runTowerFall(legs: ('west' | 'east')[], seconds: number, delay = 
   let pending: { reply: FromSim; transfer?: ArrayBuffer[]; due: number } | undefined;
   const apply = (reply: FromSim, transfer?: ArrayBuffer[]) => {
     for (const { key, data } of reply.chunks) mirror.setChunk(...mirror.unkey(key), data);
-    statics.applyChunks(mirror, mirror.takeDirty());
+    const dirty = mirror.takeDirty();
+    // Perturb Rapier's insertion order without changing any voxel or later edit.
+    if (reply.t === 'ready' && colliderOffset) dirty.push(...dirty.splice(0, colliderOffset));
+    statics.applyChunks(mirror, dirty);
     if (reply.t !== 'carved') return;
     // This fixture applies worker replies directly, so it must wake supports as Game.handleReply does.
     if (reply.result.removedBounds) {
@@ -155,4 +158,12 @@ it.each([0, 1, 3, 6])('drops T1 after the west-leg cut with %i steps of reply de
   expect(result.trackedTop).toBeLessThanOrEqual(90);
   expect(result.roofTop).toBeLessThan(60);
   expect(result.firstDebrisBelow60).toBeDefined();
+}, 150_000);
+
+// The one-leg topple must not depend on luck: any change to the zone's chunk set reorders the static colliders, and
+// Rapier's results with them. Rotating the initial insertion order stands in for that.
+it.each([1, 17, 97])('drops T1 below 60 m after rotating initial collider insertion by %i chunks', async (offset) => {
+  const result = await runTowerFall(['west'], 25, 1, offset);
+  expect(Number.isFinite(result.top)).toBe(true);
+  expect(result.top).toBeLessThan(60);
 }, 150_000);

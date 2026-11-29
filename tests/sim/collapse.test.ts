@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { carve, findFailures, takeCrushed } from '../../src/sim/collapse';
+import { checkBalance, type VoxelRun } from '../../src/sim/support';
 import type { CarveResult, CarveShape, Island, Vec3 } from '../../src/types';
 import { SparseGrid } from '../../src/voxel/grid';
 import { M, MATERIALS } from '../../src/voxel/materials';
@@ -7,6 +8,21 @@ import { VoxelWriter } from '../../src/voxel/writer';
 import { aFrameTower, deckY, joinY, largeTower, neckBlock, span, threeTowers, towerLegX, towerPitch } from './fixtures';
 
 const cutY = 6;
+
+it('fails a leaning pier above a wide podium that masks its local bearing', () => {
+  const grid = new SparseGrid(0.5, [0, 0, 0], [24, 28, 1]);
+  const runs: VoxelRun[] = [];
+  for (let x = 0; x < 24; x++) grid.set(x, 0, 0, M.Anchor);
+  for (let y = 1; y < 28; y++) {
+    const x = y < 4 ? 0 : Math.min(y, 13);
+    const endX = y < 4 ? 23 : x + 3;
+    for (let col = x; col <= endX; col++) grid.set(col, y, 0, M.Concrete);
+    runs.push({ x, endX, y, z: 0 });
+  }
+  const balance = checkBalance(grid, runs, 4);
+  expect(balance?.releaseY).toBe(8);
+  expect(balance?.tip[2]).toBeLessThan(0);
+});
 
 function cutLeg(grid: SparseGrid, leg: 'straight' | 'leaning', tower?: number): CarveResult {
   const x = (tower ?? 0) * towerPitch + towerLegX(cutY, leg, tower === undefined ? undefined : 6);

@@ -62,39 +62,20 @@ function convexHull(points: Vec2[]): Vec2[] {
   return [...half(points), ...half(points.reverse())];
 }
 
-export function checkBalance(grid: SparseGrid, runs: VoxelRun[], crushLayers: number): { releaseY: number; tip: Vec3 } | undefined {
-  const contacts = new Map<number, Vec2>();
-  let base = -Infinity;
-  let mass = 0;
-  let mx = 0;
-  let mz = 0;
-  for (const { x, endX, y, z } of runs) {
-    const cx = Math.floor(x / CHUNK), cy = Math.floor(y / CHUNK), cz = Math.floor(z / CHUNK);
-    const chunk = grid.getChunk(cx, cy, cz)!;
-    const localY = y % CHUNK;
-    const row = CHUNK * (localY + CHUNK * (z % CHUNK));
-    const below = localY ? chunk : grid.getChunk(cx, cy - 1, cz);
-    const belowRow = CHUNK * ((localY + CHUNK - 1) % CHUNK + CHUNK * (z % CHUNK));
-    for (let col = x; col <= endX; col++) {
-      const offset = col % CHUNK;
-      const weight = MATERIALS[chunk[row + offset]].density;
-      mass += weight;
-      mx += (col + 0.5) * weight;
-      mz += (z + 0.5) * weight;
-      if (y === 0 || below?.[belowRow + offset] !== M.Anchor) continue;
-      base = Math.max(base, y);
-      const range = contacts.get(col);
-      if (range) {
-        range[0] = Math.min(range[0], z);
-        range[1] = Math.max(range[1], z + 1);
-      } else contacts.set(col, [z, z + 1]);
-    }
-  }
-  if (!contacts.size) return;
+type BearingsByColumn = Map<number, Vec2>;
 
-  // The full anchor squares define the support polygon, including on rotated structures.
+function addBearing(contacts: BearingsByColumn, x: number, z: number): void {
+  const range = contacts.get(x);
+  if (range) {
+    range[0] = Math.min(range[0], z);
+    range[1] = Math.max(range[1], z + 1);
+  } else contacts.set(x, [z, z + 1]);
+}
+
+function balanceTip(contacts: BearingsByColumn, com: Vec2, voxelSize: number): Vec3 | undefined {
+  if (!contacts.size) return;
+  // The full voxel faces define the support polygon, including on rotated structures.
   const hull = convexHull([...contacts].flatMap(([x, [z0, z1]]): Vec2[] => [[x, z0], [x, z1], [x + 1, z0], [x + 1, z1]]));
-  const com: Vec2 = [mx / mass, mz / mass];
   let outside = false;
   let distance = Infinity;
   let dx = 0;
@@ -111,8 +92,62 @@ export function checkBalance(grid: SparseGrid, runs: VoxelRun[], crushLayers: nu
     dx = towardX;
     dz = towardZ;
   }
-  if (!outside || distance * grid.voxelSize <= 1) return;
-  return { releaseY: base + crushLayers, tip: [0.6 * dz / distance, 0, -0.6 * dx / distance] };
+  if (!outside || distance * voxelSize <= 1) return;
+  return [0.6 * dz / distance, 0, -0.6 * dx / distance];
+}
+
+interface BalanceSection {
+  mass: number;
+  mx: number;
+  mz: number;
+  contacts: BearingsByColumn;
+}
+
+export function checkBalance(grid: SparseGrid, runs: VoxelRun[], crushLayers: number): { releaseY: number; tip: Vec3 } | undefined {
+  const anchors: BearingsByColumn = new Map();
+  const sections: (BalanceSection | undefined)[] = [];
+  let base = 0;
+  for (const { x, endX, y, z } of runs) {
+    const cx = Math.floor(x / CHUNK), cy = Math.floor(y / CHUNK), cz = Math.floor(z / CHUNK);
+    const chunk = grid.getChunk(cx, cy, cz)!;
+    const localY = y % CHUNK;
+    const row = CHUNK * (localY + CHUNK * (z % CHUNK));
+    const below = localY ? chunk : grid.getChunk(cx, cy - 1, cz);
+    const belowRow = CHUNK * ((localY + CHUNK - 1) % CHUNK + CHUNK * (z % CHUNK));
+    const section = sections[Math.floor(y / crushLayers)] ??= { mass: 0, mx: 0, mz: 0, contacts: new Map() };
+    const sectionBase = y > 0 && y % crushLayers === 0;
+    for (let col = x; col <= endX; col++) {
+      const offset = col % CHUNK;
+      const weight = MATERIALS[chunk[row + offset]].density;
+      section.mass += weight;
+      section.mx += (col + 0.5) * weight;
+      section.mz += (z + 0.5) * weight;
+      const bearing = below?.[belowRow + offset] ?? M.Air;
+      if (y > 0 && bearing === M.Anchor) {
+        base = Math.max(base, y);
+        addBearing(anchors, col, z);
+      }
+      if (sectionBase && bearing > M.Air) addBearing(section.contacts, col, z);
+    }
+  }
+  if (!anchors.size) return;
+
+  let mass = 0, mx = 0, mz = 0;
+  let failure: { releaseY: number; tip: Vec3 } | undefined;
+  // Check the weight above each cross-section. A wide podium can hide an unsupported upper pier at the anchors.
+  for (let i = sections.length - 1; i >= 0; i--) {
+    const section = sections[i];
+    if (!section) continue;
+    mass += section.mass;
+    mx += section.mx;
+    mz += section.mz;
+    const y = i * crushLayers;
+    if (y <= base || i === sections.length - 1) continue;
+    const tip = balanceTip(section.contacts, [mx / mass, mz / mass], grid.voxelSize);
+    if (tip) failure = { releaseY: y + crushLayers, tip };
+  }
+  const tip = balanceTip(anchors, [mx / mass, mz / mass], grid.voxelSize);
+  return tip ? { releaseY: base + crushLayers, tip } : failure;
 }
 
 class Bearings {
