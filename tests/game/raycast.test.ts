@@ -254,7 +254,7 @@ describe('stepPlayer (collision)', () => {
 describe('BackdropIndex.topsAt', () => {
   const idx = new BackdropIndex(
     [footprint('way/1', square(100, 100, 10), 30), footprint('way/2', square(200, 100, 20), 40, [square(200, 100, 8)])],
-    { boxes: [{ min: [300, 0, 300], max: [310, 55, 310] }] },
+    { boxes: [{ id: 'landmark:box', min: [300, 0, 300], max: [310, 55, 310] }] },
   );
 
   it('returns the y1 of the items overlapping the x-z box', () => {

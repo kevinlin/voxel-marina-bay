@@ -263,6 +263,7 @@ export class BackdropIndex {
           if (seen.has(id)) continue;
           seen.add(id);
           const it = this.items[id];
+          if (it.hidden) continue;
           if (max[0] < it.x0 || min[0] > it.x1 || max[2] < it.z0 || min[2] > it.z1) continue;
           let over = !it.outer;
           for (let a = 0; !over && a <= 2; a++) {
