@@ -1,0 +1,24 @@
+{
+  "size": 1024,
+  "layers": [
+    "Air",
+    "Anchor",
+    "Concrete",
+    "Steel",
+    "Glass",
+    "Frame",
+    "Stone",
+    "White",
+    "Foliage",
+    "Paving",
+    "Roof",
+    "Trunk",
+    "Soil",
+    "MbsGlass",
+    "SkyPark",
+    "ArtSkin",
+    "EspFin",
+    "HelixSteel",
+    "Supertree"
+  ]
+}

@@ -12,7 +12,10 @@
     "e2e": "playwright test",
     "fetch-osm": "node scripts/fetch-osm.mjs",
     "build-osm": "tsx scripts/build-osm.ts",
-    "gen-audio": "node --env-file=.env.local scripts/gen-audio.mjs"
+    "gen-audio": "node --env-file=.env.local scripts/gen-audio.mjs",
+    "fetch-pbr": "node scripts/fetch-pbr.mjs",
+    "gen-textures": "node scripts/gen-textures.mjs",
+    "build-textures": "tsx scripts/build-textures.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",
@@ -22,6 +25,7 @@
     "@playwright/test": "^1.65.1",
     "@types/node": "^24.19.4",
     "@types/three": "^0.187.0",
+    "sharp": "^0.35.5",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.4.0",

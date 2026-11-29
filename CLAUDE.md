@@ -22,6 +22,9 @@ Data and asset scripts (rarely needed, outputs are committed):
 
 - `npm run fetch-osm`: pulls raw OSM from Overpass into `data/osm/raw.json` (network).
 - `npm run build-osm`: turns `raw.json` into `public/data/buildings.json` and `ground.json` (no network). `data/height-overrides.json` patches building heights.
+- `npm run fetch-pbr`: downloads the CC0 ambientCG 1K sets listed in `scripts/texture-sources.json` into `data/tex-src/pbr/` (network, skips existing).
+- `npm run gen-textures`: generates landmark swatches `data/tex-src/gen/<surface>.png` via baoyu-image-gen (codex-cli) from `data/texture-refs/`; uses image-generation quota, don't run without asking.
+- `npm run build-textures`: turns the scanned sets and swatches into `public/tex/voxel/{albedo,normal}-XX.webp` and `public/tex/voxel-textures.json` (no network; missing swatches become neutral layers; fails over 30 MB).
 - `npm run gen-audio`: generates SFX via ElevenLabs from `scripts/audio-prompts.json`; reads `.env.local`. Costs money, don't run without asking.
 
 ## Acceptance gate (e2e)

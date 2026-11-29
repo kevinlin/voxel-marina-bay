@@ -1,0 +1,52 @@
+{
+  "scanned": {
+    "Concrete": "Concrete042A",
+    "Steel": "MetalPlates004",
+    "Frame": "Metal028",
+    "Stone": "Granite002A",
+    "White": "Plaster001",
+    "Paving": "PavingStones128",
+    "Roof": "Gravel043",
+    "Foliage": "Grass004",
+    "Trunk": "Bark014",
+    "Soil": "Ground103",
+    "Anchor": "Concrete030"
+  },
+  "generated": {
+    "MbsGlass": {
+      "surface": "mbs-glass",
+      "normalStrength": 2,
+      "description": "Blue-green reflective glass in tall vertical strips, thin light-grey horizontal spandrel bands every floor (about 3.2 m), slim vertical mullions about 1.5 m apart."
+    },
+    "SkyPark": {
+      "surface": "mbs-skypark",
+      "normalStrength": 2,
+      "description": "Smooth white-grey metal cladding on the SkyPark underside and edge, long panels running along the deck, faint seams."
+    },
+    "ArtSkin": {
+      "surface": "artscience-skin",
+      "normalStrength": 2,
+      "description": "White fibre-reinforced polymer skin, large smooth curved panels with fine seams, slight off-white mottling."
+    },
+    "EspFin": {
+      "surface": "esplanade-fin",
+      "normalStrength": 2,
+      "description": "Silver-grey aluminium sunshades in a triangular lattice over glass, each fin a folded triangle, gold-tinted where lit."
+    },
+    "HelixSteel": {
+      "surface": "helix-steel",
+      "normalStrength": 2,
+      "description": "Brushed stainless steel tubes and struts, small bolted joints, light grey with soft highlights."
+    },
+    "Supertree": {
+      "surface": "supertree",
+      "normalStrength": 2,
+      "description": "Dense vertical garden on a dark steel frame: ferns, bromeliads, creepers, purple-green leaves over a lattice of dark trunks."
+    },
+    "Glass": {
+      "surface": "cbd-glass",
+      "normalStrength": 2,
+      "description": "Dark blue-grey curtain wall (Guoco Tower style), square panes about 1.5 m with thin dark mullions and floor bands."
+    }
+  }
+}
