@@ -32,6 +32,7 @@ type PieceData = Pick<Island, 'size' | 'voxelSize' | 'data'>;
 interface Piece extends PieceData {
   body: RAPIER.RigidBody;
   mesh: Mesh;
+  texOrigin: Vec3;
   tags: Tower[];
   mass: number;
   volume: number;
@@ -185,7 +186,7 @@ export class Debris {
     const desc = this.rapier.RigidBodyDesc.dynamic().setTranslation(...island.min);
     if (island.tip) desc.setAngvel(new Vector3(...island.tip));
     const physics = coarse ? { mass: island.mass, center: new Vector3(...island.com).sub(new Vector3(...island.min)) } : undefined;
-    const piece = this.add({ data, size: island.size, voxelSize: island.voxelSize }, desc, tags, false, island.mesh, coarse ? voxels : 0, physics);
+    const piece = this.add({ data, size: island.size, voxelSize: island.voxelSize }, desc, island.min, tags, false, island.mesh, coarse ? voxels : 0, physics);
     if (piece) for (const tower of tags) this.markRoof(tower, piece, island);
     this.enforceLimit(events);
     this.emit(events);
@@ -377,7 +378,7 @@ export class Debris {
   }
 
   private add(
-    data: PieceData, desc: RAPIER.RigidBodyDesc, tags: Tower[], splashed: boolean,
+    data: PieceData, desc: RAPIER.RigidBodyDesc, texOrigin: Vec3, tags: Tower[], splashed: boolean,
     buffers?: MeshBuffers, coarseVoxels = 0, physics?: { mass: number; center: Vector3 },
   ): Piece | undefined {
     const { ColliderDesc, ActiveEvents } = this.rapier;
@@ -392,9 +393,9 @@ export class Debris {
     }
     const body = this.world.createRigidBody(desc.setCcdEnabled(true));
     const extent = coarse ? data.size.map((n) => n * data.voxelSize) as Vec3 : undefined;
-    const mesh = debrisMesh(buffers ?? meshIsland(data), this.material, extent);
+    const mesh = debrisMesh(buffers ?? meshIsland(data), this.material, texOrigin, extent);
     const piece: Piece = {
-      ...data, body, mesh, tags, coarse, glass: coarse && data.data.includes(M.Glass),
+      ...data, body, mesh, texOrigin, tags, coarse, glass: coarse && data.data.includes(M.Glass),
       mass: 0, volume: 0, radius: 0, wet: false, waterVertex: 0, splashed,
       center: new Vector3(), linear: new Vector3(), angular: new Vector3(), crushLoadTime: 0, nextCrush: 0,
     };
@@ -624,16 +625,19 @@ export class Debris {
     for (const roof of roofs) this.roofY(roof);
     this.remove(piece);
     for (const { start, data, size, voxelSize, voxels, mesh, shatters } of fragments) {
-      const origin = new Vector3().setComponent(axis, start * piece.voxelSize).applyQuaternion(rotation).add(position);
+      const splitOffset = start * piece.voxelSize;
+      const origin = new Vector3().setComponent(axis, splitOffset).applyQuaternion(rotation).add(position);
+      const texOrigin: Vec3 = [...piece.texOrigin];
+      texOrigin[axis] += splitOffset;
       for (const event of shatters) {
         event.p = new Vector3(...event.p).applyQuaternion(rotation).add(origin).toArray();
         events.push(event);
       }
       const desc = this.rapier.RigidBodyDesc.dynamic().setTranslation(origin.x, origin.y, origin.z)
         .setRotation(rotation).setAngvel(angular);
-      const child = this.add({ data, size, voxelSize }, desc, piece.tags, piece.splashed, mesh, voxels > LARGE_ISLAND ? voxels : 0);
+      const child = this.add({ data, size, voxelSize }, desc, texOrigin, piece.tags, piece.splashed, mesh, voxels > LARGE_ISLAND ? voxels : 0);
       for (const roof of roofs) {
-        const along = roof.local.getComponent(axis) - start * piece.voxelSize;
+        const along = roof.local.getComponent(axis) - splitOffset;
         if (along < 0 || along >= size[axis] * voxelSize) continue;
         roof.local = roof.local.clone().setComponent(axis, along);
         roof.piece = child; // undefined if the fragment could not be built: the last height stays

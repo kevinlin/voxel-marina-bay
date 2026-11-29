@@ -6,7 +6,8 @@ import { MATERIALS } from './materials';
  * Greedy mesher with per-vertex ambient occlusion.
  *
  * Output per vertex: positions (metres, Float32 x3), normals (Int8 x3, unit axis vector as -1/0/1, not
- * normalised-int), colors (Uint8 x3 RGB = material rgb * AO factor). Quads are 4 vertices + 6 indices, CCW from outside.
+ * normalised-int), colors (Uint8 x4, RGB = material rgb * AO factor, A = material id).
+ * Quads are 4 vertices + 6 indices, CCW from outside.
  * A face is emitted where a solid voxel touches air (outside the grid dims counts as air). Greedy merging only joins
  * faces with equal material and equal 4-corner AO, and only along a direction in which the AO is uniform, so the
  * interpolated vertex colours of a merged quad equal what the individual cells would show.
@@ -25,7 +26,7 @@ const neighbours: (Uint8Array | undefined)[] = new Array(27);
 class Builder {
   positions = new Float32Array(3 * 1024);
   normals = new Int8Array(3 * 1024);
-  colors = new Uint8Array(3 * 1024);
+  colors = new Uint8Array(4 * 1024);
   indices = new Uint32Array(1536);
   nv = 0;
   ni = 0;
@@ -37,7 +38,7 @@ class Builder {
       while (cap < need) cap *= 2;
       const p = new Float32Array(cap); p.set(this.positions); this.positions = p;
       const n = new Int8Array(cap); n.set(this.normals); this.normals = n;
-      const c = new Uint8Array(cap); c.set(this.colors); this.colors = c;
+      const c = new Uint8Array(cap / 3 * 4); c.set(this.colors); this.colors = c;
     }
     const needI = this.ni + (extraVerts / 4) * 6;
     if (needI > this.indices.length) {
@@ -50,7 +51,7 @@ class Builder {
   quad(
     corners: Float32Array, // 4 x xyz in CCW order seen from +normal
     axis: number, sign: number,
-    rgb: number[], ao: number[],
+    rgb: number[], ao: number[], material: number,
   ): void {
     this.grow(4);
     const base = this.nv;
@@ -62,9 +63,11 @@ class Builder {
       this.normals[o] = 0; this.normals[o + 1] = 0; this.normals[o + 2] = 0;
       this.normals[o + axis] = sign;
       const f = AO_FACTOR[ao[k]];
-      this.colors[o] = Math.round(rgb[0] * f);
-      this.colors[o + 1] = Math.round(rgb[1] * f);
-      this.colors[o + 2] = Math.round(rgb[2] * f);
+      const c = (base + k) * 4;
+      this.colors[c] = Math.round(rgb[0] * f);
+      this.colors[c + 1] = Math.round(rgb[1] * f);
+      this.colors[c + 2] = Math.round(rgb[2] * f);
+      this.colors[c + 3] = material;
     }
     // Split along the diagonal that does not join the darker corners, so a single dark corner stays local.
     const d02 = ao[0] + ao[2] > ao[1] + ao[3];
@@ -86,7 +89,7 @@ class Builder {
     return {
       positions: this.positions.slice(0, this.nv * 3),
       normals: this.normals.slice(0, this.nv * 3),
-      colors: this.colors.slice(0, this.nv * 3),
+      colors: this.colors.slice(0, this.nv * 4),
       indices: this.indices.slice(0, this.ni),
     };
   }
@@ -199,10 +202,11 @@ function meshInto(b: Builder, grid: SparseGrid, cx: number, cy: number, cz: numb
               corners[k * 3 + 1] = grid.origin[1] + pos[1] * vs;
               corners[k * 3 + 2] = grid.origin[2] + pos[2] * vs;
             }
-            const m = MATERIALS[key & 255].rgb;
+            const material = key & 255;
+            const m = MATERIALS[material].rgb;
             rgb[0] = m[0]; rgb[1] = m[1]; rgb[2] = m[2];
             ao[0] = k0; ao[1] = k1; ao[2] = k2; ao[3] = k3;
-            b.quad(corners, d, sign, rgb, ao);
+            b.quad(corners, d, sign, rgb, ao, material);
           }
         }
       }

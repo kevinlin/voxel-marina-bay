@@ -52,21 +52,16 @@ export function meshIsland(island: IslandCells, keepGlass = true): MeshBuffers {
   while (!filling.next().done) { /* the worker can finish the whole island before replying */ }
   const mesh = meshGrid(grid);
   const normals = new Int8Array(mesh.positions.length / 3 * 4);
-  const colors = new Uint8Array(normals.length);
-  packAttributes(mesh, normals, colors, 0);
-  return { ...mesh, normals, colors };
+  packNormals(mesh.normals, normals, 0);
+  return { ...mesh, normals };
 }
 
-function packAttributes(mesh: MeshBuffers, normals: Int8Array, colors: Uint8Array, vertex: number): void {
+function packNormals(source: Int8Array, normals: Int8Array, vertex: number): void {
   // Four-byte vertex strides avoid conversion in ANGLE's Metal backend.
-  for (let read = 0, write = vertex * 4; read < mesh.positions.length; read += 3, write += 4) {
-    normals[write] = mesh.normals[read];
-    normals[write + 1] = mesh.normals[read + 1];
-    normals[write + 2] = mesh.normals[read + 2];
-    colors[write] = mesh.colors[read];
-    colors[write + 1] = mesh.colors[read + 1];
-    colors[write + 2] = mesh.colors[read + 2];
-    colors[write + 3] = 255;
+  for (let read = 0, write = vertex * 4; read < source.length; read += 3, write += 4) {
+    normals[write] = source[read];
+    normals[write + 1] = source[read + 1];
+    normals[write + 2] = source[read + 2];
   }
 }
 
@@ -88,7 +83,8 @@ export function* meshFracture(island: IslandCells): Generator<void, MeshBuffers>
   let vertex = 0, index = 0;
   for (const chunk of chunks) {
     positions.set(chunk.positions, vertex * 3);
-    packAttributes(chunk, normals, colors, vertex);
+    packNormals(chunk.normals, normals, vertex);
+    colors.set(chunk.colors, vertex * 4);
     for (const i of chunk.indices) indices[index++] = i + vertex;
     vertex += chunk.positions.length / 3;
     yield;
@@ -96,12 +92,20 @@ export function* meshFracture(island: IslandCells): Generator<void, MeshBuffers>
   return { positions, normals, colors, indices };
 }
 
-export function debrisMesh({ positions, normals, colors, indices }: MeshBuffers, material: Material, extent?: Vec3): Mesh {
+export function debrisMesh(
+  { positions, normals, colors, indices }: MeshBuffers, material: Material, texOrigin: Vec3, extent?: Vec3,
+): Mesh {
   const geometry = new BufferGeometry();
   geometry.setAttribute('position', new BufferAttribute(positions, 3));
-  const stride = normals.length === positions.length ? 3 : 4;
-  geometry.setAttribute('normal', new BufferAttribute(normals, stride));
-  geometry.setAttribute('color', new BufferAttribute(colors, stride, true));
+  const texPos = new Float32Array(positions.length);
+  for (let i = 0; i < positions.length; i += 3) {
+    texPos[i] = positions[i] + texOrigin[0];
+    texPos[i + 1] = positions[i + 1] + texOrigin[1];
+    texPos[i + 2] = positions[i + 2] + texOrigin[2];
+  }
+  geometry.setAttribute('texPos', new BufferAttribute(texPos, 3));
+  geometry.setAttribute('normal', new BufferAttribute(normals, 4));
+  geometry.setAttribute('color', new BufferAttribute(colors, 4, true));
   geometry.setIndex(new BufferAttribute(indices, 1));
   if (extent) geometry.boundingBox = new Box3(new Vector3(), new Vector3(...extent));
   else geometry.computeBoundingBox();

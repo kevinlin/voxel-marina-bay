@@ -13,12 +13,15 @@ const key = (cx: number, cy: number, cz: number) => keyer.key(cx, cy, cz);
 function quads(n: number, x0 = 0, y0 = 0, z0 = 0): MeshBuffers {
   const positions = new Float32Array(n * 12);
   const normals = new Int8Array(n * 12);
-  const colors = new Uint8Array(n * 12).fill(200);
+  const colors = new Uint8Array(n * 16).fill(200);
   const indices = new Uint32Array(n * 6);
   for (let q = 0; q < n; q++) {
     const x = x0 + q;
     positions.set([x, y0, z0, x + 1, y0, z0, x + 1, y0 + 1, z0, x, y0 + 1, z0], q * 12);
-    for (let v = 0; v < 4; v++) normals[q * 12 + v * 3 + 2] = 1;
+    for (let v = 0; v < 4; v++) {
+      normals[q * 12 + v * 3 + 2] = 1;
+      colors[q * 16 + v * 4 + 3] = M.Concrete + q % 2;
+    }
     indices.set([0, 1, 2, 0, 2, 3].map((i) => i + q * 4), q * 6);
   }
   return { positions, normals, colors, indices };
@@ -182,10 +185,20 @@ describe('ChunkMeshes', () => {
     const color = geo.getAttribute('color');
     expect(color.array).toBeInstanceOf(Uint8Array);
     expect(color.normalized).toBe(true);
+    expect(color.itemSize).toBe(4);
     const normal = geo.getAttribute('normal');
     expect(normal.array).toBeInstanceOf(Int8Array);
     expect(normal.normalized).toBe(false);
     expect(normal.getZ(0)).toBe(1);
+  });
+
+  it('preserves all four colour bytes when it merges chunks', () => {
+    const { meshes, regionMeshes } = setup();
+    const a = quads(1), b = quads(2);
+    meshes.apply([{ key: key(0, 0, 0), mesh: a }, { key: key(1, 0, 0), mesh: b }]);
+    expect(regionMeshes()[0].geometry.getAttribute('color').array).toEqual(
+      new Uint8Array([...a.colors, ...b.colors]),
+    );
   });
 
   it('meshes produced by the real mesher round-trip: two voxels in adjacent chunks, one region', () => {
