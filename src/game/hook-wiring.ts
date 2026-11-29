@@ -10,6 +10,7 @@ import type { BackdropItemId, CarveShape, ChunkUpdate, Island, Landmark, MarinaT
 import { SparseGrid } from '../voxel/grid';
 import { MATERIALS } from '../voxel/materials';
 import { VoxelWriter } from '../voxel/writer';
+import type { Activator } from './activation';
 import { createHook } from './hook';
 import type { GameLoop } from './loop';
 import type { Aabb } from './raycast';
@@ -43,6 +44,7 @@ type DebrisEvent = Parameters<Debris['onEvent']>[0] extends (e: infer E) => void
 
 export interface GameDeps {
   client: SimClientLike;
+  activator?: Activator;
   meshes: { apply(updates: ChunkUpdate[]): void; drawCalls(): number };
   statics: Pick<StaticColliders, 'applyChunks' | 'clear'>;
   debris: Debris;
@@ -52,10 +54,9 @@ export interface GameDeps {
   /** Where the player's ears are (the camera), metres. */
   listener(): Vec3;
   /**
-   * Tool options without `sim`, `onExplosion`, `onToolEvent` and `onError`, which the game supplies. Read lazily through the
-   * prototype chain, so a getter (`get backdrop() { ... }`) can hand over an index that is finished later.
+   * Tool options read lazily, so `get backdrop()` can supply the index once it is finished.
    */
-  tools: Omit<ToolsOptions, 'sim' | 'onExplosion' | 'onToolEvent' | 'onError'>;
+  tools: Omit<ToolsOptions, 'sim' | 'activator' | 'track' | 'onExplosion' | 'onToolEvent' | 'onError'>;
   backdropTiles?(): { loaded: number; expected: number };
 }
 
@@ -124,6 +125,8 @@ export class Game {
     // prototype chain, not a spread: a getter in deps.tools must stay lazy
     const opts = Object.create(deps.tools) as ToolsOptions;
     opts.sim = this.sim;
+    opts.activator = deps.activator;
+    opts.track = (p) => this.track(p);
     opts.onExplosion = (e) => this.onExplosion(e);
     opts.onToolEvent = (e) => this.onToolEvent(e);
     opts.onError = (err) => console.error('[marina] carve request failed', err);
@@ -142,6 +145,7 @@ export class Game {
     const t0 = performance.now();
     const shapes = this.debris.step(dt);
     this.metrics.worstStepMs = Math.max(this.metrics.worstStepMs, performance.now() - t0);
+    this.deps.activator?.forBoxes(this.debris.movingBounds());
     if (shapes.length) this.impactBuffer.push(...shapes);
     this.flushImpacts();
     const charges = this.tools.charges().length;
@@ -151,14 +155,14 @@ export class Game {
     }
   }
 
-  /** True while a carve request or its reply handling is outstanding. */
+  /** True while a first hit, activation, or carve is outstanding. */
   busy(): boolean {
-    return this.inflight.size > 0;
+    return this.inflight.size > 0 || (this.deps.activator?.busy() ?? false);
   }
 
-  /** Resolves when no carve request or reply handling is outstanding (including ones started while waiting). */
+  /** Waits for outstanding operations, including ones started while waiting. */
   async settled(): Promise<void> {
-    while (this.inflight.size > 0) await Promise.allSettled([...this.inflight]);
+    while (this.busy()) await Promise.allSettled([...this.inflight, this.deps.activator?.settled()]);
   }
 
   /**
@@ -170,10 +174,12 @@ export class Game {
       this.tools.use('rocket', origin, dir);
       this.sfx('rocket_launch', origin);
     } else if (tool === 'charge') {
-      if (this.tools.use('charge', origin, dir)) {
-        const placed = this.tools.charges().at(-1);
-        this.sfx('charge_place', placed?.p);
-      }
+      const placed = this.tools.use('charge', origin, dir);
+      const sound = (accepted: boolean) => {
+        if (accepted) this.sfx('charge_place', this.tools.charges().at(-1)?.p);
+      };
+      if (typeof placed === 'boolean') sound(placed);
+      else void placed.then(sound);
     } else {
       this.tools.use(tool, origin, dir);
     }
@@ -195,6 +201,7 @@ export class Game {
 
   private submit(shapes: CarveShape[], cause: CarveCause): Promise<CarvedReply | Stale> {
     const gen = this.client.gen;
+    this.deps.activator?.forShapes(shapes);
     return this.track(
       this.client.carve(shapes, cause).then((r) => {
         if (!('stale' in r) && gen === this.client.gen && r.gen === this.client.gen) this.handleReply(r, shapes, cause);
@@ -353,11 +360,15 @@ export class Game {
     this.deps.hud.reset();
     this.lastSfx.clear();
     this.shownCharges = -1;
-    await this.deps.client.reset(); // bumps the generation first: queued and in-flight carves settle as stale
+    const reset = this.deps.client.reset(); // queued and in-flight operations settle as stale
+    this.deps.activator?.reset();
+    await reset;
     this.debris.clear();
     this.deps.statics.clear();
     await this.loadColliders();
   }
+
+  activated(): BackdropItemId[] { return this.deps.activator?.activated() ?? []; }
 
   // ---- stats -------------------------------------------------------------------------------------------------------
 
@@ -442,7 +453,7 @@ export function createGameHook(readiness: Readiness, textures?: Pick<MarinaTestH
           gridHash: () => game.client.hash(),
           useTool: (tool, from, dir) => game.use(tool, from, dir),
           voxelAt: (p) => game.client.mirror.get(...game.client.mirror.toVoxel(p)),
-          activated: () => [], // C0 placeholder: T3c reports the Activator's set
+          activated: () => game.activated(),
         },
       );
       if (selected) parts.push({ tool: selected });

@@ -4,7 +4,7 @@ import { project } from '../../src/geo/project';
 import { mbs } from '../../src/landmarks/mbs';
 import { PLAYER, spawnState } from '../../src/game/player';
 import { BackdropIndex } from '../../src/game/raycast';
-import { AIRSTRIKE, CANNON, CHARGE, MAX_CHARGES, METEOR, ROCKET, SATCHEL, Tools, cannonPath, legRing, mbsTowerFootprints, throughDepth, toolsHookPart, type ExplosionEvent, type ToolEvent, type ToolSim } from '../../src/game/tools';
+import { AIRSTRIKE, CANNON, CHARGE, MAX_CHARGES, METEOR, ROCKET, SATCHEL, Tools, cannonPath, legRing, mbsTowerFootprints, throughDepth, toolsHookPart, type ExplosionEvent, type ToolEvent, type ToolSim, type ToolsOptions } from '../../src/game/tools';
 import { carve, findFailures } from '../../src/sim/collapse';
 import type { CarveShape, Footprint, MarinaTestHook, Vec2, Vec3 } from '../../src/types';
 import { SparseGrid } from '../../src/voxel/grid';
@@ -30,6 +30,29 @@ const fillBox = (g: SparseGrid, a: Vec3, b: Vec3, m: number) => {
 };
 const square = (cx: number, cz: number, half: number): Vec2[] => [[cx - half, cz - half], [cx + half, cz - half], [cx + half, cz + half], [cx - half, cz + half]];
 const building = (osm: string, outer: Vec2[], height: number): Footprint => ({ osm, outer, holes: [], height, minHeight: 0, kind: 'office', seed: 1 });
+
+/** The proxy starts at x = 10, the activated wall at x = 11. Release the reply explicitly. */
+function backdropWall() {
+  const sim = new FakeSim(mk());
+  const backdrop = new BackdropIndex([building('way/9', square(15, 2, 5), 40)]);
+  const item = 'osm:way/9';
+  const explosions: ExplosionEvent[] = [];
+  const replies: (() => void)[] = [];
+  const activator: NonNullable<ToolsOptions['activator']> = {
+    bounds: () => ({ min: [10, 2, -3], max: [20, 42, 7] }),
+    ensure: (ids: string[], onApplied?: () => void) => new Promise((resolve) => {
+      expect(ids).toEqual([item]);
+      replies.push(() => { onApplied?.(); resolve('ok'); });
+    }),
+  };
+  const tools = new Tools({ sim, backdrop, activator, onExplosion: (e) => explosions.push(e) });
+  const apply = () => {
+    fillBox(sim.mirror, [62, 4, 34], [69, 83, 53], M.Concrete);
+    backdrop.hide([item]);
+    for (const reply of replies.splice(0)) reply();
+  };
+  return { sim, tools, explosions, apply, item, replies };
+}
 
 /** A block at x 10..12 m, y 2..6 m, z 0..4 m. */
 function wallWorld(apply = false) {
@@ -62,20 +85,29 @@ describe('rocket', () => {
     expect(tools.lastHit()!.p[0]).toBeCloseTo(10, 6);
   });
 
-  it('a rocket at a backdrop footprint returns { backdrop: true }, issues no carve and still explodes', () => {
-    const g = mk();
-    const sim = new FakeSim(g);
-    const backdrop = new BackdropIndex([building('way/9', square(100, 2, 10), 40)]);
-    const events: ExplosionEvent[] = [];
-    const tools = new Tools({ sim, backdrop, onExplosion: (e) => events.push(e) });
-    const res = tools.fireRocket([0, 12, 2], [1, 0, 0]);
+  it('a rocket at a backdrop footprint explodes immediately and carves the activated wall', async () => {
+    const { tools, sim, explosions, apply, item } = backdropWall();
+    const res = tools.fireRocket([0, 12, 2], [1, 0, 0])!;
     expect(res).toMatchObject({ backdrop: true });
-    expect(res!.p[0]).toBeCloseTo(90, 1);
+    expect(res.p[0]).toBeCloseTo(10, 6);
     expect(sim.calls).toHaveLength(0);
+    expect(explosions).toEqual([expect.objectContaining({ kind: 'rocket', backdrop: true })]);
+    apply();
+    await res.carved;
+    expect(sim.calls).toMatchObject([{ cause: 'rocket', shapes: [{ c: [expect.closeTo(11.5, 6), 12, 2], r: ROCKET.radius }] }]);
+    expect(explosions).toHaveLength(1);
+    expect(tools.lastHit()).toEqual({ backdrop: true, item, p: [expect.closeTo(11, 6), 12, 2] });
+  });
+
+  it('a launched rocket re-casts beyond its collision step after activation', () => {
+    const { tools, sim, apply } = backdropWall();
+    tools.launchRocket([9, 12, 2], [1, 0, 0]);
+    tools.update(1.5 / ROCKET.speed);
+    expect(tools.rocketsInFlight()).toBe(0);
     expect(tools.explosions()).toBe(1);
-    expect(tools.lastHit()).toMatchObject({ backdrop: true });
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({ kind: 'rocket', backdrop: true });
+    expect(sim.calls).toHaveLength(0);
+    apply();
+    expect(sim.calls[0].shapes[0].c).toEqual([expect.closeTo(11.5, 6), 12, 2]);
   });
 
   it('a miss returns null: no carve, no explosion, lastHit unchanged', () => {
@@ -236,12 +268,13 @@ describe('cutting charges', () => {
     expect(tools.use('charge', [0, 50, 0], [1, 0, 0])).toBe(false); // nothing there
   });
 
-  it('use("charge") does not place on a backdrop building (it cannot be cut)', () => {
-    const g = mk();
-    const backdrop = new BackdropIndex([building('way/9', square(100, 2, 10), 40)]);
-    const tools = new Tools({ sim: new FakeSim(g), backdrop });
-    expect(tools.use('charge', [0, 12, 2], [1, 0, 0])).toBe(false);
+  it('use("charge") places on the re-cast face after backdrop activation', async () => {
+    const { tools, apply } = backdropWall();
+    const placed = tools.use('charge', [0, 12, 2], [1, 0, 0]);
     expect(tools.charges()).toHaveLength(0);
+    apply();
+    expect(await placed).toBe(true);
+    expect(tools.charges()[0]).toMatchObject({ p: [expect.closeTo(11, 6), 12, 2], n: [-1, 0, 0] });
   });
 
   it('reset() drops charges and rockets in flight', async () => {
@@ -723,17 +756,18 @@ describe('satchel', () => {
     expect(await tools.detonate()).toBeNull();
   });
 
-  it('a satchel stuck to a backdrop building explodes for show and carves nothing', () => {
-    const g = mk();
-    const sim = new FakeSim(g);
-    const backdrop = new BackdropIndex([building('way/9', square(100, 2, 10), 40)]);
-    const explosions: ExplosionEvent[] = [];
-    const tools = new Tools({ sim, backdrop, onExplosion: (e) => explosions.push(e) });
-    tools.use('satchel', [60, 20, 2], [1, 0, 0]);
-    for (let i = 0; i < 400; i++) tools.update(STEP);
-    expect(sim.calls).toHaveLength(0);
-    expect(explosions).toHaveLength(1);
-    expect(explosions[0]).toMatchObject({ kind: 'satchel', backdrop: true, radius: 6 });
+  it('a satchel starts its fuse after sticking to the activated wall', () => {
+    const { tools, sim, explosions, apply } = backdropWall();
+    tools.use('satchel', [9, 20, 2], [1, 0, 0]);
+    tools.update(0.05);
+    tools.update(SATCHEL.fuse);
+    expect(tools.satchelsLanded()).toBe(0);
+    expect(explosions).toHaveLength(0);
+    apply();
+    expect(tools.satchelsLanded()).toBe(1);
+    tools.update(SATCHEL.fuse);
+    expect(sim.calls[0].shapes[0].c[0]).toBeCloseTo(11.5, 6);
+    expect(explosions).toEqual([expect.objectContaining({ kind: 'satchel', backdrop: true, radius: 6 })]);
   });
 
   it('a satchel that never lands is dropped', () => {
@@ -780,6 +814,17 @@ describe('air strike', () => {
     expect(b[2]).toBeCloseTo(a[2], 6);
     expect(c[1]).toBeCloseTo(a[1], 6);
     expect(a[0]).toBeCloseTo(6, 0); // the first lands on the mark: 20 m up at 3:1 meets the floor (y 2) at x = 6
+  });
+
+  it('an air strike centers its bombs on the activated surface and keeps their spacing', () => {
+    const { tools, sim, explosions, apply, replies } = backdropWall();
+    tools.use('airstrike', [0, 12, 2], [1, 0, 0]);
+    tools.update(3);
+    expect(replies).toHaveLength(1);
+    expect(explosions).toHaveLength(3);
+    expect(sim.calls).toHaveLength(0);
+    apply();
+    expect(sim.calls.map(({ shapes }) => shapes[0].c)).toEqual([[expect.closeTo(11.5, 6), 12, 2], [26.5, 12, 2], [41.5, 12, 2]]);
   });
 
   it('a release event comes 0.4 s before each hit', () => {
@@ -857,6 +902,18 @@ describe('meteor', () => {
     expect(events).toEqual([]);
   });
 
+  it('a meteor carves its blast and bore from the re-cast point', () => {
+    const { tools, sim, explosions, apply, item } = backdropWall();
+    tools.use('meteor', [12, 50, 2], [0, -1, 0]);
+    tools.update(METEOR.fall);
+    expect(explosions).toHaveLength(1);
+    expect(sim.calls).toHaveLength(0);
+    apply();
+    expect(tools.lastHit()).toEqual({ backdrop: true, item, p: [12, 42, 2] });
+    expect(sim.calls[0].shapes[0].c).toEqual([12, 41.5, 2]);
+    expect(sim.calls[0].shapes.at(-1)?.c).toEqual([12, 21.5, 2]);
+  });
+
   it('reset() clears a meteor in flight', () => {
     const { tools, sim } = floorWorld();
     tools.use('meteor', [0, 20, 5], [1, -3, 0]);
@@ -888,16 +945,14 @@ describe('cannon', () => {
     expect(events).toEqual([]);
   });
 
-  it('a shot at a backdrop building only makes an explosion', () => {
-    const g = mk();
-    const sim = new FakeSim(g);
-    const backdrop = new BackdropIndex([building('way/9', square(100, 2, 10), 40)]);
-    const explosions: ExplosionEvent[] = [];
-    const tools = new Tools({ sim, backdrop, onExplosion: (e) => explosions.push(e) });
+  it('a shot at a backdrop building bores through the activated voxels', () => {
+    const { tools, sim, explosions, apply } = backdropWall();
     expect(tools.use('cannon', [0, 12, 2], [1, 0, 0])).toBe(true);
     expect(sim.calls).toHaveLength(0);
-    expect(explosions).toHaveLength(1);
-    expect(explosions[0]).toMatchObject({ kind: 'cannon', backdrop: true });
+    expect(explosions).toEqual([expect.objectContaining({ kind: 'cannon', backdrop: true })]);
+    apply();
+    expect(sim.calls).toMatchObject([{ cause: 'charge', shapes: expect.any(Array) }]);
+    expect(sim.calls[0].shapes[0].c[0]).toBeCloseTo(11, 2);
   });
 });
 

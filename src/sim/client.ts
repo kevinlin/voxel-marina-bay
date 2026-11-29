@@ -99,6 +99,7 @@ export class SimClient {
   joinActivation(id: BackdropItemId, onApplied: () => void): Promise<ActivatedReply | Stale> | undefined {
     const matches = (r?: Request): r is ActivationRequest => r?.t === 'activate' && r.items.some((item) => item.id === id);
     const request = matches(this.inflight) ? this.inflight : this.queue.find(matches);
+    if (request && this.continuationIndex !== undefined && this.queue.indexOf(request) >= this.continuationIndex) this.enqueue(this.queue.splice(this.queue.indexOf(request), 1)[0]);
     if (request) return this.subscribe(request, onApplied);
   }
 

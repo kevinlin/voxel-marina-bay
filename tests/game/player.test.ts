@@ -184,6 +184,22 @@ describe('stepPlayer (floor, lift and sub-steps)', () => {
     expect(s.pos[1]).toBeCloseTo(32, 4);
   });
 
+  it('player on a backdrop roof survives the swap', () => {
+    const grid = mk();
+    const id = 'osm:way/roof';
+    const backdrop = new BackdropIndex([], { boxes: [{ id, min: [-5, 2, -5], max: [5, 10, 5] }] });
+    const s = stand(0.25, 10, 0.25);
+    const env = { grid, backdrop, groundY: () => 2 };
+    stepPlayer(s, none, 1 / 60, env);
+    expect(s.pos[1]).toBeCloseTo(10, 4);
+    // The applied half-metre grid has a slightly taller roof than the proxy.
+    fillBox(grid, [10, 19, 10], [29, 20, 29], M.Concrete);
+    backdrop.hide([id]);
+    stepPlayer(s, none, 1 / 60, env);
+    expect(s.pos).toEqual([0.25, expect.closeTo(10.5, 4), 0.25]);
+    expect(s.onGround).toBe(true);
+  });
+
   it('overlapping does not grant free movement', () => {
     const g = mk();
     fillBox(g, [0, 0, 0], [79, 9, 79], M.Concrete); // wide slab up to y = 5
