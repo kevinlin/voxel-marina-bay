@@ -1,19 +1,12 @@
-import { readFileSync } from 'node:fs';
-import RAPIER from '@dimforge/rapier3d-compat';
-import { MeshBasicMaterial, Scene } from 'three';
 import { expect, it } from 'vitest';
 import { ZONE } from '../../src/config';
-import { CHARGE, legRing, mbsTowerFootprints, throughDepth } from '../../src/game/tools';
-import { Debris, debrisHookPart } from '../../src/sim/debris';
+import { debrisHookPart } from '../../src/sim/debris';
 import { createSimCore } from '../../src/sim/sim.worker';
-import { StaticColliders } from '../../src/sim/static-colliders';
-import type { CarveShape, Footprint, FromSim, GroundData } from '../../src/types';
+import type { CarveShape, FromSim } from '../../src/types';
 import { SparseGrid } from '../../src/voxel/grid';
 import { inFootprint } from '../../src/world/registry';
-import { buildZone } from '../../src/world/zone';
+import { footprints, makeTowerFallFixture } from './tower-fall-fixture';
 
-const footprints = JSON.parse(readFileSync('public/data/buildings.json', 'utf8')) as Footprint[];
-const ground = JSON.parse(readFileSync('public/data/ground.json', 'utf8')) as GroundData;
 const t1 = footprints.find(({ name }) => name === 'Marina Bay Sands Tower 1')!;
 
 function standingAbove90(grid: SparseGrid): () => boolean {
@@ -32,12 +25,8 @@ function standingAbove90(grid: SparseGrid): () => boolean {
 }
 
 async function runTowerFall(legs: ('west' | 'east')[], seconds: number, delay = 0, colliderOffset = 0) {
-  await RAPIER.init();
-  const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
-  const material = new MeshBasicMaterial();
-  const towers = mbsTowerFootprints(footprints);
-  const statics = new StaticColliders(RAPIER, world, ground);
-  const debris = new Debris(RAPIER, world, new Scene(), material, towers);
+  const fixture = await makeTowerFallFixture();
+  const { debris } = fixture;
   let mainIslandVoxels = 0;
   let spawnMs = 0;
   let firstTowerStep = 1;
@@ -47,11 +36,7 @@ async function runTowerFall(legs: ('west' | 'east')[], seconds: number, delay = 
   let step = 0;
   let pending: { reply: FromSim; transfer?: ArrayBuffer[]; due: number } | undefined;
   const apply = (reply: FromSim, transfer?: ArrayBuffer[]) => {
-    for (const { key, data } of reply.chunks) mirror.setChunk(...mirror.unkey(key), data);
-    const dirty = mirror.takeDirty();
-    // Perturb Rapier's insertion order without changing any voxel or later edit.
-    if (reply.t === 'ready' && colliderOffset) dirty.push(...dirty.splice(0, colliderOffset));
-    statics.applyChunks(mirror, dirty);
+    fixture.applyChunks(mirror, reply.chunks, reply.t === 'ready' ? colliderOffset : 0);
     if (reply.t !== 'carved') return;
     // This fixture applies worker replies directly, so it must wake supports as Game.handleReply does.
     if (reply.result.removedBounds) {
@@ -80,7 +65,7 @@ async function runTowerFall(legs: ('west' | 'east')[], seconds: number, delay = 
     }
   };
   const core = createSimCore({
-    build: (zone) => buildZone(footprints, zone),
+    build: fixture.build,
     post: (reply, transfer) => {
       if (reply.t === 'ready') {
         mirror = new SparseGrid(core.grid.voxelSize, core.grid.origin, core.grid.dims);
@@ -95,12 +80,7 @@ async function runTowerFall(legs: ('west' | 'east')[], seconds: number, delay = 
   try {
     core.handle({ t: 'init', gen: 0, zone: ZONE });
     debris.step(1 / 60); // register the fixed colliders before timing the first collapse step
-    const cuts: CarveShape[] = legs.flatMap((leg) =>
-      legRing(core.grid, towers.T1, leg, 8).map(({ p, n }) => ({
-        kind: 'slot', c: p, normal: n, width: CHARGE.width, height: CHARGE.height,
-        depth: throughDepth(core.grid, p, n, CHARGE.width, CHARGE.maxDepth),
-      })),
-    );
+    const cuts = fixture.cuts(core.grid, 'T1', legs);
     core.handle({ t: 'carve', gen: 0, id: 1, shapes: cuts, cause: 'charge' });
     let id = 1;
     let buffered: CarveShape[] = [];
@@ -133,10 +113,7 @@ async function runTowerFall(legs: ('west' | 'east')[], seconds: number, delay = 
       firstDebrisBelow60, firstGridAtOrBelow90, standingAbove90: hasStandingAbove90!(), carves: debris.impactCarves(),
     };
   } finally {
-    debris.clear();
-    statics.clear();
-    world.free();
-    material.dispose();
+    fixture.dispose();
   }
 }
 

@@ -8,7 +8,8 @@ import { clipRingToRect, pointInRing, rectOf, ringArea } from '../world/ground';
 import { coarseBoxes, debrisBoxes, debrisMesh, LARGE_ISLAND, meshFracture, meshIsland, occupiedVoxels } from './debris-mesh';
 import { chunkSupport, DEBRIS_BOX_GROUPS, voxelCollider, worldBounds } from './static-colliders';
 
-const BODY_LIMIT = 300;
+export const BODY_LIMIT = 150;
+const FRAGMENT_BOX_LIMIT = 12;
 const CARVE_BUDGET = 6;
 const IMPACT_ENERGY = 2_500;
 const FRACTURE_ENERGY = 12_000;
@@ -311,8 +312,10 @@ export class Debris {
       }
     });
 
-    // Keep unresolved loads active so Rapier continues reporting the force as they sink.
-    for (const { body } of awakeOnGrid) body.wakeUp();
+    // Keep crush contacts active through their cooldown so Rapier keeps reporting their load.
+    for (const piece of awakeOnGrid) {
+      if (crushing.has(piece) || piece.nextCrush > this.time) piece.body.wakeUp();
+    }
 
     const carves: CarveShape[] = [];
     this.recentImpacts = this.recentImpacts.filter(({ time, target }) => this.time - time < IMPACT_RETRY && target.isValid());
@@ -462,9 +465,16 @@ export class Debris {
   ): Piece | undefined {
     const { ColliderDesc, ActiveEvents } = this.rapier;
     const coarse = coarseVoxels > 0;
-    const shape = coarse ? null : voxelCollider(this.rapier, data.data, data.size, data.voxelSize);
-    if (!coarse && !shape) return;
-    if (coarse) {
+    const exact = [];
+    if (!coarse) {
+      for (const box of debrisBoxes(data.data, data.size, data.voxelSize)) {
+        exact.push(box);
+        if (exact.length > FRAGMENT_BOX_LIMIT) break;
+      }
+      if (!exact.length) return;
+    }
+    const useProxy = coarse || exact.length > FRAGMENT_BOX_LIMIT;
+    if (useProxy) {
       const { mass, center } = physics ?? fragmentMass(data);
       const [x, y, z] = data.size.map((n) => (n * data.voxelSize) ** 2);
       desc.setAdditionalMassProperties(mass, center, { x: mass * (y + z) / 12, y: mass * (z + x) / 12, z: mass * (x + y) / 12 },
@@ -483,18 +493,18 @@ export class Debris {
         .setActiveEvents(ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(20), body);
       this.byCollider.set(attached.handle, piece);
     };
-    if (coarse) {
-      for (const { center, half } of coarseBoxes(data)) {
+    if (useProxy) {
+      for (const { center, half } of coarseBoxes(data, coarse ? undefined : FRAGMENT_BOX_LIMIT)) {
         attach(ColliderDesc.cuboid(...half).setTranslation(...center).setDensity(0)
           .setCollisionGroups(DEBRIS_BOX_GROUPS | DEBRIS_VOXEL_GROUPS));
       }
       body.recomputeMassPropertiesFromColliders();
       piece.mass = body.mass();
-      piece.volume = coarseVoxels * data.voxelSize ** 3;
+      piece.volume = (coarseVoxels || occupiedVoxels(data.data)) * data.voxelSize ** 3;
     } else {
       // Rapier 0.21 needs cuboids against the land trimesh. Debris pairs can use native voxels.
-      attach(shape!.setCollisionGroups(DEBRIS_VOXEL_GROUPS).setDensity(0));
-      for (const { center, half, mass } of debrisBoxes(data.data, data.size, data.voxelSize)) {
+      attach(voxelCollider(this.rapier, data.data, data.size, data.voxelSize)!.setCollisionGroups(DEBRIS_VOXEL_GROUPS).setDensity(0));
+      for (const { center, half, mass } of exact) {
         attach(ColliderDesc.cuboid(...half).setTranslation(...center).setMass(mass).setCollisionGroups(DEBRIS_BOX_GROUPS));
         piece.mass += mass;
         piece.volume += 8 * half[0] * half[1] * half[2];

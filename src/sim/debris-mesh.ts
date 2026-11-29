@@ -117,8 +117,7 @@ export function debrisMesh(
 }
 
 /** A bounded compound for large debris. Start at 2 m and coarsen further for complex silhouettes. */
-export function coarseBoxes({ data, size: [width, height, depth], voxelSize }: IslandCells) {
-  const limit = 96;
+export function coarseBoxes({ data, size: [width, height, depth], voxelSize }: IslandCells, limit = 96) {
   let counts: Uint32Array | undefined;
   for (let stride = Math.ceil(2 / voxelSize); ; stride *= 2) {
     const nx = Math.ceil(width / stride), ny = Math.ceil(height / stride), nz = Math.ceil(depth / stride);
