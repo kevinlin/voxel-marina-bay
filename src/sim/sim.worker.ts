@@ -1,10 +1,11 @@
 import type { ZONE } from '../config';
 import type { CarveResult, CarveShape, ChunkUpdate, Footprint, FromSim, Island, ToSim, Vec3 } from '../types';
+import { activateItems, RemovedMask } from '../world/activate';
 import { buildZone } from '../world/zone';
 import { CHUNK, type SparseGrid } from '../voxel/grid';
 import { meshChunk } from '../voxel/mesher';
 import type { SimSetup } from './client';
-import { carve, findFailures, takeCrushed } from './collapse';
+import { carve, findFailures, takeCrushed, trackRemovals } from './collapse';
 import { LARGE_ISLAND, meshIsland, occupiedVoxels } from './debris-mesh';
 import { hashGrid, isEmptyChunk } from './hash';
 
@@ -110,6 +111,7 @@ export function createSimCore({ build, post }: SimCoreOptions): SimCore {
   let grid: SparseGrid | undefined;
   let gen = 0;
   let zoneOf: typeof ZONE | undefined;
+  const removed = new RemovedMask();
 
   const fresh = (zone: typeof ZONE): SparseGrid => {
     const g = build(zone);
@@ -131,13 +133,17 @@ export function createSimCore({ build, post }: SimCoreOptions): SimCore {
         zoneOf = zone;
         gen = msg.gen;
         grid = fresh(zone);
+        removed.clear();
+        trackRemovals(grid, removed);
         const chunks = everything(grid);
         post({ t: msg.t === 'init' ? 'ready' : 'reset-done', gen, chunks, voxels: grid.count(), hash: hashGrid(grid) }, buffersOf(chunks));
         return;
       }
       if (!grid || msg.gen !== gen) return;
       if (msg.t === 'activate') {
-        post({ t: 'activated', gen, id: msg.id, ids: [], chunks: [] }); // C0 placeholder: T3b builds the items
+        activateItems(grid, msg.items, removed);
+        const chunks = remeshSet(grid, grid.takeDirty()).map((k) => snapshot(grid!, k));
+        post({ t: 'activated', gen, id: msg.id, ids: msg.items.map((item) => item.id), chunks }, buffersOf(chunks));
         return;
       }
       const shapes: CarveShape[] = msg.shapes;

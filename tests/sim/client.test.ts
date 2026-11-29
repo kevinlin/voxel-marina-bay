@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { ZONE } from '../../src/config';
+import { GRID, ZONE } from '../../src/config';
 import { SimClient, type SimWorkerLike } from '../../src/sim/client';
 import { carve, findFailures } from '../../src/sim/collapse';
 import { hashGrid } from '../../src/sim/hash';
 import { createSimCore, type SimCore } from '../../src/sim/sim.worker';
-import type { CarveShape, ChunkUpdate, FromSim, ToSim } from '../../src/types';
+import type { ActivateItem, CarveShape, ChunkUpdate, FromSim, ToSim, Vec3 } from '../../src/types';
 import { CHUNK, SparseGrid } from '../../src/voxel/grid';
+import { M } from '../../src/voxel/materials';
 import { threeTowers } from './fixtures';
 
 /** In-process stand-in for the worker. Auto mode answers on a timer tick; manual mode answers when step() is called. */
@@ -76,6 +77,83 @@ function reference(batches: { shapes: CarveShape[]; resist: boolean }[]): Sparse
 }
 
 const sphere = (x: number, y: number, z: number, r: number): CarveShape => ({ kind: 'sphere', c: [x, y, z], r });
+
+const activationItem: ActivateItem = {
+  id: 'osm:way/1', kind: 'building', footprints: [
+    { osm: 'way/1', outer: [[-500, 0], [-494, 0], [-494, 6], [-500, 6]], holes: [], minHeight: 0, height: 6, kind: 'building', seed: 2 },
+  ],
+};
+const hit: Vec3 = [-499.75, 2.75, 2.25];
+
+async function activationRig() {
+  const w = new FakeWorker(false, () => new SparseGrid(0.5, GRID.min, GRID.max.map((n, i) => (n - GRID.min[i]) * 2) as Vec3));
+  const client = new SimClient(w);
+  const ready = client.init();
+  w.step();
+  await ready;
+  return { w, client, voxel: client.mirror.toVoxel(hit) };
+}
+
+describe('SimClient activation', () => {
+  it('activate then carve is ordered', async () => {
+    const { w, client, voxel } = await activationRig();
+    expect(client.mirror.origin).toEqual(w.core.grid.origin);
+    expect(client.mirror.dims).toEqual(w.core.grid.dims);
+    const activated = client.activate([activationItem]);
+    const carved = client.carve([sphere(...hit, 0.3)], 'charge');
+    expect(w.inbox.map((m) => m.t)).toEqual(['activate']);
+    w.step();
+    expect(await activated).toMatchObject({ t: 'activated', ids: [activationItem.id] });
+    expect(client.mirror.get(...voxel)).toBeGreaterThan(M.Anchor);
+    w.step();
+    expect(await carved).toMatchObject({ result: { removed: 1 } });
+    expect(client.mirror.get(...voxel)).toBe(M.Air);
+    expect(client.hash()).toBe(hashGrid(w.core.grid));
+  });
+
+  it('reset resolves a pending activate as stale, without onApplied', async () => {
+    const { w, client } = await activationRig();
+    const calls: string[] = [];
+    const inflight = client.activate([activationItem], () => calls.push('in flight'));
+    const queued = client.activate([{ ...activationItem, id: 'osm:way/2' }], () => calls.push('queued'));
+    const joined = client.joinActivation(activationItem.id, () => calls.push('joined'));
+    expect(joined).toBeDefined();
+    const reset = client.reset();
+    expect(await Promise.all([inflight, queued, joined])).toEqual(Array(3).fill({ stale: true }));
+    expect(client.joinActivation(activationItem.id, () => calls.push('late'))).toBeUndefined();
+    while (w.step());
+    await reset;
+    expect(calls).toEqual([]);
+    expect(client.mirror.chunkKeys()).toEqual([]);
+  });
+
+  it('carves submitted in onApplied run before requests queued earlier', async () => {
+    const { w, client, voxel } = await activationRig();
+    const events: string[] = [];
+    const cut = (cause: 'rocket' | 'charge' | 'impact') => client.carve([sphere(...hit, 0.3)], cause);
+    client.onChunks(() => events.push('chunks'));
+    const activated = client.activate([activationItem], () => {
+      expect(client.mirror.get(...voxel)).toBeGreaterThan(M.Anchor);
+      events.push('first');
+      void cut('charge');
+      expect(w.inbox).toHaveLength(0);
+    });
+    const joined = client.joinActivation(activationItem.id, () => {
+      events.push('joined');
+      void cut('rocket');
+      expect(w.inbox).toHaveLength(0);
+    });
+    expect(joined).toBeDefined();
+    const later = cut('impact');
+    w.step();
+    expect(events).toEqual(['chunks', 'first', 'joined']);
+    expect(await activated).toBe(await joined);
+    while (w.step());
+    await later;
+    const causes = w.seen.flatMap((msg) => msg.t === 'carve' ? [msg.cause] : []);
+    expect(causes).toEqual(['charge', 'rocket', 'impact']);
+  });
+});
 
 describe('SimClient with an in-process worker', () => {
   it('init applies every chunk to the mirror; its hash equals the worker hash', async () => {

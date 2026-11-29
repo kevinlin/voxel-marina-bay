@@ -1,6 +1,7 @@
 import type { CarveResult, CarveShape, Island, Vec3 } from '../types';
 import { CHUNK, type SparseGrid } from '../voxel/grid';
 import { M, MATERIALS } from '../voxel/materials';
+import type { RemovedMask } from '../world/activate';
 import { Cells, checkBalance, checkSupports, type VoxelRun as Run } from './support';
 
 export type { CarveResult, CarveShape, Island } from '../types';
@@ -11,6 +12,11 @@ type Crushed = Pick<CarveResult, 'removed' | 'byMaterial'>;
 // Retain the original bearing material so several smaller cuts can weaken the same section.
 const damageByGrid = new WeakMap<SparseGrid, Damage>();
 const crushedByGrid = new WeakMap<SparseGrid, Crushed>();
+const removalsByGrid = new WeakMap<SparseGrid, RemovedMask>();
+
+export function trackRemovals(grid: SparseGrid, removed: RemovedMask): void {
+  removalsByGrid.set(grid, removed);
+}
 
 /** Returns and clears supports crushed since the last read. */
 export function takeCrushed(grid: SparseGrid): Crushed {
@@ -56,6 +62,7 @@ export function carve(grid: SparseGrid, shape: CarveShape, resist = false): Carv
   const s = grid.voxelSize;
   const cells = new Cells(grid);
   let damage = damageByGrid.get(grid);
+  const removed = removalsByGrid.get(grid);
 
   for (let z = Math.max(0, start[2]); z <= Math.min(end[2], grid.dims[2] - 1); z++) {
     const dz = oz + (z + 0.5) * s - c[2];
@@ -80,6 +87,7 @@ export function carve(grid: SparseGrid, shape: CarveShape, resist = false): Carv
         damage.pending.add(cell);
         damage.scars.set(cell, material);
         grid.set(x, y, z, M.Air);
+        removed?.mark(x, y, z);
         result.byMaterial[material] = (result.byMaterial[material] ?? 0) + 1;
         if (result.removed++ === 0) result.region = { min: [x, y, z], max: [x, y, z] };
         else expand(result.region, x, y, z);
@@ -115,6 +123,7 @@ function removeIsland(grid: SparseGrid, runs: Run[], tip?: Vec3): Island {
   let my = 0;
   let mz = 0;
   const dirty = new Map<number, Uint8Array>();
+  const removed = removalsByGrid.get(grid);
   for (const { x, endX, y, z } of runs) {
     const cx = Math.floor(x / CHUNK);
     const cy = Math.floor(y / CHUNK);
@@ -141,6 +150,7 @@ function removeIsland(grid: SparseGrid, runs: Run[], tip?: Vec3): Island {
     my += (ly + 0.5) * rowMass;
     mz += (lz + 0.5) * rowMass;
     chunk.fill(M.Air, start, start + length);
+    removed?.markRun(x, endX, y, z);
     dirty.set(grid.key(cx, cy, cz), chunk);
   }
   for (const [key, chunk] of dirty) {
@@ -291,6 +301,7 @@ function release(cells: Cells, falling: Map<number, boolean>, tips: Map<number, 
   const { grid } = cells;
   const edges = new Set<number>();
   const tally: Crushed = crushedByGrid.get(grid) ?? { removed: 0, byMaterial: {} };
+  const removed = removalsByGrid.get(grid);
   const crushDepth = crushLayers * cells.layer;
   const rememberStanding = (cell: number) => {
     if (!falling.has(cell) && cells.material(cell) > M.Anchor) edges.add(cell);
@@ -304,6 +315,7 @@ function release(cells: Cells, falling: Map<number, boolean>, tips: Map<number, 
       if (material === M.Anchor) break;
       if (material === M.Air) continue;
       grid.set(x, y, z, M.Air);
+      removed?.mark(x, y, z);
       tally.removed++;
       tally.byMaterial[material] = (tally.byMaterial[material] ?? 0) + 1;
       cells.around(below, rememberStanding);

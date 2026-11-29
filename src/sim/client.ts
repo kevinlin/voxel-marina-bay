@@ -1,9 +1,10 @@
-import { ZONE } from '../config';
-import type { CarveShape, ChunkUpdate, Footprint, FromSim, ToSim } from '../types';
+import { GRID, ZONE } from '../config';
+import type { ActivateItem, BackdropItemId, CarveShape, ChunkUpdate, Footprint, FromSim, ToSim } from '../types';
 import { SparseGrid } from '../voxel/grid';
 import { hashGrid } from './hash';
 
 export type CarvedReply = Extract<FromSim, { t: 'carved' }>;
+export type ActivatedReply = Extract<FromSim, { t: 'activated' }>;
 export type Stale = { stale: true };
 export type CarveCause = Extract<ToSim, { t: 'carve' }>['cause'];
 
@@ -19,20 +20,23 @@ export interface SimWorkerLike {
   onmessage: ((e: { data: FromSim }) => void) | null;
 }
 
-/** Voxel dimensions of the zone grid. The worker's grid and the client's mirror must agree. */
-export function zoneDims(zone: typeof ZONE): [number, number, number] {
-  return [0, 1, 2].map((i) => Math.ceil((zone.max[i] - zone.min[i]) / zone.voxel - 1e-9)) as [number, number, number];
+/** Voxel dimensions shared by the worker's grid and the client's mirror. */
+export function gridDims(bounds: typeof GRID, voxel: number): [number, number, number] {
+  return [0, 1, 2].map((i) => Math.ceil((bounds.max[i] - bounds.min[i]) / voxel - 1e-9)) as [number, number, number];
 }
 
-interface Request {
-  id: number;
-  shapes: CarveShape[];
-  cause: CarveCause;
+type CarveRequest = Extract<ToSim, { t: 'carve' }> & {
   resolve: (r: CarvedReply | Stale) => void;
-}
+};
+
+type ActivationRequest = Extract<ToSim, { t: 'activate' }> & {
+  continuations: ((r: ActivatedReply | Stale) => void)[];
+};
+
+type Request = CarveRequest | ActivationRequest;
 
 /**
- * Main-thread side of the sim worker: a FIFO of carve batches with one request in flight, and the mirror grid.
+ * Main-thread side of the sim worker: a FIFO of carves and activations with one request in flight, and the mirror grid.
  * Protocol rules (src/types.ts): every request carries the current generation, a reply whose gen differs is dropped,
  * reset bumps the generation and settles everything queued or in flight as `{ stale: true }`, and the mirror is
  * updated from each reply's ChunkUpdate data before the promise resolves.
@@ -48,15 +52,17 @@ export class SimClient {
   private queue: Request[] = [];
   private inflight: Request | undefined;
   private nextId = 1;
-  // 'init' and 'reset' mean the worker is busy building a grid: carves wait for its reply.
-  private phase: 'new' | 'init' | 'idle' | 'carving' | 'reset' = 'new';
+  private continuationIndex: number | undefined;
+  private phase: 'new' | 'init' | 'idle' | 'busy' | 'reset' = 'new';
   private waiters: { resolve: () => void; reject: (e: Error) => void }[] = [];
 
   constructor(worker: Worker | SimWorkerLike, opts: { zone?: typeof ZONE; footprints?: Footprint[] } = {}) {
     this.worker = worker as SimWorkerLike;
     this.zone = opts.zone ?? ZONE;
     this.footprints = opts.footprints;
-    this.mirror = new SparseGrid(this.zone.voxel, this.zone.min, zoneDims(this.zone));
+    // In-process workers with their own fixture grid can supply its extent as the zone without a setup payload.
+    const bounds = opts.footprints === undefined && opts.zone && opts.zone !== ZONE ? opts.zone : GRID;
+    this.mirror = new SparseGrid(this.zone.voxel, bounds.min, gridDims(bounds, this.zone.voxel));
     this.worker.onmessage = (e) => this.onReply(e.data);
     const w = worker as Partial<Worker>;
     w.addEventListener?.('error', (e) => {
@@ -69,33 +75,51 @@ export class SimClient {
   init(): Promise<void> {
     if (this.phase !== 'new') return Promise.reject(new Error('SimClient.init called twice'));
     this.phase = 'init';
+    const ready = this.wait();
     if (this.footprints) this.worker.postMessage({ t: 'setup', footprints: this.footprints });
     this.worker.postMessage({ t: 'init', gen: this.gen, zone: this.zone });
-    return this.wait();
+    return ready;
   }
 
   /** Queues one batch: every shape is carved, then the collapse check runs once over the union. */
   carve(shapes: CarveShape[], cause: CarveCause): Promise<CarvedReply | Stale> {
     return new Promise((resolve) => {
-      this.queue.push({ id: this.nextId++, shapes, cause, resolve });
-      this.pump();
+      this.enqueue({ t: 'carve', gen: this.gen, id: this.nextId++, shapes, cause, resolve });
     });
   }
 
+  activate(items: ActivateItem[], onApplied?: () => void): Promise<ActivatedReply | Stale> {
+    const request: ActivationRequest = { t: 'activate', gen: this.gen, id: this.nextId++, items, continuations: [] };
+    const result = this.subscribe(request, onApplied);
+    this.enqueue(request);
+    return result;
+  }
+
+  /** Joins the pending request containing this item, if any. */
+  joinActivation(id: BackdropItemId, onApplied: () => void): Promise<ActivatedReply | Stale> | undefined {
+    const matches = (r?: Request): r is ActivationRequest => r?.t === 'activate' && r.items.some((item) => item.id === id);
+    const request = matches(this.inflight) ? this.inflight : this.queue.find(matches);
+    if (request) return this.subscribe(request, onApplied);
+  }
+
   /**
-   * Bumps the generation, settles queued and in-flight carves as stale and waits for the worker's fresh grid. Carves
-   * issued after this call run against the new world once 'reset-done' has been applied.
+   * Bumps the generation, settles queued and in-flight requests as stale and waits for the worker's fresh grid.
    */
   reset(): Promise<void> {
     this.gen++;
-    for (const r of this.queue.splice(0)) r.resolve({ stale: true });
-    if (this.inflight) {
-      this.inflight.resolve({ stale: true });
-      this.inflight = undefined;
+    const stale = { stale: true } as const;
+    const requests = this.queue.splice(0);
+    if (this.inflight) requests.push(this.inflight);
+    for (const r of requests) {
+      if (r.t === 'carve') r.resolve(stale);
+      else for (const continuation of r.continuations.splice(0)) continuation(stale);
     }
+    this.inflight = undefined;
+    this.continuationIndex = undefined;
     this.phase = 'reset';
+    const ready = this.wait();
     this.worker.postMessage({ t: 'reset', gen: this.gen });
-    return this.wait();
+    return ready;
   }
 
   /** Requests not yet answered: queued plus in flight. */
@@ -103,7 +127,7 @@ export class SimClient {
     return this.queue.length + (this.inflight ? 1 : 0);
   }
 
-  /** Called with every applied batch of chunk updates (init, each carve, reset), after the mirror is up to date. */
+  /** Called with every applied batch of chunk updates after the mirror is up to date. */
   onChunks(cb: (u: ChunkUpdate[]) => void): () => void {
     this.listeners.push(cb);
     return () => {
@@ -121,13 +145,38 @@ export class SimClient {
     return new Promise((resolve, reject) => this.waiters.push({ resolve, reject }));
   }
 
+  private subscribe(request: ActivationRequest, onApplied?: () => void): Promise<ActivatedReply | Stale> {
+    return new Promise((resolve, reject) => {
+      request.continuations.push((reply) => {
+        try {
+          if (!('stale' in reply)) onApplied?.();
+          resolve(reply);
+        } catch (e) {
+          reject(e);
+        }
+      });
+    });
+  }
+
+  private enqueue(request: Request): void {
+    if (this.continuationIndex === undefined) this.queue.push(request);
+    else this.queue.splice(this.continuationIndex++, 0, request);
+    this.pump();
+  }
+
   private pump(): void {
     if (this.phase !== 'idle' || this.inflight) return;
     const next = this.queue.shift();
     if (!next) return;
     this.inflight = next;
-    this.phase = 'carving';
-    this.worker.postMessage({ t: 'carve', gen: this.gen, id: next.id, shapes: next.shapes, cause: next.cause });
+    this.phase = 'busy';
+    if (next.t === 'carve') {
+      const { t, gen, id, shapes, cause } = next;
+      this.worker.postMessage({ t, gen, id, shapes, cause });
+    } else {
+      const { t, gen, id, items } = next;
+      this.worker.postMessage({ t, gen, id, items });
+    }
   }
 
   private onReply(msg: FromSim): void {
@@ -135,18 +184,27 @@ export class SimClient {
     if (msg.t === 'ready' || msg.t === 'reset-done') {
       if ((msg.t === 'ready') !== (this.phase === 'init')) return;
       this.applyAll(msg.chunks);
+      if (msg.gen !== this.gen) return;
       this.phase = 'idle';
       for (const w of this.waiters.splice(0)) w.resolve();
       this.pump();
       return;
     }
-    if (msg.t === 'activated') return; // C0 placeholder: T3b adds SimClient.activate
     const req = this.inflight;
-    if (!req || req.id !== msg.id) return;
+    if (!req || req.id !== msg.id || (req.t === 'activate') !== (msg.t === 'activated')) return;
     this.apply(msg.chunks);
+    if (msg.gen !== this.gen) return;
+    if (req.t === 'activate' && msg.t === 'activated') {
+      // Keep the worker busy until all continuations have queued their first-hit work.
+      this.continuationIndex = 0;
+      while (req.continuations.length) req.continuations.shift()!(msg);
+      this.continuationIndex = undefined;
+    } else if (req.t === 'carve' && msg.t === 'carved') {
+      req.resolve(msg);
+    }
+    if (msg.gen !== this.gen) return;
     this.inflight = undefined;
     this.phase = 'idle';
-    req.resolve(msg);
     this.pump();
   }
 
