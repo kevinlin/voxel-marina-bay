@@ -6,7 +6,7 @@ import { debrisHookPart, type Debris } from '../sim/debris';
 import type { CarvedReply, SimClient, Stale } from '../sim/client';
 import type { StaticColliders } from '../sim/static-colliders';
 import type { Hud } from '../ui/hud';
-import type { CarveShape, ChunkUpdate, Island, Landmark, MarinaTestHook, ToolId, Vec3 } from '../types';
+import type { BackdropItemId, CarveShape, ChunkUpdate, Island, Landmark, MarinaTestHook, ToolId, Vec3 } from '../types';
 import { SparseGrid } from '../voxel/grid';
 import { MATERIALS } from '../voxel/materials';
 import { VoxelWriter } from '../voxel/writer';
@@ -459,12 +459,13 @@ const LANDMARK_Y: [number, number] = [-8, 260];
 export async function landmarkBoxes(
   landmarks: Landmark[],
   opts: { cell?: number; yieldBetween?: () => Promise<void> } = {},
-): Promise<Aabb[]> {
+): Promise<(Aabb & { id: BackdropItemId })[]> {
   const cell = opts.cell ?? 4;
   const wait = opts.yieldBetween ?? yieldThread;
-  const boxes: Aabb[] = [];
+  const boxes: (Aabb & { id: BackdropItemId })[] = [];
   for (const l of landmarks) {
     const vs = 1;
+    const id: BackdropItemId = `landmark:${l.id}`;
     const [x, z] = project(l.placement.lat, l.placement.lon);
     const origin: Vec3 = [Math.floor(x) - LANDMARK_HALF, LANDMARK_Y[0], Math.floor(z) - LANDMARK_HALF];
     const grid = new SparseGrid(vs, origin, [2 * LANDMARK_HALF / vs, (LANDMARK_Y[1] - LANDMARK_Y[0]) / vs, 2 * LANDMARK_HALF / vs]);
@@ -492,6 +493,7 @@ export async function landmarkBoxes(
     }
     for (const c of columns.values()) {
       boxes.push({
+        id,
         min: [origin[0] + c[0] * vs, origin[1] + c[4] * vs, origin[2] + c[2] * vs],
         max: [origin[0] + (c[1] + 1) * vs, origin[1] + (c[5] + 1) * vs, origin[2] + (c[3] + 1) * vs],
       });

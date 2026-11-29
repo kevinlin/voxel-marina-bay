@@ -14,7 +14,7 @@ export interface BackdropHit {
   point: Vec3;
   normal: Vec3;
   distance: number;
-  item: BackdropItemId; // the backdrop item hit ('' until items carry ids)
+  item: BackdropItemId; // the backdrop item hit
 }
 
 export type WorldHit = (VoxelHit & { backdrop: false }) | (BackdropHit & { backdrop: true });
@@ -105,7 +105,7 @@ export interface Aabb { min: Vec3; max: Vec3 }
 
 export interface BackdropOptions {
   /** Landmark boxes for the backdrop's hand-built landmarks (absolute metres), if the world exposes them. */
-  boxes?: Aabb[];
+  boxes?: (Aabb & { id: BackdropItemId })[];
   /** Ground level the footprints stand on (default LEVELS.land). */
   baseY?: number;
   /** Spatial hash cell size in metres. */
@@ -113,6 +113,9 @@ export interface BackdropOptions {
 }
 
 interface Item {
+  id: BackdropItemId;
+  /** Set by hide(): the item is neither hit nor blocking. */
+  hidden?: boolean;
   x0: number; x1: number; z0: number; z1: number;
   y0: number; y1: number;
   outer?: Vec2[];
@@ -159,6 +162,7 @@ function nearestEdge(ring: Vec2[], x: number, z: number): { d: number; n: Vec2 }
  */
 export class BackdropIndex {
   private readonly items: Item[] = [];
+  private readonly byId = new Map<BackdropItemId, Item[]>();
   private readonly cells = new Map<number, number[]>();
   private readonly cell: number;
   private readonly STEP = 0.5;
@@ -170,10 +174,10 @@ export class BackdropIndex {
       if (f.outer.length < 3) continue;
       let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
       for (const [x, z] of f.outer) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
-      this.add({ x0, x1, z0, z1, y0: base + f.minHeight, y1: base + f.height, outer: f.outer, holes: f.holes });
+      this.add({ id: `osm:${f.osm}`, x0, x1, z0, z1, y0: base + f.minHeight, y1: base + f.height, outer: f.outer, holes: f.holes });
     }
     for (const b of opts.boxes ?? []) {
-      this.add({ x0: b.min[0], x1: b.max[0], z0: b.min[2], z1: b.max[2], y0: b.min[1], y1: b.max[1] });
+      this.add({ id: b.id, x0: b.min[0], x1: b.max[0], z0: b.min[2], z1: b.max[2], y0: b.min[1], y1: b.max[1] });
     }
   }
 
@@ -184,6 +188,9 @@ export class BackdropIndex {
   private add(item: Item): void {
     const id = this.items.length;
     this.items.push(item);
+    const same = this.byId.get(item.id);
+    if (same) same.push(item);
+    else this.byId.set(item.id, [item]);
     const c = this.cell;
     for (let cz = Math.floor(item.z0 / c); cz <= Math.floor(item.z1 / c); cz++) {
       for (let cx = Math.floor(item.x0 / c); cx <= Math.floor(item.x1 / c); cx++) {
@@ -195,7 +202,17 @@ export class BackdropIndex {
     }
   }
 
+  /** Hidden items leave the index: rays and boxes ignore them until showAll(). Unknown ids are ignored. */
+  hide(ids: BackdropItemId[]): void {
+    for (const id of ids) for (const it of this.byId.get(id) ?? []) it.hidden = true;
+  }
+
+  showAll(): void {
+    for (const it of this.items) it.hidden = false;
+  }
+
   private contains(it: Item, x: number, y: number, z: number): boolean {
+    if (it.hidden) return false;
     if (y < it.y0 || y > it.y1 || x < it.x0 || x > it.x1 || z < it.z0 || z > it.z1) return false;
     if (!it.outer) return true;
     if (!inRing(it.outer, x, z)) return false;
@@ -220,6 +237,7 @@ export class BackdropIndex {
           if (seen.has(id)) continue;
           seen.add(id);
           const it = this.items[id];
+          if (it.hidden) continue;
           if (max[1] < it.y0 || min[1] > it.y1 || max[0] < it.x0 || min[0] > it.x1 || max[2] < it.z0 || min[2] > it.z1) continue;
           if (!it.outer) return true;
           for (let a = 0; a <= 2; a++) {
@@ -250,7 +268,7 @@ export class BackdropIndex {
         const at = hi;
         const q = pt(at);
         const hitItem = solid(at) ?? it;
-        return { point: q, normal: this.faceNormal(hitItem, q), distance: at, item: '' };
+        return { point: q, normal: this.faceNormal(hitItem, q), distance: at, item: hitItem.id };
       }
       if (t >= maxDist) return null;
       prev = t;

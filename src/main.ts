@@ -2,7 +2,7 @@
 // physics, effects, audio, HUD and start screen into one fixed-step loop. All the wiring lives in game/hook-wiring.ts
 // (the Game class and window.__marina) and game/loop.ts (the loop); this file creates the real parts and connects them.
 import RAPIER from '@dimforge/rapier3d-compat';
-import { AudioListener, BufferAttribute, BufferGeometry, Mesh, type Scene } from 'three';
+import { AudioListener } from 'three';
 import { createAudio, type Audio } from './audio/audio';
 import { LEVELS } from './config';
 import { Particles } from './fx/particles';
@@ -11,6 +11,7 @@ import { GameLoop } from './game/loop';
 import { Player } from './game/player';
 import { BackdropIndex } from './game/raycast';
 import { mbsTowerFootprints } from './game/tools';
+import { BackdropTiles } from './render/backdrop-tiles';
 import { ChunkMeshes } from './render/chunks';
 import { buildGround } from './render/ground';
 import { createScene } from './render/scene';
@@ -19,7 +20,7 @@ import { loadVoxelTextures } from './render/voxel-textures';
 import { Debris } from './sim/debris';
 import { SimClient } from './sim/client';
 import { StaticColliders } from './sim/static-colliders';
-import type { Footprint, GroundData, MeshBuffers, TextureStatus, Vec3 } from './types';
+import type { Footprint, GroundData, TextureStatus, Vec3 } from './types';
 import { createControlsPanel } from './ui/controls';
 import { createHud } from './ui/hud';
 import { createStartScreen } from './ui/start-screen';
@@ -28,33 +29,6 @@ import { pointInPolygons } from './world/ground';
 import { BACKDROP_LANDMARKS, backdropFootprints } from './world/registry';
 
 const canvas = document.getElementById('game') as HTMLCanvasElement;
-
-/** One merged backdrop tile as a single mesh. Same 4-byte vertex repack as ChunkMeshes (3-byte attributes are slow). */
-function addTile(scene: Scene, material: ConstructorParameters<typeof Mesh>[1], m: MeshBuffers): Mesh | undefined {
-  const n = m.positions.length / 3;
-  if (n === 0 || m.indices.length === 0) return undefined;
-  const normals = new Int8Array(n * 4);
-  for (let k = 0; k < n; k++) {
-    const s = k * 3, d = k * 4;
-    normals[d] = m.normals[s];
-    normals[d + 1] = m.normals[s + 1];
-    normals[d + 2] = m.normals[s + 2];
-  }
-  const geo = new BufferGeometry();
-  geo.setAttribute('position', new BufferAttribute(m.positions, 3));
-  geo.setAttribute('normal', new BufferAttribute(normals, 4, false));
-  geo.setAttribute('color', new BufferAttribute(m.colors, 4, true));
-  geo.setIndex(new BufferAttribute(m.indices, 1));
-  geo.computeBoundingSphere();
-  geo.computeBoundingBox();
-  const mesh = new Mesh(geo, material);
-  mesh.castShadow = false; // the skyline does not shadow the zone
-  mesh.receiveShadow = true;
-  mesh.matrixAutoUpdate = false; // vertices are already in world metres
-  mesh.matrixWorldAutoUpdate = false;
-  scene.add(mesh);
-  return mesh;
-}
 
 const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
 const params = new URLSearchParams(location.search);
@@ -127,6 +101,7 @@ async function main() {
 
   // ---- the backdrop worker is the long pole: start it first ----
   const backdropWorker = new Worker(new URL('./world/backdrop.worker.ts', import.meta.url), { type: 'module' });
+  const backdropTiles = new BackdropTiles(kit.scene, backdropMaterial);
   const tiles = { loaded: 0, expected: 0 };
   let tBackdrop = 0;
   const backdropDone = new Promise<void>((resolve, reject) => {
@@ -134,7 +109,7 @@ async function main() {
       const msg = e.data;
       if (msg.t === 'plan') tiles.expected = msg.expected;
       else if (msg.t === 'tile') {
-        addTile(kit.scene, backdropMaterial, msg.mesh);
+        backdropTiles.add(msg.tile, msg.mesh, msg.items);
         tiles.loaded++;
       } else {
         tBackdrop = performance.now();

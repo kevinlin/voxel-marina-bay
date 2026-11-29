@@ -1,6 +1,6 @@
 import { BACKDROP, LEVELS } from '../config';
 import { project } from '../geo/project';
-import type { BackdropItemRange, Footprint, Landmark, MeshBuffers } from '../types';
+import type { BackdropItemId, BackdropItemRange, Footprint, Landmark, MeshBuffers, Vec3 } from '../types';
 import { SparseGrid } from '../voxel/grid';
 import { meshGrid } from '../voxel/mesher';
 import { VoxelWriter } from '../voxel/writer';
@@ -122,6 +122,51 @@ export function buildItem(item: BackdropItem): MeshBuffers {
   return item.kind === 'building' ? buildBuilding(item.f) : buildLandmark(item.l);
 }
 
+/** The backdrop item a plan entry belongs to: every polygon of one OSM id shares `osm:<id>`. */
+export function itemId(item: BackdropItem): BackdropItemId {
+  return item.kind === 'building' ? `osm:${item.f.osm}` : `landmark:${item.l.id}`;
+}
+
+function meshBounds(m: MeshBuffers): { min: Vec3; max: Vec3 } {
+  const p = m.positions;
+  const min: Vec3 = [Infinity, Infinity, Infinity];
+  const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < p.length; i += 3) {
+    for (let a = 0; a < 3; a++) {
+      const v = p[i + a];
+      if (v < min[a]) min[a] = v;
+      if (v > max[a]) max[a] = v;
+    }
+  }
+  return { min, max };
+}
+
+/**
+ * Meshes one tile's items and merges them with each id's triangles contiguous: one range per id, in index order, so the
+ * ranges partition `mesh.indices` exactly. Items that mesh to nothing get no range.
+ */
+export function buildTile(items: BackdropItem[]): { mesh: MeshBuffers; items: BackdropItemRange[] } {
+  const groups = new Map<BackdropItemId, BackdropItem[]>();
+  for (const item of items) {
+    const id = itemId(item);
+    const list = groups.get(id);
+    if (list) list.push(item);
+    else groups.set(id, [item]);
+  }
+  const parts: MeshBuffers[] = [];
+  const ranges: BackdropItemRange[] = [];
+  let start = 0;
+  for (const [id, members] of groups) {
+    const meshes = members.map(buildItem).filter((m) => m.indices.length > 0);
+    if (meshes.length === 0) continue;
+    const part = meshes.length === 1 ? meshes[0] : mergeMeshes(meshes);
+    ranges.push({ id, start, count: part.indices.length, ...meshBounds(part) });
+    start += part.indices.length;
+    parts.push(part);
+  }
+  return { mesh: mergeMeshes(parts), items: ranges };
+}
+
 /**
  * Generates the whole backdrop tile by tile: one small 1 m grid per building or landmark, meshed and dropped, the
  * meshes merged per 256 m tile. Posts a plan first so the page knows how many tiles to expect.
@@ -133,10 +178,9 @@ export function buildBackdrop(
   const plan = planBackdrop(all);
   post({ t: 'plan', expected: plan.tiles.size });
   for (const [key, items] of plan.tiles) {
-    const meshes = items.map(buildItem).filter((m) => m.indices.length > 0);
     const [tx, tz] = key.split(',').map(Number) as [number, number];
-    const mesh = mergeMeshes(meshes);
-    post({ t: 'tile', tile: [tx, tz], mesh, items: [] }, [mesh.positions.buffer, mesh.normals.buffer, mesh.colors.buffer, mesh.indices.buffer] as ArrayBuffer[]);
+    const { mesh, items: ranges } = buildTile(items);
+    post({ t: 'tile', tile: [tx, tz], mesh, items: ranges }, [mesh.positions.buffer, mesh.normals.buffer, mesh.colors.buffer, mesh.indices.buffer] as ArrayBuffer[]);
   }
   post({ t: 'done' });
   return { tiles: plan.tiles.size, buildings: plan.footprints.length, landmarks: plan.landmarks.length };
