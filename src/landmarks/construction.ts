@@ -1,35 +1,11 @@
-// Construction sites as of November 2026 (backdrop, 1 m voxels): NS Square and Skywaters Residences.
-// Both are OSM building=construction elements, so each landmark replaces the OSM element (and, for Skywaters, the
-// five building:parts that model the finished 305 m tower) with what is on site: a platform, part-built floors, a
-// crane. OSM has no progress data; everything about how far construction has got is a GUESS and marked as such.
+// Construction site as of November 2026 (backdrop, 1 m voxels): Skywaters Residences.
+// It is an OSM building=construction element, so the landmark replaces the OSM element and the five building:parts
+// that model the finished 305 m tower with what is on site: a podium, part-built floors, a crane. OSM has no
+// progress data; everything about how far construction has got is a GUESS and marked as such.
 import { LEVELS } from '../config';
 import type { Landmark, Vec2 } from '../types';
 import { M } from '../voxel/materials';
 import type { VoxelWriter } from '../voxel/writer';
-
-function inPolygon(poly: Vec2[], x: number, z: number): boolean {
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [xi, zi] = poly[i];
-    const [xj, zj] = poly[j];
-    if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
-  }
-  return inside;
-}
-
-/** Distance from (x, z) to the polygon outline. */
-function edgeDistance(poly: Vec2[], x: number, z: number): number {
-  let best = Infinity;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [ax, az] = poly[j];
-    const [bx, bz] = poly[i];
-    const ex = bx - ax, ez = bz - az;
-    const len2 = ex * ex + ez * ez;
-    const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / len2));
-    best = Math.min(best, Math.hypot(x - (ax + t * ex), z - (az + t * ez)));
-  }
-  return best;
-}
 
 /**
  * Tower crane: 3 m square mast, jib and counter-jib with a counterweight, apex with tie lines, hook cable.
@@ -49,38 +25,6 @@ function towerCrane(w: VoxelWriter, x: number, y: number, z: number, mast: numbe
   c.tube([0, top + 10, 0], [-counter + 1, top + 2, 0], 0.9, M.Steel);
   c.tube([jib * 0.7, top, 0], [jib * 0.7, top - 18, 0], 0.6, M.Steel); // hook cable
 }
-
-// ---- NS Square --------------------------------------------------------------------------------
-
-// OSM way/1492514975, metres from its centroid (world axes), simplified to 3 m.
-const NS_OUTLINE: Vec2[] = [[-165.0, -67.4], [-183.1, -51.3], [-156.5, -32.8], [-154.0, -1.1], [-57.3, -0.7], [37.5, 38.6], [58.7, 117.0], [91.6, 114.5], [74.5, 51.4], [94.6, 19.5], [78.8, 9.5], [67.7, 27.2], [62.6, 7.7], [74.5, -12.9], [90.0, -24.3], [84.9, -30.6], [90.1, -40.6], [87.2, -45.3], [96.1, -59.9], [66.5, -80.6], [3.1, -84.4], [-43.3, -96.0], [-58.5, -87.8], [-169.8, -94.1], [-175.5, -87.5]];
-
-function buildNsSquare(w: VoxelWriter): void {
-  const land = LEVELS.land;
-  w.prism(NS_OUTLINE, land, land + 2, M.Concrete);
-
-  // GUESS: foundation slab poured, column stubs on a 16 m grid, one suspended slab over the west part.
-  for (let i = 0, gx = -176; gx <= 96; gx += 16, i++) {
-    for (let j = 0, gz = -96; gz <= 116; gz += 16, j++) {
-      if (!inPolygon(NS_OUTLINE, gx, gz) || edgeDistance(NS_OUTLINE, gx, gz) < 4) continue;
-      const west = gx < -60;
-      const h = west ? 12 : 8 + 4 * ((i * 7 + j * 3) % 3);
-      w.box([gx - 1, land + 2, gz - 1], [gx + 1, h, gz + 1], M.Concrete);
-      if (west) w.box([gx - 8, 12, gz - 8], [gx + 8, 13, gz + 8], M.Concrete);
-    }
-  }
-
-  // two tower cranes on the slab (guess: positions)
-  towerCrane(w, -110, land + 2, -45, 52, 46, 16, 0.5);
-  towerCrane(w, 30, land + 2, -40, 46, 42, 14, 2.4);
-}
-
-export const nsSquare: Landmark = {
-  id: 'ns-square',
-  layer: 'backdrop',
-  placement: { lat: 1.288753, lon: 103.859333, rotY: 0, replacesOsm: ['way/1492514975'] },
-  build: buildNsSquare,
-};
 
 // ---- Skywaters Residences (8 Shenton Way) -----------------------------------------------------
 

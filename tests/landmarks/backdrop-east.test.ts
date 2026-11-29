@@ -5,8 +5,10 @@ import { project } from '../../src/geo/project';
 import { barrage, barragePumpHouse } from '../../src/landmarks/barrage';
 import { cloudForest, flowerDome } from '../../src/landmarks/domes';
 import { flyer } from '../../src/landmarks/flyer';
-import { nsSquare, skywaters } from '../../src/landmarks/construction';
+import { NS_STAGE, nsSquare } from '../../src/landmarks/ns-square';
+import { skywaters } from '../../src/landmarks/construction';
 import { supertrees } from '../../src/landmarks/supertrees';
+import { findFailures } from '../../src/sim/collapse';
 import type { Landmark, Vec2, Vec3 } from '../../src/types';
 import { SparseGrid } from '../../src/voxel/grid';
 import { M } from '../../src/voxel/materials';
@@ -448,11 +450,19 @@ describe('barrage', () => {
   });
 });
 
-// ---- construction sites -----------------------------------------------------------------------
+// ---- NS Square --------------------------------------------------------------------------------
 
-describe('construction', () => {
-  it('NS Square: low platform on the OSM outline with two tower cranes', () => {
-    const g = build(nsSquare, [-190, -6, -110], [110, 70, 130], 0);
+const NS_MIN: Vec3 = [-210, -6, -140];
+const NS_MAX: Vec3 = [120, 60, 140];
+
+describe('NS Square', () => {
+  const g = build(nsSquare, NS_MIN, NS_MAX, 0);
+  const [cx, cz] = NS_STAGE.center;
+  const deckY = LEVELS.land + 0.5; // the layer just above the land
+  const stand = isMat(M.Concrete, M.White, M.Stone);
+  const azimuth = (x: number, z: number) => (Math.atan2(z - cz, x - cx) * 180) / Math.PI; // east 0, south 90, north -90
+
+  it('sits on the OSM outline and replaces its construction way', () => {
     const outline = rel(nsSquare, 'way/1492514975');
     const xs = outline.map((p) => p[0]);
     const zs = outline.map((p) => p[1]);
@@ -462,15 +472,89 @@ describe('construction', () => {
     expect(deck.max[0] - deck.min[0] + 1).toBeGreaterThan(Math.max(...xs) - Math.min(...xs) - 6);
     expect(deck.max[2] - deck.min[2] + 1).toBeGreaterThan(Math.max(...zs) - Math.min(...zs) - 6);
     expect(g.count(isMat(M.Concrete))).toBeGreaterThan(20000);
-    // the platform follows the outline (the outline is simplified to 3 m, so allow the odd edge cell)
+    // the podium follows the outline (the outline is simplified to 3 m, so allow the odd edge cell)
     const deckCells = voxels(g, isMat(M.Concrete)).filter(([, y]) => y + g.origin[1] === 3);
     const inside = deckCells.filter(([x, , z]) => inPolygon(outline, x + g.origin[0] + 0.5, z + g.origin[2] + 0.5)).length;
     expect(inside / deckCells.length).toBeGreaterThan(0.97);
-    const cranes = components3(g, isMat(M.Steel, M.Frame)).filter((c) => maxY(c, g) > 40);
-    expect(cranes.length).toBe(2);
     expect(nsSquare.placement.replacesOsm).toEqual(['way/1492514975']);
   });
 
+  it('stage is round', () => {
+    // r: walk out from the centre along the south-west bearing, at land level, to the first empty cell
+    let r = 0;
+    while (cell(g, cx - (r + 0.5) * Math.SQRT1_2, deckY, cz + (r + 0.5) * Math.SQRT1_2)) r++;
+    expect(2 * r).toBeGreaterThanOrEqual(90);
+    expect(2 * r).toBeLessThanOrEqual(110);
+    expect(r).toBeCloseTo(NS_STAGE.radius, -0.5);
+    for (let z = -0.9 * r; z <= 0.9 * r; z++)
+      for (let x = -0.9 * r; x <= 0.9 * r; x++)
+        if (Math.hypot(x, z) <= 0.9 * r) expect(cell(g, cx + x, deckY, cz + z), `inside ${x},${z}`).not.toBe(0);
+    // the bounding square's corners, 0.85 r along both axes, are empty (a 3 x 3 patch each)
+    for (const sx of [-1, 1])
+      for (const sz of [-1, 1])
+        for (let dz = -1; dz <= 1; dz++)
+          for (let dx = -1; dx <= 1; dx++)
+            expect(cell(g, cx + sx * 0.85 * r + dx, deckY, cz + sz * 0.85 * r + dz), `corner ${sx},${sz}`).toBe(0);
+  });
+
+  it('bowl opens to the south-west', () => {
+    const y = LEVELS.land + 15.5;
+    const cells = (centre: number) => {
+      let n = 0;
+      for (let z = cz - 115; z <= cz + 115; z++)
+        for (let x = cx - 115; x <= cx + 115; x++) {
+          const d = ((azimuth(x, z) - centre + 540) % 360) - 180;
+          if (Math.abs(d) <= 30 && Math.hypot(x - cx, z - cz) <= 115 && cell(g, x, y, z)) n++;
+        }
+      return n;
+    };
+    expect(cells(-90), 'north').toBeGreaterThan(500);
+    expect(cells(0), 'east').toBeGreaterThan(500);
+    expect(cells(45), 'south-east').toBeGreaterThan(500);
+    expect(cells(135), 'south-west').toBe(0);
+  });
+
+  it('top of bowl 28-38 m', () => {
+    expect(topY(g, stand)).toBeGreaterThanOrEqual(28);
+    expect(topY(g, stand)).toBeLessThanOrEqual(38);
+  });
+
+  it('no crane: no frame or steel component taller than 45 m, and nothing at all above 45 m', () => {
+    expect(components3(g, isMat(M.Frame, M.Steel)).filter((c) => maxY(c, g) > 45)).toEqual([]);
+    expect(topY(g)).toBeLessThanOrEqual(45);
+  });
+
+  it('has the ring roof over the upper tier, glass atrium roofs, roof gardens and a glass pool on columns', () => {
+    const roof = g.bounds(isMat(M.Frame))!;
+    expect(roof.max[1] + g.origin[1]).toBeGreaterThan(30);
+    expect(g.count(isMat(M.Frame))).toBeGreaterThan(8000);
+    expect(g.count(isMat(M.Glass))).toBeGreaterThan(3000);
+    expect(g.count(isMat(M.Foliage))).toBeGreaterThan(2000);
+    // the pool: a block of glass well above the water, with columns under it
+    const pool = voxels(g, isMat(M.Glass)).filter(([x, y, z]) => y + g.origin[1] >= 11 && y + g.origin[1] <= 13 && x + g.origin[0] > 60 && z + g.origin[2] > 90);
+    expect(pool.length).toBeGreaterThan(300);
+    expect(cell(g, 67.5, 5.5, 97.5)).toBe(M.Concrete);
+  });
+
+  it('is one connected structure: nothing floats free once its footing is anchored (0.5 m)', () => {
+    const fine = new SparseGrid(0.5, NS_MIN, [(NS_MAX[0] - NS_MIN[0]) * 2, (NS_MAX[1] - NS_MIN[1]) * 2, (NS_MAX[2] - NS_MIN[2]) * 2]);
+    nsSquare.build(new VoxelWriter(fine, [0, 0, 0], 0));
+    const b = fine.bounds()!;
+    // the activation footing: the lowest voxel of each column that starts at or below land + 1 becomes Anchor
+    for (let z = b.min[2]; z <= b.max[2]; z++)
+      for (let x = b.min[0]; x <= b.max[0]; x++)
+        for (let y = b.min[1]; y <= b.max[1]; y++) {
+          if (!fine.get(x, y, z)) continue;
+          if (fine.origin[1] + y * 0.5 <= LEVELS.land + 1) fine.set(x, y, z, M.Anchor);
+          break;
+        }
+    expect(findFailures(fine, b)).toEqual([]);
+  });
+});
+
+// ---- construction sites -----------------------------------------------------------------------
+
+describe('construction', () => {
   it('Skywaters: part-built concrete core near 150 m (a guess) with a tower crane above it', () => {
     const g = build(skywaters, [-90, -6, -70], [90, 205, 90], 0);
     expect(topY(g, isMat(M.Concrete))).toBeGreaterThanOrEqual(148);
@@ -496,7 +580,7 @@ describe('east backdrop: cost', () => {
     build(cloudForest, [-70, -6, -55], [70, 62, 55]);
     build(barrage, [-180, -8, -20], [180, 20, 20]);
     build(barragePumpHouse, [-150, -6, -140], [110, 30, 110]);
-    build(nsSquare, [-190, -6, -110], [110, 70, 130]);
+    build(nsSquare, NS_MIN, NS_MAX);
     build(skywaters, [-90, -6, -70], [90, 205, 90]);
     expect(performance.now() - t0).toBeLessThan(5000);
   });
