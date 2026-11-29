@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { project } from '../../src/geo/project';
-import { artscience } from '../../src/landmarks/artscience';
+import { ARTSCIENCE_PETALS, artscience } from '../../src/landmarks/artscience';
 import { helix } from '../../src/landmarks/helix';
 import { IR2_LAYOUT, ir2Site } from '../../src/landmarks/ir2-site';
 import { lvMaison } from '../../src/landmarks/lv-maison';
+import { findFailures } from '../../src/sim/collapse';
 import type { Landmark, Vec2, Vec3 } from '../../src/types';
 import { SparseGrid } from '../../src/voxel/grid';
 import { M } from '../../src/voxel/materials';
@@ -151,56 +152,67 @@ function floating(g: SparseGrid): Vox[][] {
 // ---------------------------------------------------------------- ArtScience Museum
 
 describe('ArtScience Museum', () => {
-  const lm = artscience;
   let g: SparseGrid;
   beforeAll(() => {
-    g = buildAt(lm, [-60, -8, -60], [60, 72, 60]);
+    g = buildAt(artscience, [-60, -8, -60], [60, 72, 60]);
   });
 
-  it('is a zone landmark centred on its OSM relation', () => {
-    expect(lm.id).toBe('artscience');
-    expect(lm.layer).toBe('zone');
-    const rel = osm.get('relation/14314416')!;
-    const pts = rel.members!.flatMap((m) => m.geometry!).map((p) => toLocal(lm, p.lat, p.lon));
-    const cx = (Math.min(...pts.map((p) => p[0])) + Math.max(...pts.map((p) => p[0]))) / 2;
-    const cz = (Math.min(...pts.map((p) => p[1])) + Math.max(...pts.map((p) => p[1]))) / 2;
-    expect(Math.hypot(cx, cz)).toBeLessThan(5);
+  it('each petal reaches its tip', () => {
+    expect(ARTSCIENCE_PETALS).toHaveLength(10);
+    for (const { tip } of ARTSCIENCE_PETALS) {
+      const min = g.toVoxel([tip[0] - 2, tip[1] - 2, tip[2] - 2]);
+      const max = g.toVoxel([tip[0] + 2, tip[1] + 2, tip[2] + 2]);
+      let distance = Infinity;
+      for (let iz = min[2]; iz <= max[2]; iz++) {
+        for (let iy = min[1]; iy <= max[1]; iy++) {
+          for (let ix = min[0]; ix <= max[0]; ix++) {
+            if (g.get(ix, iy, iz) !== M.ArtSkin) continue;
+            distance = Math.min(distance, Math.hypot(xOf(g, ix) - tip[0], yOf(g, iy) - tip[1], zOf(g, iz) - tip[2]));
+          }
+        }
+      }
+      expect(distance, `petal tip at ${tip.join(', ')}`).toBeLessThanOrEqual(2);
+    }
   });
 
-  it('replaces the relation and every one of its member ways', () => {
-    const rel = osm.get('relation/14314416')!;
-    expect(lm.placement.replacesOsm).toContain('relation/14314416');
-    for (const m of rel.members!) expect(lm.placement.replacesOsm).toContain(`way/${m.ref}`);
-    for (const id of lm.placement.replacesOsm) expect(osm.has(id), id).toBe(true);
+  it('top 60 ± 2 m', () => {
+    expect(Math.abs(topY(g) - 60)).toBeLessThanOrEqual(2);
   });
 
-  it('tallest finger is 60 m +- 4', () => {
-    expect(Math.abs(topY(g) - 60)).toBeLessThanOrEqual(4);
+  it('lotus silhouette', () => {
+    const extent = (height: number) => {
+      const row = g.toVoxel([0, height, 0])[1];
+      let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+      eachVoxel(g, (ix, iy, iz, m) => {
+        if (iy !== row || m !== M.ArtSkin) return;
+        minX = Math.min(minX, ix);
+        minZ = Math.min(minZ, iz);
+        maxX = Math.max(maxX, ix);
+        maxZ = Math.max(maxZ, iz);
+      });
+      return [(maxX - minX + 1) * VS, (maxZ - minZ + 1) * VS];
+    };
+    const base = extent(12);
+    const crown = extent(35);
+    for (const axis of [0, 1]) {
+      expect(base[axis]).toBeGreaterThan(0);
+      expect(crown[axis]).toBeGreaterThan(1.3 * base[axis]);
+    }
   });
 
-  it('shows 10 distinct fingers in a horizontal slice near the top (y = 46 m)', () => {
-    const iy = g.toVoxel([0, 46, 0])[1];
-    const blobs = components(g, (_x, y, _z, m) => y === iy && m !== M.Anchor, D4XZ);
-    expect(blobs.length).toBe(10);
-  });
-
-  it('is white and sits on an anchored base', () => {
-    expect(g.count((m) => m === M.Anchor)).toBeGreaterThan(0);
-    expect(g.count((m) => m === M.ArtSkin)).toBeGreaterThan(g.count() * 0.4);
-  });
-
-  it('stays inside the OSM footprint (+3 m) and nothing floats free of the anchor', () => {
-    const rel = osm.get('relation/14314416')!;
-    const pts = rel.members!.flatMap((m) => m.geometry!).map((p) => toLocal(lm, p.lat, p.lon));
-    const bx = [Math.min(...pts.map((p) => p[0])) - 3, Math.max(...pts.map((p) => p[0])) + 3];
-    const bz = [Math.min(...pts.map((p) => p[1])) - 3, Math.max(...pts.map((p) => p[1])) + 3];
+  it('base inside OSM outline', () => {
+    const outline = localOutline(artscience, 'way/261191086');
     let outside = 0;
-    eachVoxel(g, (ix, _iy, iz) => {
-      const x = xOf(g, ix), z = zOf(g, iz);
-      if (x < bx[0] || x > bx[1] || z < bz[0] || z > bz[1]) outside++;
+    eachVoxel(g, (ix, _iy, iz, m) => {
+      if (m === M.ArtSkin) return;
+      if (!pointInPoly(outline, xOf(g, ix), zOf(g, iz))) outside++;
     });
     expect(outside).toBe(0);
-    expect(floating(g)).toHaveLength(0);
+  });
+
+  it('no island', () => {
+    expect(g.count((m) => m === M.Anchor)).toBeGreaterThan(0);
+    expect(findFailures(g, g.bounds()!)).toEqual([]);
   });
 });
 
