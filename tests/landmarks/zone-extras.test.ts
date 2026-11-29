@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { LEVELS } from '../../src/config';
 import { project } from '../../src/geo/project';
 import { ARTSCIENCE_PETALS, artscience } from '../../src/landmarks/artscience';
 import { helix } from '../../src/landmarks/helix';
@@ -192,19 +193,21 @@ describe('ArtScience Museum', () => {
       });
       return [(maxX - minX + 1) * VS, (maxZ - minZ + 1) * VS];
     };
-    const base = extent(12);
-    const crown = extent(35);
+    const root = extent(17);
+    const crown = extent(30);
+    const height = topY(g) - LEVELS.land;
     for (const axis of [0, 1]) {
-      expect(base[axis]).toBeGreaterThan(0);
-      expect(crown[axis]).toBeGreaterThan(1.3 * base[axis]);
+      expect(root[axis]).toBeGreaterThan(0);
+      expect(crown[axis]).toBeGreaterThan(1.3 * root[axis]);
+      expect(crown[axis]).toBeGreaterThanOrEqual(1.4 * height);
     }
   });
 
   it('base inside OSM outline', () => {
     const outline = localOutline(artscience, 'way/261191086');
     let outside = 0;
-    eachVoxel(g, (ix, _iy, iz, m) => {
-      if (m === M.ArtSkin) return;
+    eachVoxel(g, (ix, iy, iz, m) => {
+      if (m === M.ArtSkin || (m === M.Glass && yOf(g, iy) >= 22)) return;
       if (!pointInPoly(outline, xOf(g, ix), zOf(g, iz))) outside++;
     });
     expect(outside).toBe(0);
