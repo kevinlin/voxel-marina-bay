@@ -252,6 +252,37 @@ export class BackdropIndex {
     return false;
   }
 
+  /**
+   * Visible items whose solid meets the box (metres), each id once: a landmark's 4 m column boxes or a footprint prism
+   * (3 x 3 samples of the box inside the outline, or an outline vertex inside the box). Unlike an item's overall
+   * bounds, this does not report a 1 km bridge for debris that only falls inside its bounding box.
+   */
+  itemsIn(min: Vec3, max: Vec3): BackdropItemId[] {
+    const c = this.cell;
+    const seen = new Set<number>();
+    const out = new Set<BackdropItemId>();
+    for (let cz = Math.floor(min[2] / c); cz <= Math.floor(max[2] / c); cz++) {
+      for (let cx = Math.floor(min[0] / c); cx <= Math.floor(max[0] / c); cx++) {
+        for (const id of this.cells.get(this.key(cx, cz)) ?? []) {
+          if (seen.has(id)) continue;
+          seen.add(id);
+          const it = this.items[id];
+          if (it.hidden || out.has(it.id)) continue;
+          if (max[1] < it.y0 || min[1] > it.y1 || max[0] < it.x0 || min[0] > it.x1 || max[2] < it.z0 || min[2] > it.z1) continue;
+          let meets = !it.outer || it.outer.some(([x, z]) => x >= min[0] && x <= max[0] && z >= min[2] && z <= max[2]);
+          for (let a = 0; !meets && a <= 2; a++) {
+            for (let b = 0; !meets && b <= 2; b++) {
+              const x = min[0] + ((max[0] - min[0]) * a) / 2, z = min[2] + ((max[2] - min[2]) * b) / 2;
+              meets = inRing(it.outer!, x, z) && !(it.holes ?? []).some((h) => inRing(h, x, z));
+            }
+          }
+          if (meets) out.add(it.id);
+        }
+      }
+    }
+    return [...out];
+  }
+
   /** The `y1` (top, metres) of each backdrop item whose footprint overlaps the box's x-z extent, whatever the height. Same footprint sampling as `blocks`. */
   topsAt(min: Vec3, max: Vec3): number[] {
     const c = this.cell;

@@ -123,64 +123,15 @@ describe('BackdropTiles', () => {
     expect(attr.updateRanges.some((u) => u.start <= r.start && u.start + u.count >= r.start + r.count)).toBe(true);
   });
 
-  it('bounds is the union over tiles and overlapping lists only visible items', () => {
+  it('bounds is the union over tiles and stays known while hidden', () => {
     const { tiles } = setup();
     const b = tiles.bounds('osm:A')!;
     expect(b.min[0]).toBeLessThan(15);
     expect(b.max[0]).toBeGreaterThan(305); // the second polygon's tile
     expect(tiles.bounds('osm:nope')).toBeUndefined();
-    expect(tiles.overlapping([55, 0, 15], [65, 30, 25]).sort()).toEqual(['osm:B']);
-    expect(tiles.overlapping([0, 0, 0], [400, 100, 40]).sort()).toEqual(['osm:A', 'osm:B']);
-    expect(tiles.overlapping([500, 0, 0], [510, 10, 10])).toEqual([]);
     tiles.hide(['osm:B']);
-    expect(tiles.overlapping([55, 0, 15], [65, 30, 25])).toEqual([]);
     expect(tiles.bounds('osm:B')).toBeDefined(); // still known while hidden
     tiles.showAll();
-    expect(tiles.overlapping([55, 0, 15], [65, 30, 25])).toEqual(['osm:B']);
-  });
-
-  it('overlapping visits only nearby ranges', () => {
-    const scene = new Scene();
-    const tiles = new BackdropTiles(scene, new MeshBasicMaterial());
-    // 40 x 30 buildings on a 70 m pitch (2.8 km x 2.1 km), every 4th one hidden below; tiles of 256 m as the worker makes them.
-    const byTile = new Map<string, BackdropItem[]>();
-    const all: BackdropItemRange[] = [];
-    for (let i = 0; i < 40; i++) {
-      for (let j = 0; j < 30; j++) {
-        const x = i * 70, z = j * 70;
-        const k = tileKey(tileOf(x, z));
-        const list = byTile.get(k);
-        const item = building(footprint(`${i}-${j}`, x, z, 5, 10 + ((i * j) % 7)));
-        if (list) list.push(item);
-        else byTile.set(k, [item]);
-      }
-    }
-    for (const [k, items] of byTile) {
-      const t = buildTile(items);
-      all.push(...t.items);
-      tiles.add(k.split(',').map(Number) as [number, number], t.mesh, t.items);
-    }
-    expect(all).toHaveLength(1200);
-    tiles.hide(all.filter((_, n) => n % 4 === 0).map((r) => r.id));
-
-    let seed = 12345;
-    const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32;
-    const brute = (min: [number, number, number], max: [number, number, number]) =>
-      all.filter((r) => tiles.visible(r.id) &&
-        r.max[0] >= min[0] && r.min[0] <= max[0] && r.max[1] >= min[1] && r.min[1] <= max[1] && r.max[2] >= min[2] && r.min[2] <= max[2])
-        .map((r) => r.id).sort();
-    let hits = 0;
-    for (let n = 0; n < 20; n++) {
-      const x = rnd() * 2800 - 20, z = rnd() * 2100 - 20, y = rnd() * 15;
-      const min: [number, number, number] = [x, y, z], max: [number, number, number] = [x + 10, y + 10, z + 10];
-      const before = tiles.rangeTests;
-      const got = tiles.overlapping(min, max);
-      expect(tiles.rangeTests - before).toBeLessThan(50);
-      expect(new Set(got).size).toBe(got.length);
-      expect(got.sort()).toEqual(brute(min, max));
-      hits += got.length;
-    }
-    expect(hits).toBeGreaterThan(0);
   });
 
   it('ignores unknown ids', () => {

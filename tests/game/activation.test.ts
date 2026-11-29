@@ -238,9 +238,17 @@ describe('first-hit lifecycle', () => {
     worker.step();
   });
 
+  it('moving debris at grade does not activate what it touches', async () => {
+    const { game, worker, movingBounds, hook } = await rig();
+    movingBounds.mockReturnValue([{ min: [313, 3, 3], max: [314, 4, 4] }]); // within 3 m of the land (2 m)
+    game.step(1 / 60);
+    expect(worker.sent.slice(1)).toEqual([]);
+    expect(hook.activated()).toEqual([]);
+  });
+
   it('moving debris activates what it touches', async () => {
     const { game, worker, movingBounds, hook } = await rig();
-    movingBounds.mockReturnValue([{ min: [313, 3, 3], max: [314, 4, 4] }]);
+    movingBounds.mockReturnValue([{ min: [313, 6, 3], max: [314, 7, 4] }]);
     game.step(1 / 60);
     game.step(1 / 60);
     expect(worker.sent.slice(1)).toMatchObject([{ t: 'activate', items: [{ id: B }] }]);

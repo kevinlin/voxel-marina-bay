@@ -4,6 +4,10 @@ import type { ActivateItem, BackdropItemId, CarveShape, Footprint, Vec3 } from '
 import { closure } from '../world/activate';
 import { BACKDROP_LANDMARKS, backdropFootprints } from '../world/registry';
 import type { Aabb, BackdropIndex } from './raycast';
+import { LEVELS } from '../config';
+
+/** Metres above the land below which moving debris does not activate backdrop items (see forBoxes). */
+const AT_GRADE = 3;
 
 type Status = 'ok' | 'stale';
 interface Pending {
@@ -103,8 +107,16 @@ export class Activator {
     this.activateOverlaps(shapes.map(shapeBounds), true);
   }
 
+  /**
+   * Moving debris activates what it would otherwise pass through. Contact within AT_GRADE of the land is left out: at-grade
+   * roads, ramps and plazas add nothing the ground collider does not already hold, and one of them (the Benjamin Sheares
+   * approach, 71 m from T3) would otherwise rebuild a whole kilometre-long bridge mid-collapse.
+   */
   forBoxes(boxes: Aabb[]): void {
-    this.activateOverlaps(boxes, false);
+    const floor = LEVELS.land + AT_GRADE;
+    const above: Aabb[] = [];
+    for (const { min, max } of boxes) if (max[1] > floor) above.push({ min: [min[0], Math.max(min[1], floor), min[2]], max });
+    this.activateOverlaps(above, false);
   }
 
   activated(): BackdropItemId[] { return [...this.active].sort(); }
@@ -131,7 +143,7 @@ export class Activator {
     if (!boxes.length) return;
     const ids = new Set<BackdropItemId>();
     for (const { min, max } of boxes) {
-      for (const id of this.deps.tiles.overlapping(min, max)) {
+      for (const id of this.deps.index().itemsIn(min, max)) {
         if (includePending || !this.pending.has(id)) ids.add(id);
       }
     }

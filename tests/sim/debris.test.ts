@@ -254,6 +254,10 @@ describe('Debris', () => {
     body.setTranslation({ x: 30, y: 0.75, z: 0 }, true);
     debris.step(dt);
     expect(body.linearDamping()).toBe(3);
+    // The first dip computes the piece's mesh extrema once (lazily, not at spawn); every later step is O(1).
+    reads.forEach((spy) => spy.mockClear());
+    debris.step(dt);
+    expect(body.linearDamping()).toBe(3);
     expect(reads.reduce((total, spy) => total + spy.mock.calls.length, 0)).toBeLessThanOrEqual(8);
     reads.forEach((spy) => spy.mockRestore());
   });

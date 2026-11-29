@@ -46,7 +46,8 @@ interface Piece extends PieceData {
   glass: boolean;
   radius: number;
   wet: boolean;
-  waterPoints: Vector3[];
+  /** Mesh extrema for the water test; computed the first time the piece's bounds dip below the surface. */
+  waterPoints?: Vector3[];
   splashed: boolean;
   center: Vector3;
   linear: Vector3;
@@ -485,7 +486,7 @@ export class Debris {
     const mesh = debrisMesh(buffers ?? meshIsland(data), this.material, texOrigin, extent);
     const piece: Piece = {
       ...data, body, mesh, texOrigin, tags, coarse, glass: coarse && SHATTER_IDS.some((id) => data.data.includes(id)),
-      mass: 0, volume: 0, radius: 0, wet: false, waterPoints: waterPoints(mesh), splashed,
+      mass: 0, volume: 0, radius: 0, wet: false, splashed,
       center: new Vector3(), linear: new Vector3(), angular: new Vector3(), crushLoadTime: 0, nextCrush: 0, restHeight: 0,
     };
     const attach = (collider: RAPIER.ColliderDesc) => {
@@ -627,9 +628,11 @@ export class Debris {
     piece.body.setAngularDamping(wet ? 4 : 0);
   }
 
-  private belowWater({ mesh, waterPoints }: Piece, out: Vector3): boolean {
+  private belowWater(piece: Piece, out: Vector3): boolean {
+    const { mesh } = piece;
     const m = mesh.matrix.elements;
-    for (const point of waterPoints) {
+    // Lazy: a tower-sized island has hundreds of thousands of vertices, and scanning them at spawn stalls the frame.
+    for (const point of (piece.waterPoints ??= waterPoints(mesh))) {
       if (m[1] * point.x + m[5] * point.y + m[9] * point.z + m[13] >= LEVELS.water) continue;
       out.copy(point).applyMatrix4(mesh.matrix);
       return true;

@@ -272,3 +272,31 @@ describe('BackdropIndex.topsAt', () => {
     expect([...two.topsAt([4, 0, -1], [6, 5, 1])].sort((a, b) => a - b)).toEqual([32, 52]);
   });
 });
+
+describe('BackdropIndex.itemsIn', () => {
+  // A long landmark as two column boxes 400 m apart (a bridge's piers), and a small footprint.
+  const idx = new BackdropIndex([footprint('way/7', square(200, 300, 3), 20)], {
+    boxes: [
+      { id: 'landmark:bridge', min: [0, 0, 0], max: [4, 30, 4] },
+      { id: 'landmark:bridge', min: [400, 0, 0], max: [404, 30, 4] },
+    ],
+  });
+
+  it('ignores a box inside a landmark\'s overall bounds but away from its columns', () => {
+    expect(idx.itemsIn([200, 5, 0], [204, 10, 4])).toEqual([]);
+  });
+
+  it('reports a landmark once when the box meets one of its columns', () => {
+    expect(idx.itemsIn([2, 5, 2], [6, 10, 6])).toEqual(['landmark:bridge']);
+  });
+
+  it('reports a small footprint lying wholly inside a large box', () => {
+    expect(idx.itemsIn([150, 0, 250], [250, 40, 350])).toEqual(['osm:way/7']);
+  });
+
+  it('skips hidden items', () => {
+    idx.hide(['osm:way/7']);
+    expect(idx.itemsIn([150, 0, 250], [250, 40, 350])).toEqual([]);
+    idx.showAll();
+  });
+});
