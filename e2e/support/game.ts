@@ -30,11 +30,6 @@ export interface LineSample {
 }
 
 /** A wheel event as the page received it (what the game's own listener sees). */
-export interface WheelRecord {
-  deltaY: number;
-  deltaMode: number;
-}
-
 export class Game {
   constructor(readonly page: Page) {}
 
@@ -87,63 +82,9 @@ export class Game {
     }
   }
 
-  /**
-   * Click "Click to play" the way a player would and wait until the browser really granted pointer lock to the canvas
-   * (`document.pointerLockElement` is `canvas#game`, the only canvas in index.html). Unlike enterGame() this is not
-   * best-effort: scenarios that press keys, scroll and click need the lock, so a refusal fails here with the start
-   * screen's own reason.
-   */
-  async enterPlay(): Promise<void> {
-    await this.page.bringToFront(); // pointer lock needs a focused document
-    await this.page.getByRole('button', { name: /click to play/i }).click({ timeout: TIMEOUTS.pointerLock });
-    try {
-      await this.page.waitForFunction(
-        () => {
-          const canvas = document.querySelector('canvas#game');
-          return canvas !== null && document.pointerLockElement === canvas;
-        },
-        undefined,
-        { timeout: TIMEOUTS.pointerLock },
-      );
-    } catch {
-      const said = await this.page.locator('dialog [role="status"]').first().textContent({ timeout: 1_000 }).catch(() => null);
-      throw new Error(
-        `document.pointerLockElement did not become the canvas within ${TIMEOUTS.pointerLock} ms of "Click to play"` +
-          (said?.trim() ? ` (the start screen says: "${said.trim()}")` : ''),
-      );
-    }
-  }
-
   /** A real key press (keydown + keyup) by `KeyboardEvent.code`, e.g. 'Digit3', 'KeyQ', 'KeyH'. */
   async press(code: string): Promise<void> {
     await this.page.keyboard.press(code);
-  }
-
-  /**
-   * One real mouse-wheel event of `deltaY` pixels (positive = wheel down) at the pointer's current position. The pointer is
-   * not moved first: under pointer lock a move would turn the camera. Returns the wheel events the page received while this
-   * ran, so a scenario can report the delta the game actually saw.
-   */
-  async wheel(deltaY: number): Promise<WheelRecord[]> {
-    type Held = Window & { __e2eWheel?: WheelRecord[] };
-    await this.page.evaluate(() => {
-      const w = window as Held;
-      if (!w.__e2eWheel) {
-        const log: WheelRecord[] = [];
-        w.__e2eWheel = log;
-        // Capture phase on window: sees the event before the game does and changes nothing.
-        window.addEventListener('wheel', (e) => log.push({ deltaY: e.deltaY, deltaMode: e.deltaMode }), { capture: true, passive: true });
-      }
-      w.__e2eWheel.length = 0;
-    });
-    await this.page.mouse.wheel(0, deltaY);
-    return this.page.evaluate(() => [...((window as Held).__e2eWheel ?? [])]);
-  }
-
-  /** A real left click (button down, button up) at the pointer's current position, without moving it. */
-  async leftClick(): Promise<void> {
-    await this.page.mouse.down({ button: 'left' });
-    await this.page.mouse.up({ button: 'left' });
   }
 
   stats(): Promise<Stats> {

@@ -1,4 +1,3 @@
-import { LEVELS } from '../../src/config';
 import { project } from '../../src/geo/project';
 import type { Vec3 } from '../../src/types';
 import type { ChargePoint, Leg } from './game';
@@ -78,32 +77,6 @@ export function legShot(ring: ChargePoint[], leg: Leg, standoff = 25): LegShot {
   const depth = Math.max(...farFace.map((c) => dot(sub(c.p, entry), dir)));
   if (!(depth > 0)) throw new Error(`legShot: the ${leg} leg's far face is not beyond its near face (depth ${depth})`);
   return { from, dir, entryM: standoff, exitM: standoff + depth + FAR_FACE_MARGIN_M };
-}
-
-/** Ground level (land), m. The zone has no ground voxels outside building footprints; this is the walkable surface. */
-const LAND_Y = LEVELS.land;
-/** A standing player's eye height above the ground, m. `?cam=` takes an eye position, so this is only the choice of height. */
-const EYE_ABOVE_GROUND_M = 1.62;
-
-export interface GroundCam {
-  eye: Vec3;
-  /** The ground point at the foot of the leg's near face, `distance` m ahead of the eye. */
-  target: Vec3;
-  /** Query string for Game.open(): `?cam=ex,ey,ez,tx,ty,tz` (src/main.ts puts the flying player there, looking at the target). */
-  search: string;
-}
-
-/**
- * Where to stand to look at the ground at the foot of a leg, `distance` m ahead: on the leg's outward normal at the ring
- * point `rocketAtLeg` aims at, at standing eye height, looking at the land surface right at the leg's near face. A thrown
- * satchel that falls short of that point still lands within its blast radius of the leg; one that carries on sticks to it.
- */
-export function camAtLegFoot(ring: ChargePoint[], leg: Leg, distance = 10): GroundCam {
-  const best = outermostPoint(ring, leg);
-  const n = unit([best.n[0], 0, best.n[2]]);
-  const eye: Vec3 = [best.p[0] + n[0] * distance, LAND_Y + EYE_ABOVE_GROUND_M, best.p[2] + n[2] * distance];
-  const target: Vec3 = [best.p[0], LAND_Y, best.p[2]];
-  return { eye, target, search: `?cam=${[...eye, ...target].map((v) => v.toFixed(3)).join(',')}` };
 }
 
 /** Horizontal [x, z] centroid of charge points. */

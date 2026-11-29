@@ -1,7 +1,6 @@
 import type { ToolId, Tower } from '../src/types';
 import {
   ESPLANADE_HIT_RADIUS_M,
-  camAtLegFoot,
   horizontalDirection,
   horizontalDistance,
   legShot,
@@ -18,8 +17,7 @@ import { assertWindowIsReal, measureWindow, recordTiming } from './support/timin
 
 // Executable counterpart of e2e/features/demolition.feature. Scenario IDs are in each title and tag; step titles repeat
 // the Gherkin step text. Launch scaffolding, waits and the hook wrapper live in playwright.config.ts and e2e/support/.
-// Everything goes through window.__marina, except MB-12 (the controls panel is DOM) and MB-14 (real keyboard, wheel and
-// mouse input under pointer lock). Collapse scenarios use advance() (correctness, no timing); only MB-08 and MB-09 look
+// Everything goes through window.__marina, except MB-12 (the controls panel is DOM) and MB-14 (real keyboard input). Collapse scenarios use advance() (correctness, no timing); only MB-08 and MB-09 look
 // at real frames.
 
 const BACKGROUND = 'Given a fresh page load of the production build in headed Chrome';
@@ -60,10 +58,6 @@ const RESETS = 3;
 /** MB-13: frames drawn after each reset before gpuTextures is read, so a texture created on the next draw would show. */
 const SETTLE_FRAMES = 30;
 
-/** MB-14: one wheel step is 50 px of delta (plan, Task 6: "wheel steps (one step per 50 px of delta)"). */
-const WHEEL_STEP_PX = 50;
-/** MB-14: distance from the player to the aimed ground point, m. */
-const GROUND_AHEAD_M = 10;
 
 /** MB-12: how a CONTROLS row names the arrow keys ("W A S D / arrows", or the glyphs) and the C key ("C / left Ctrl"). */
 const ARROW_KEYS = /arrow|[↑↓←→]/i;
@@ -524,15 +518,15 @@ test('MB-12 H toggles the controls panel during play, the state survives a reloa
   const panel = new ControlsPanel(game.page);
   const expectOpen = (open: boolean, when: string) =>
     expect.poll(() => panel.isOpen(), { timeout: TIMEOUTS.input, message: `the controls panel's open state ${when}, expected ${open}` }).toBe(open);
-  /** The player's way in: the page is ready, "Click to play" has been clicked and the browser granted pointer lock. */
+  /** The player's way in: the page is ready and "Click to play" has been clicked (pointer lock is not required, see the feature). */
   const play = async () => {
     await game.whenReady();
-    await game.enterPlay();
+    expect(await game.enterGame(), '"Click to play" was clicked').toBe(true);
     expect(await panel.count(), 'controls panels (<details> with a "Controls" <summary>) on the page').toBe(1);
   };
 
   await test.step(BACKGROUND, () => game.open());
-  await test.step('And the player has clicked "Click to play" and holds pointer lock', play);
+  await test.step('Given the player has clicked "Click to play"', play);
   const initial = await panel.isOpen();
 
   await test.step('When the player presses H', () => game.press('KeyH'));
@@ -636,44 +630,18 @@ test('MB-13 Textures bind within 15 s and survive R without GPU growth, and a mi
   }
 });
 
-test('MB-14 Real keys, wheel and click select a satchel and throw it at the ground ahead under pointer lock', { tag: '@MB-14' }, async ({ game }, testInfo) => {
+test('MB-14 Real number keys and Q select tools on the belt', { tag: '@MB-14' }, async ({ game }) => {
   await test.step(BACKGROUND, () => game.open());
   await test.step(READY, () => game.whenReady());
-  const cam = await test.step(
-    `And the page is loaded again with ?cam= so the player stands ${GROUND_AHEAD_M} m from the foot of the west leg of T1 and looks at the ground there`,
-    async () => {
-      const ring = await game.legRing('T1', 'west', RING);
-      expect(ring, `legRing('T1', 'west', ${RING}) points`).toHaveLength(RING);
-      const spot = camAtLegFoot(ring, 'west', GROUND_AHEAD_M);
-      testInfo.annotations.push({ type: 'cam', description: spot.search });
-      await game.open(spot.search);
-      await game.whenReady();
-      return spot;
-    },
-  );
-
-  await test.step('When the player clicks "Click to play" and document.pointerLockElement is the canvas', () => game.enterPlay());
-  await test.step('And the player presses 3', () => game.press('Digit3'));
-  await test.step('Then tool() is "satchel"', () => expectTool(game, 'satchel', 'after pressing 3'));
-
-  await test.step(`When the player scrolls the mouse wheel down one step (${WHEEL_STEP_PX} px)`, async () => {
-    const seen = await game.wheel(WHEEL_STEP_PX);
-    testInfo.annotations.push({ type: 'wheel-events-the-page-saw', description: JSON.stringify(seen) });
-    expect(seen.length, 'wheel events the page received from the real wheel input').toBeGreaterThan(0);
+  await test.step('And the player has clicked "Click to play"', async () => {
+    expect(await game.enterGame(), '"Click to play" was clicked').toBe(true);
   });
-  await test.step('Then tool() is "airstrike"', () => expectTool(game, 'airstrike', `after one wheel step down from satchel (sent ${WHEEL_STEP_PX} px; the wheel-events-the-page-saw annotation has what arrived)`));
-
+  await test.step('When the player presses 3', () => game.press('Digit3'));
+  await test.step('Then tool() is "satchel"', () => expectTool(game, 'satchel', 'after pressing 3'));
+  await test.step('When the player presses 4', () => game.press('Digit4'));
+  await test.step('Then tool() is "airstrike"', () => expectTool(game, 'airstrike', 'after pressing 4'));
   await test.step('When the player presses Q', () => game.press('KeyQ'));
   await test.step('Then tool() is "satchel"', () => expectTool(game, 'satchel', 'after Q (swap back to the last tool)'));
-
-  const destroyedBefore = await test.step('When the destroyed count is recorded and the player left-clicks', async () => {
-    const destroyed = (await game.stats()).destroyed;
-    await game.leftClick();
-    return destroyed;
-  });
-  testInfo.annotations.push({ type: 'aimed-at-ground', description: JSON.stringify(cam.target) });
-  await test.step('And the simulation advances 8 s', () => game.advance(8));
-  await test.step('Then stats().destroyed increased', async () => {
-    expect((await game.stats()).destroyed, `stats().destroyed after the satchel (before: ${destroyedBefore})`).toBeGreaterThan(destroyedBefore);
-  });
+  await test.step('When the player presses 6', () => game.press('Digit6'));
+  await test.step('Then tool() is "meteor"', () => expectTool(game, 'meteor', 'after pressing 6'));
 });

@@ -4,7 +4,7 @@
 # title and as a tag, and its test.step titles repeat the step text below. Human-operator procedure: e2e/QA.md.
 #
 # Everything is driven through window.__marina (src/types.ts), except MB-12 (the controls panel is DOM) and MB-14 (real
-# keyboard, wheel and mouse input under pointer lock). Coordinates: metres, Y up, x east, z south (north is -z).
+# keyboard input). Coordinates: metres, Y up, x east, z south (north is -z).
 # Collapse correctness is checked with advance() (fixed 1/60 s steps, no timing). Timing is checked only on real frames.
 # Each scenario starts from a fresh page load, so scenarios are independent. Scenarios that load again (MB-12 reloads,
 # MB-13 opens a second page, MB-14 loads with ?cam=) say so in their steps.
@@ -166,10 +166,11 @@ Feature: Players knock down a breakable Marina Bay Sands inside a static Marina 
 
   @MB-12
   Scenario: MB-12 H toggles the controls panel during play, the state survives a reload, and the panel lists the arrow keys and C
-    # The panel is the one <details> with a "Controls" <summary>. "During play" means "Click to play" was clicked and the
-    # browser granted pointer lock. The state is read from its `open` property. Persistence is checked in both directions,
-    # so it does not matter which state is the default: closed survives a reload, then open survives a reload.
-    And the player has clicked "Click to play" and holds pointer lock
+    # The panel is the one <details> with a "Controls" <summary>; its state is read from its `open` property. "During play"
+    # means "Click to play" was clicked. Pointer lock is not required: the panel listens for H on the document, and Chrome
+    # grants pointer lock only to a window with macOS focus, which a runner-launched window does not reliably get
+    # (user decision 2026-11-29). Persistence is checked in both directions, so the default state does not matter.
+    Given the player has clicked "Click to play"
     When the player presses H
     Then the controls panel has toggled
     When the player presses H again
@@ -213,21 +214,18 @@ Feature: Players knock down a breakable Marina Bay Sands inside a static Marina 
     Then stats().destroyed increased
 
   @MB-14
-  Scenario: MB-14 Real keys, wheel and click select a satchel and throw it at the ground ahead under pointer lock
-    # Real input only: Playwright's keyboard and mouse, no hook call changes the tool or throws the satchel. One wheel step is
-    # 50 px of delta (plan, Task 6), and the page's own record of the wheel delta it received is attached to the test. The
-    # pointer is not moved after the lock (a move would turn the camera). The first load only reads the leg ring; the page is
-    # then loaded again with ?cam=eyeX,eyeY,eyeZ,targetX,targetY,targetZ: the eye stands 10 m out from the foot of the west leg
-    # of T1 at standing height and looks at the land surface at the leg's near face, so the ground is about 10 m ahead.
+  Scenario: MB-14 Real number keys and Q select tools on the belt
+    # Real keyboard input only: no hook call changes the tool. The mouse wheel and the left click act only under pointer lock,
+    # which a runner-launched Chrome window does not reliably get on macOS, so stepping the belt with the wheel and throwing a
+    # satchel with a real click are a manual check (e2e/QA.md, MB-14; user decision 2026-11-29), backed by the Player unit
+    # tests. MB-10 covers what each tool destroys.
     Given the game is ready
-    And the page is loaded again with ?cam= so the player stands 10 m from the foot of the west leg of T1 and looks at the ground there
-    When the player clicks "Click to play" and document.pointerLockElement is the canvas
-    And the player presses 3
+    And the player has clicked "Click to play"
+    When the player presses 3
     Then tool() is "satchel"
-    When the player scrolls the mouse wheel down one step (50 px)
+    When the player presses 4
     Then tool() is "airstrike"
     When the player presses Q
     Then tool() is "satchel"
-    When the destroyed count is recorded and the player left-clicks
-    And the simulation advances 8 s
-    Then stats().destroyed increased
+    When the player presses 6
+    Then tool() is "meteor"

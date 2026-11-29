@@ -47,8 +47,6 @@ export const TIMEOUTS = {
    * navigation clock; the timing scenarios only need the textures in before they measure.
    */
   textures: 60_000,
-  /** "Click to play" until document.pointerLockElement is the canvas. */
-  pointerLock: 10_000,
   /** A key press or wheel notch until the game reports its effect (tool(), the controls panel). */
   input: 5_000,
   /** A requested number of rendered animation frames (a hidden tab renders none, so this must be finite). */

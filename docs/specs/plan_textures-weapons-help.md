@@ -234,9 +234,9 @@ Routing: T3, T6, T7, T8, T2a → `fast_worker`; T4 → `deep_reasoner`; T9a, T9b
 - [ ] New scenarios, IDs matching across the three files:
   - `@MB-10` Each of satchel, air strike, cannon, meteor, used through `useTool` at T1 after a fresh `reset()`, destroys voxels and raises the bill (per tool).
   - `@MB-11` Cannon through a T1 leg at ring height (`legRing`), where one bore cannot fail the leg: find the first and last solid cells along the shot line with `voxelAt` before firing; after the carve reply both read 0, `stats().bodies` did not increase and `towerVoxels('T1')` dropped by less than 2,000 (so the removal is the bore, not a collapse).
-  - `@MB-12` H toggles the controls panel during play; the state survives a reload; the panel lists arrow keys and C.
+  - `@MB-12` H toggles the controls panel during play (pointer lock not required); the state survives a reload; the panel lists arrow keys and C.
   - `@MB-13` `textures().state === 'bound'` within 15 s of navigation start, `boundMaterials === 3`, no console errors; on that page three `reset()`s each leave `state === 'bound'` and `gpuTextures` unchanged; on a second page with `/tex/` routed to 404 the game still reaches ready, `state === 'failed'`, and a rocket still destroys voxels.
-  - `@MB-14` Real input: Click to play and wait until `document.pointerLockElement` is the canvas; press 3 → `tool() === 'satchel'`, wheel down → `'airstrike'`, Q → `'satchel'`; aim at ground about 10 m ahead (spawn camera set through `?cam=`), left click throws a satchel that destroys voxels after `advance(8)`.
+  - `@MB-14` Real number keys and Q select tools (3 → satchel, 4 → airstrike, Q → satchel, 6 → meteor). Wheel stepping and a real click under pointer lock are a manual check in T5 (user decision 2026-11-29: a runner-launched Chrome on macOS does not reliably get the OS focus pointer lock needs; System Events focusing was tried and is blocked).
   - MB-08 and MB-09: before the timing window, wait for `textures().state === 'bound'` and `framesSinceBound >= 60`. Thresholds unchanged.
 
 ### Task 9b: Acceptance gate (run)
