@@ -8,9 +8,12 @@
 # Collapse correctness is checked with advance() (fixed 1/60 s steps, no timing). Timing is checked only on real frames.
 # Each scenario starts from a fresh page load, so scenarios are independent. Scenarios that load again (MB-12 reloads,
 # MB-13 opens a second page, MB-14 loads with ?cam=) say so in their steps.
-# Frame-time percentiles are nearest-rank over the newest frames of frameTimes() that cover the 10 s window.
-# MB-10 to MB-14 cover the PBR textures, the four new tools of the six-slot belt and the controls panel. Each ID is exactly
-# one Playwright test (MB-10 runs its four tools inside that one test), so the gate has 15 IDs: MB-01 to MB-09, MB-04b, MB-10 to MB-14.
+# Frame-time percentiles are nearest-rank over the newest frames of frameTimes() that cover the 10 s window. MB-15's 20 s
+# window is the exception: frameTimes() keeps only 1,200 frames, so the page records every rAF delta of that window itself.
+# MB-10 to MB-14 cover the PBR textures, the four new tools of the six-slot belt and the controls panel. MB-06, MB-15 and
+# MB-16 cover the backdrop that breaks on its first hit and the game staying responsive after two towers fall (design:
+# docs/specs/design_perf-breakable-bay.md, "Hook and acceptance changes"). Each ID is exactly one Playwright test (MB-10 runs
+# its four tools inside that one test), so the gate has 17 IDs: MB-01 to MB-09, MB-04b, MB-10 to MB-16.
 
 @marina-bay
 Feature: Players knock down a breakable Marina Bay Sands inside a static Marina Bay skyline
@@ -79,16 +82,31 @@ Feature: Players knock down a breakable Marina Bay Sands inside a static Marina 
     And towerVoxels('T2') is lower than before
 
   @MB-06
-  Scenario: MB-06 A rocket at the Esplanade hits the static backdrop and leaves the grid untouched
+  Scenario: MB-06 A rocket at the Esplanade makes it breakable
+    # A backdrop item is rebuilt as voxels on its first hit, and the hit then carves the rebuilt item. The re-cast only
+    # reports a hit on a solid voxel, so the cell at lastHit().p + 0.25 x dir (dir: the rocket's unit direction) was solid when
+    # it was found; reading 0 there afterwards means the blast removed it. Before the item is active that cell is air in the
+    # grid too, so the control cell guards against a pass without any activation: it is in the other theatre's shell wall, far
+    # from the hit, and it is non-zero only if the landmark was built into the grid and still stands. The control is picked
+    # from the landmark's own geometry (e2e/support/esplanade.ts builds it at the zone's 0.5 m voxel): the middle of the glass
+    # wall, 15 m above land, on the east side of the dome that is not the one nearest to the hit.
+    # The 200 m and explosions checks are the old MB-06's, kept.
     Given the game is ready
-    And the grid hash and the explosion count are recorded
+    And nothing is active, and the grid hash and the explosion count are recorded
     When a rocket is fired at the Esplanade (lat 1.2897, lon 103.8553)
-    And the simulation advances until stats().explosions increases (at most 60 s), then 2 s more
+    And the simulation advances until the Esplanade is active and stats().explosions has increased (at most 60 s), then 2 s more
     Then lastHit().backdrop is true
+    And lastHit().item is landmark:esplanade
     And the hit point is within 200 m of the Esplanade
     And stats().explosions increased
-    And gridHash() is unchanged
+    And activated() contains landmark:esplanade
+    And gridHash() changed
+    And the voxel the re-cast hit, at lastHit().p + 0.25 x dir, is now 0
+    And a control cell, the centre of the other theatre's shell wall (picked from the landmark's geometry, far from the hit), is non-zero
     And no console errors were logged
+    When reset() is called
+    Then activated() is empty
+    And gridHash() equals the initial hash
 
   @MB-07
   Scenario: MB-07 R mid-collapse restores the bay exactly and no stale reply revives state
@@ -229,3 +247,56 @@ Feature: Players knock down a breakable Marina Bay Sands inside a static Marina 
     Then tool() is "satchel"
     When the player presses 6
     Then tool() is "meteor"
+
+  @MB-15 @timing
+  Scenario: MB-15 After two towers fall, the game stays responsive
+    # T1 and T2 are cut on both legs with rings of 8 charges. The hook holds 24 live charges at most, so the 32 go in two
+    # batches of 16: T1's before the window, T2's inside it, 2 s after T1's detonation. Every placeCharge must return true or
+    # the setup fails (a refused charge would leave fewer charges than the scenario claims). The window is 20 s of real frames
+    # from the first detonation, recorded in the page (e2e/support/frames.ts): every rAF delta, not the hook's last 1,200. Both
+    # roofs are read in the page the moment the window ends, before any advance(), so they show a collapse that progressed
+    # in real time. Percentiles of the 20 s window are over all of its frames. After it: simulated time until every debris
+    # body sleeps, 5 s with no new impact carve, then 10 s of real idle frames against MB-09's limits.
+    Given the game is ready
+    And the player has clicked "Click to play"
+    And the game has idled for 2 s
+    And the textures are bound and at least 60 frames have been drawn with them
+    And a ring of 8 charges is read for each of the west and east legs of T1 and of T2 (read-only)
+    And the 16 charges of the T1 rings are placed and every placeCharge returns true (the setup fails otherwise)
+    When the T1 rings are detonated and every rAF delta is recorded in the page for 20 s, and 2 s after the first detonation the 16 charges of the T2 rings are placed (every placeCharge must return true) and detonated
+    And the numbers of the window and every frame delta are recorded in the test output
+    Then every placeCharge of the T2 rings returned true and both detonations ran (the setup fails otherwise)
+    And the frame window is real: the page's own rAF deltas cover the window and add up to its length
+    And roofTop('T1') and roofTop('T2'), read at the end of the window before any advance(), are below 100 m
+    And p50 of the whole window is at most 33.3 ms
+    And max of the whole window is at most 250 ms
+    When the simulation advances until stats().awake is 0 (at most 60 s)
+    Then stats().awake is 0
+    When stats().impactCarves is recorded and the simulation advances 5 s more
+    Then stats().impactCarves is unchanged
+    When real frames are recorded for 10 s with the player idle
+    And the machine and the Chrome version are recorded in the test output
+    Then the frame window is real: frameTimes() holds the frames the browser delivered and its deltas add up to the window length
+    And p50 of the idle window is at most 16.9 ms
+    And p95 of the idle window is at most 20 ms
+
+  @MB-16
+  Scenario: MB-16 A meteor on MBFC Tower 2 breaks that tower and nothing else
+    # Tower 2 is OSM way/116905042 (245 m), a backdrop building outside the breakable zone (centred near x -763, z 443). The target is the area
+    # centroid of its outline in public/data/buildings.json (the data the game was built from). The re-cast cell is the one
+    # the meteor's re-cast hit, as in MB-06, and the meteor falls straight down, so dir is (0, -1, 0). The control cell is the
+    # facade 30 m above land at the outline's first vertex, stepped 0.25 m inside toward the centroid and snapped to the zone
+    # cell the rasteriser fills there (a cell is filled when its centre is inside the outline): non-zero means the tower stands
+    # after its roof was hit. The neighbour, Marina Bay Residences (OSM way/116905045, about 150 m from Tower 2), and the
+    # Esplanade must not be active: the first hit rebuilds only what it hit.
+    Given the game is ready
+    And nothing is active
+    And the targets are read from public/data/buildings.json: the centroid of way/116905042, its first outline vertex, and the neighbour way/116905045, at least 100 m from that centroid
+    When a meteor is called in straight down onto the centroid of Tower 2 (way/116905042) from 400 m
+    And the simulation advances until lastHit().item is osm:way/116905042 and it is active (at most 15 s), then 2 s more
+    Then lastHit().item is osm:way/116905042
+    And activated() contains osm:way/116905042
+    And the voxel the re-cast hit, at lastHit().p + 0.25 x (0, -1, 0), is now 0
+    And the control cell, the facade 30 m above land at Tower 2's first outline vertex stepped 0.25 m inside, is non-zero: the tower stands
+    And osm:way/116905045 (Marina Bay Residences, about 150 m away) is not activated
+    And landmark:esplanade is not activated

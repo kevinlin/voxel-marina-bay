@@ -1,5 +1,5 @@
-import type { Page } from '@playwright/test';
-import type { MarinaTestHook, TextureStatus, ToolId, Tower, Vec3 } from '../../src/types';
+import { expect, type Page } from '@playwright/test';
+import type { BackdropItemId, MarinaTestHook, TextureStatus, ToolId, Tower, Vec3 } from '../../src/types';
 import { TIMEOUTS } from './target';
 
 // Typed handle on window.__marina. Every call is a thin page.evaluate over the real hook: nothing is stubbed or cached,
@@ -27,6 +27,16 @@ export interface LineSample {
   s: number;
   p: Vec3;
   m: number;
+}
+
+/**
+ * The setup fails unless the hook accepted every charge, and there were `count` of them when that is given: a refused charge
+ * (24 live, bad arguments) would leave a collapse with fewer charges than the scenario claims.
+ */
+export function expectAllAccepted(accepted: boolean[], what: string, count?: number): void {
+  const refused = accepted.filter((a) => !a).length;
+  expect(refused, `setup failed: placeCharge returned false for ${refused} of ${accepted.length} ${what}`).toBe(0);
+  if (count !== undefined) expect(accepted.length, `setup failed: charges placed for ${what}`).toBe(count);
 }
 
 /** A wheel event as the page received it (what the game's own listener sees). */
@@ -96,6 +106,10 @@ export class Game {
   lastHit(): Promise<Hit> {
     return this.page.evaluate(() => window.__marina!.lastHit());
   }
+  /** Backdrop items that are active (breakable) now, sorted. Empty on a fresh page and after reset(). */
+  activated(): Promise<BackdropItemId[]> {
+    return this.page.evaluate(() => window.__marina!.activated());
+  }
   trackedTop(tower: Tower): Promise<number> {
     return this.page.evaluate((t) => window.__marina!.trackedTop(t), tower);
   }
@@ -115,11 +129,16 @@ export class Game {
     return this.page.evaluate(([t, l, c]) => window.__marina!.legRing(t, l, c), [tower, leg, count] as const);
   }
 
-  /** Places every charge in one page round trip, in the order given. */
-  async placeCharges(points: ChargePoint[]): Promise<void> {
-    await this.page.evaluate((pts) => {
-      for (const c of pts) window.__marina!.placeCharge(c.p, c.n);
-    }, points);
+  /** Places every charge in one page round trip, in the order given. Returns what the hook answered for each (false: not accepted). */
+  placeCharges(points: ChargePoint[]): Promise<boolean[]> {
+    return this.page.evaluate((pts) => pts.map((c) => window.__marina!.placeCharge(c.p, c.n)), points);
+  }
+  /**
+   * placeCharges, but the setup fails if the hook turned any charge down (24 live, bad arguments). A silent refusal would
+   * leave a collapse scenario with fewer charges than it claims and no way to tell.
+   */
+  async placeChargesAllAccepted(points: ChargePoint[], what: string): Promise<void> {
+    expectAllAccepted(await this.placeCharges(points), what, points.length);
   }
   async detonate(): Promise<void> {
     await this.page.evaluate(() => window.__marina!.detonate());

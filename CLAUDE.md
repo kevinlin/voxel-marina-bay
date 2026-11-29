@@ -15,7 +15,7 @@ npx vitest run -t "name fragment"           # tests by name
 npm run typecheck                # tsc --noEmit
 npm run e2e                      # Playwright acceptance gate (see below)
 npx playwright test --grep @MB-04b          # one acceptance scenario by ID
-npx playwright test --grep @timing          # only the frame-time scenarios (MB-08, MB-09)
+npx playwright test --grep @timing          # only the frame-time scenarios (MB-08, MB-09, MB-15)
 ```
 
 Data and asset scripts (rarely needed, outputs are committed):
@@ -29,7 +29,7 @@ Data and asset scripts (rarely needed, outputs are committed):
 
 ## Acceptance gate (e2e)
 
-- Gherkin contract: `e2e/features/demolition.feature`; Playwright implementation: `e2e/demolition.spec.ts`; human procedure and console snippets: `e2e/QA.md`. Scenario IDs (MB-01 … MB-09, MB-04b) match across all three.
+- Gherkin contract: `e2e/features/demolition.feature`; Playwright implementation: `e2e/demolition.spec.ts`; human procedure and console snippets: `e2e/QA.md`. Scenario IDs (MB-01 … MB-16, MB-04b included) match across all three.
 - Runs headed Chrome only, one worker, no retries. It builds and serves on `127.0.0.1:4173` itself and refuses to reuse an existing server, so the port must be free.
 - Timing scenarios measure real frames on the user's machine (Apple M5 Pro). No CI. Results go to `e2e/.artifacts/`.
 - Everything is observed through `window.__marina` (the `MarinaTestHook` interface in `src/types.ts`, built in `src/game/hook-wiring.ts`). Changes to game behaviour that tests check should keep this hook in sync.
