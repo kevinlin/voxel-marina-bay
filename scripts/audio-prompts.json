@@ -56,5 +56,25 @@
     "duration": 15,
     "loop": true,
     "text": "Wind at an exposed rooftop two hundred metres above the city. A continuous airy rush with soft, irregular gusts curling past a parapet. Keep the average level and texture steady across the loop boundary."
+  },
+  "satchel_throw": {
+    "duration": 1,
+    "text": "Close Foley of one heavy canvas satchel thrown underarm. A short cloth and strap rustle, a quick swing through the air, then a dull weighty thud and a soft scuff as it lands and settles on concrete."
+  },
+  "airstrike_whistle": {
+    "duration": 2.5,
+    "text": "A single large aerial bomb falling from high above. A thin whistle starts faintly and rises steadily in pitch and volume, with a growing rush of air tearing past, ending abruptly just before impact."
+  },
+  "cannon_fire": {
+    "duration": 2.5,
+    "text": "One heavy iron cannon fired from close beside it. A deep, sharp boom with a hard crack at the front and a thump of pressure, then a short metallic ring from the barrel and a rolling echo fading across open ground."
+  },
+  "meteor_incoming": {
+    "duration": 4,
+    "text": "A huge burning rock falling from very high in the sky. A rising roar of tearing, crackling fire builds from distant to overwhelming, with a deepening rushing howl of air and a low shuddering rumble underneath, climbing right up to the moment before it hits."
+  },
+  "meteor_impact": {
+    "duration": 6,
+    "text": "A giant meteor striking the ground. A colossal deep concussive boom with a sharp ground-shaking crack, a heavy blast of air, then a long rolling rumble as a wave of rock and concrete debris crashes and rains down, fading into low settling rubble."
   }
 }

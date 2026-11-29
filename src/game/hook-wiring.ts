@@ -1,6 +1,6 @@
 import type { Audio, SfxName } from '../audio/audio';
 import { project } from '../geo/project';
-import { Tools, toolsHookPart, type ExplosionEvent, type ToolSim, type ToolsOptions } from './tools';
+import { Tools, toolsHookPart, type ExplosionEvent, type ToolEvent, type ToolSim, type ToolsOptions } from './tools';
 import type { Particles } from '../fx/particles';
 import { debrisHookPart, type Debris } from '../sim/debris';
 import type { CarvedReply, SimClient, Stale } from '../sim/client';
@@ -52,10 +52,10 @@ export interface GameDeps {
   /** Where the player's ears are (the camera), metres. */
   listener(): Vec3;
   /**
-   * Tool options without `sim`, `onExplosion` and `onError`, which the game supplies. Read lazily through the
+   * Tool options without `sim`, `onExplosion`, `onToolEvent` and `onError`, which the game supplies. Read lazily through the
    * prototype chain, so a getter (`get backdrop() { ... }`) can hand over an index that is finished later.
    */
-  tools: Omit<ToolsOptions, 'sim' | 'onExplosion' | 'onError'>;
+  tools: Omit<ToolsOptions, 'sim' | 'onExplosion' | 'onToolEvent' | 'onError'>;
   backdropTiles?(): { loaded: number; expected: number };
 }
 
@@ -75,6 +75,14 @@ function centroid(shapes: CarveShape[]): Vec3 {
   for (const s of shapes) for (let i = 0; i < 3; i++) sum[i] += s.c[i];
   return shapes.length ? [sum[0] / shapes.length, sum[1] / shapes.length, sum[2] / shapes.length] : sum;
 }
+
+/** `<ToolEvent kind>:<tool>` to its sound. Marks and the other pairs are silent. */
+const TOOL_EVENT_SFX: Partial<Record<string, SfxName>> = {
+  'throw:satchel': 'satchel_throw',
+  'release:airstrike': 'airstrike_whistle',
+  'release:meteor': 'meteor_incoming',
+  'fire:cannon': 'cannon_fire',
+};
 
 const yieldThread = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 
@@ -117,6 +125,7 @@ export class Game {
     const opts = Object.create(deps.tools) as ToolsOptions;
     opts.sim = this.sim;
     opts.onExplosion = (e) => this.onExplosion(e);
+    opts.onToolEvent = (e) => this.onToolEvent(e);
     opts.onError = (err) => console.error('[marina] carve request failed', err);
     this.tools = new Tools(opts);
 
@@ -154,7 +163,7 @@ export class Game {
 
   /**
    * Player left click (and the hook's `useTool`): rocket launch, a charge on the surface under the crosshair, or one of
-   * the belt's other tools. The new tools make no sound of their own yet: their blasts play through `onExplosion`.
+   * the belt's other tools. The new tools' launch sounds come from their `ToolEvent`s, their blasts through `onExplosion`.
    */
   use(tool: ToolId, origin: Vec3, dir: Vec3): void {
     if (tool === 'rocket') {
@@ -251,12 +260,18 @@ export class Game {
 
   // ---- events ------------------------------------------------------------------------------------------------------
 
+  private onToolEvent(e: ToolEvent): void {
+    const name = TOOL_EVENT_SFX[`${e.kind}:${e.tool}`];
+    if (name) this.sfx(name, e.p);
+  }
+
   private onExplosion(e: ExplosionEvent): void {
     this.deps.particles.explosion(e.p, e.radius);
     if (e.kind === 'charge') {
       this.sfx('charge_detonate', e.p);
       return;
     }
+    if (e.kind === 'meteor') this.sfx('meteor_impact', e.p);
     const l = this.deps.listener();
     const dist = Math.hypot(e.p[0] - l[0], e.p[1] - l[1], e.p[2] - l[2]);
     this.sfx(dist > SOUND.farDistance ? 'explosion_far' : 'explosion_near', e.p);

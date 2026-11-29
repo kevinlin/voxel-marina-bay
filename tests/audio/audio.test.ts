@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AudioListener } from 'three';
 import { SFX_NAMES, VOICE_CAP, VoicePool, attenuation, createAudio } from '../../src/audio/audio';
@@ -5,12 +6,24 @@ import type { SfxName } from '../../src/audio/audio';
 
 afterEach(() => vi.restoreAllMocks());
 
+/** Sounds whose files are generated after this code is integrated (T7b). Remove a name here once its file exists. */
+const PENDING_FILES: SfxName[] = ['satchel_throw', 'airstrike_whistle', 'cannon_fire', 'meteor_incoming', 'meteor_impact'];
+
 describe('SFX_NAMES', () => {
-  it('lists the 14 files from T11', () => {
-    expect(SFX_NAMES).toHaveLength(14);
-    expect(new Set(SFX_NAMES).size).toBe(14);
+  it('lists the 14 original files and the five tool sounds, without duplicates', () => {
+    expect(SFX_NAMES).toHaveLength(19);
+    expect(new Set(SFX_NAMES).size).toBe(19);
     expect(SFX_NAMES).toContain('ambience_bay');
     expect(SFX_NAMES).toContain('wind_high');
+    for (const n of PENDING_FILES) expect(SFX_NAMES).toContain(n);
+  });
+
+  it.each(SFX_NAMES.filter((n) => !PENDING_FILES.includes(n)))('%s has a file in public/audio', (name) => {
+    expect(existsSync(new URL(`../../public/audio/${name}.mp3`, import.meta.url))).toBe(true);
+  });
+
+  it.skip.each(PENDING_FILES)('%s has a file in public/audio (pending generation)', (name) => {
+    expect(existsSync(new URL(`../../public/audio/${name}.mp3`, import.meta.url))).toBe(true);
   });
 });
 
@@ -125,6 +138,26 @@ describe('createAudio', () => {
     expect(ctx.sources).toHaveLength(1);
     expect(ctx.sources[0].started).toBe(1);
     expect(audio.activeVoices()).toBe(1);
+  });
+
+  it('a missing file does not stop the others from loading, and logs once per file', async () => {
+    const ctx = new FakeContext();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const missing: SfxName[] = ['meteor_impact', 'cannon_fire'];
+    const loaded: SfxName[] = [];
+    const load = async (name: SfxName) => {
+      if (missing.includes(name)) throw new Error('HTTP 404');
+      loaded.push(name);
+      return okLoader();
+    };
+    const audio = createAudio(makeListener(ctx), { load });
+    await expect(audio.unlock()).resolves.toBeUndefined();
+    expect(loaded).toHaveLength(SFX_NAMES.length - missing.length);
+    audio.play('meteor_impact');
+    audio.play('meteor_impact');
+    audio.play('explosion_near');
+    expect(ctx.sources).toHaveLength(1);
+    for (const n of missing) expect(info.mock.calls.filter((c) => String(c[0]).includes(n))).toHaveLength(1);
   });
 
   it('logs one console.info for a missing file and never throws', async () => {
