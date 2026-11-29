@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { ZONE } from '../../src/config';
+import { GRID, ZONE } from '../../src/config';
 import { project } from '../../src/geo/project';
 import { mbs } from '../../src/landmarks/mbs';
 import { findFailures } from '../../src/sim/collapse';
@@ -51,10 +51,25 @@ describe('registry', () => {
 });
 
 describe('zone grid', () => {
-  it('is a 0.5 m grid covering ZONE', () => {
+  it('is a 0.5 m grid covering GRID', () => {
     expect(grid.voxelSize).toBe(0.5);
-    expect(grid.origin).toEqual(ZONE.min);
-    for (let i = 0; i < 3; i++) expect(grid.dims[i] * 0.5).toBeGreaterThanOrEqual(ZONE.max[i] - ZONE.min[i]);
+    expect(grid.origin).toEqual(GRID.min);
+    for (let i = 0; i < 3; i++) expect(grid.dims[i] * 0.5).toBe(GRID.max[i] - GRID.min[i]);
+  });
+
+  it('zone ownership unchanged', () => {
+    expect(zoneFootprints(footprints).map((f) => f.osm)).toEqual([
+      'way/172471575', 'way/172471576', 'way/172482919', 'way/173108758', 'way/173224132', 'way/395907258',
+      'way/620580651', 'way/660609806', 'way/679034072', 'way/679034073', 'way/679034074', 'way/687928339',
+      'way/724651783', 'way/748904033', 'way/862677194', 'way/1039374422', 'way/1039374423', 'way/1467038016',
+    ]);
+    const bounds = grid.bounds()!;
+    const lo = grid.toMetres(bounds.min);
+    const hi = grid.toMetres(bounds.max.map((v) => v + 1) as typeof bounds.max);
+    for (let i = 0; i < 3; i++) {
+      expect(lo[i]).toBeGreaterThanOrEqual(ZONE.min[i]);
+      expect(hi[i]).toBeLessThanOrEqual(ZONE.max[i]);
+    }
   });
 
   it('does not clip any zone landmark against the ZONE edge', () => {
@@ -68,8 +83,8 @@ describe('zone grid', () => {
   });
 
   it('contains Marina Bay Sands', () => {
-    // Build MBS alone in the zone's frame; the zone must hold (nearly) every one of its voxels, same material.
-    const alone = new SparseGrid(0.5, ZONE.min, grid.dims);
+    // Build MBS alone in GRID's frame; the zone must hold (nearly) every one of its voxels, same material.
+    const alone = new SparseGrid(0.5, GRID.min, grid.dims);
     const [x, z] = project(mbs.placement.lat, mbs.placement.lon);
     mbs.build(new VoxelWriter(alone, [x, 0, z], mbs.placement.rotY));
     let total = 0;
