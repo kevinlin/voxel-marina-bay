@@ -65,6 +65,25 @@ export function measureWindow(sample: FrameSample, nominalMs: number): MeasuredW
 }
 
 /**
+ * A window the page recorded itself (see ./frames.ts): every frame delta is there, so nothing is cut by the hook's ring and
+ * nothing can be missing. Same statistics, same assertWindowIsReal.
+ */
+export function measureRecordedWindow(recorded: { frames: number[]; elapsedMs: number }, nominalMs: number): MeasuredWindow {
+  return {
+    summary: summarise(recorded.frames),
+    nominalMs,
+    elapsedMs: recorded.elapsedMs,
+    browserFrames: recorded.frames.length,
+    missingFrames: 0,
+  };
+}
+
+/** Attach every frame delta of a recorded window (JSON array of ms), for looking at the shape of a collapse after the run. */
+export async function attachFrames(testInfo: TestInfo, name: string, frames: number[]): Promise<void> {
+  await testInfo.attach(`${name}-frames.json`, { body: JSON.stringify(frames), contentType: 'application/json' });
+}
+
+/**
  * Prove the window is a real one before its percentiles mean anything:
  *  - the browser delivered frames (a hidden or stalled tab fails here instead of passing on stale buffer data);
  *  - frameTimes() still holds (nearly) all of them: its ring keeps 1,200 frames, which is 10 s only up to ~120 Hz,
@@ -142,12 +161,29 @@ export async function recordTiming(
   extra: Record<string, unknown> = {},
 ): Promise<void> {
   const machine = await machineRecord(page, browser);
-  const report = { scenario, thresholds, measured, machine, ...extra };
-  const text = JSON.stringify(report, null, 2);
-  await testInfo.attach(`${scenario}-timing.json`, { body: text, contentType: 'application/json' });
+  await attachReport(testInfo, scenario, { scenario, thresholds, measured, machine, ...extra });
   testInfo.annotations.push({
     type: 'machine',
     description: `${machine.gpu.renderer ?? 'unknown GPU'} | ${machine.os.platform ?? 'unknown OS'} | Chrome ${machine.chromeVersion}`,
   });
+}
+
+/**
+ * recordTiming without the machine: the numbers only, so nothing is created in the page. For a window that is followed by
+ * another one (MB-15): the machine record makes a WebGL context, and that is not to be alive while the next window is measured.
+ */
+export function recordNumbers(
+  testInfo: TestInfo,
+  scenario: string,
+  thresholds: Record<string, number>,
+  measured: MeasuredWindow,
+  extra: Record<string, unknown> = {},
+): Promise<void> {
+  return attachReport(testInfo, scenario, { scenario, thresholds, measured, ...extra });
+}
+
+async function attachReport(testInfo: TestInfo, scenario: string, report: Record<string, unknown>): Promise<void> {
+  const text = JSON.stringify(report, null, 2);
+  await testInfo.attach(`${scenario}-timing.json`, { body: text, contentType: 'application/json' });
   console.log(`[${scenario}] ${text}`);
 }

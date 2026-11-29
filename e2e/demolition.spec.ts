@@ -9,16 +9,27 @@ import {
   splitFacing,
 } from './support/aim';
 import { ControlsPanel } from './support/controls-panel';
+import { ESPLANADE_ITEM, esplanadeControl } from './support/esplanade';
 import { expect, test } from './support/fixtures';
-import { Game } from './support/game';
+import {
+  NEIGHBOUR_MIN_DISTANCE_M,
+  RECAST_STEP_M,
+  RESIDENCES,
+  TOWER_2,
+  loadFootprints,
+  pointAlong,
+  tower2Targets,
+} from './support/first-hit';
+import { recordWindow } from './support/frames';
+import { Game, expectAllAccepted } from './support/game';
 import { TIMEOUTS } from './support/target';
 import { WARM_FRAMES, framesRendered, routeTexturesTo404, waitForTextureOutcome, waitForTexturesWarm } from './support/textures';
-import { assertWindowIsReal, measureWindow, recordTiming } from './support/timing';
+import { assertWindowIsReal, attachFrames, measureRecordedWindow, measureWindow, recordNumbers, recordTiming } from './support/timing';
 
 // Executable counterpart of e2e/features/demolition.feature. Scenario IDs are in each title and tag; step titles repeat
 // the Gherkin step text. Launch scaffolding, waits and the hook wrapper live in playwright.config.ts and e2e/support/.
-// Everything goes through window.__marina, except MB-12 (the controls panel is DOM) and MB-14 (real keyboard input). Collapse scenarios use advance() (correctness, no timing); only MB-08 and MB-09 look
-// at real frames.
+// Everything goes through window.__marina, except MB-12 (the controls panel is DOM) and MB-14 (real keyboard input). Collapse scenarios use advance() (correctness, no timing); only MB-08, MB-09 and MB-15 look
+// at real frames (MB-15 also uses advance(), after its real-time window).
 
 const BACKGROUND = 'Given a fresh page load of the production build in headed Chrome';
 const READY = 'Given the game is ready';
@@ -58,6 +69,20 @@ const RESETS = 3;
 /** MB-13: frames drawn after each reset before gpuTextures is read, so a texture created on the next draw would show. */
 const SETTLE_FRAMES = 30;
 
+
+/** MB-15: charges per tower, a ring of RING on each of its two legs. The hook holds 24 live charges at most, so the two towers go in two batches of this size. */
+const TOWER_CHARGES = 2 * RING;
+/** MB-15: the real-time window, from the first detonation, ms. T2's rings go off T2_DELAY_MS after T1's. */
+const TWO_TOWER_WINDOW_MS = 20_000;
+const T2_DELAY_MS = 2_000;
+/** MB-15: both roofs must be below this at the end of the window, m: the towers came down in real time, not only under advance(). */
+const ROOF_DOWN_M = 100;
+/** MB-15: the most simulated time the debris may take to go to sleep, s, and the quiet period after it in which no impact carve may land, s. */
+const SETTLE_MAX_S = 60;
+const QUIET_S = 5;
+
+/** MB-16: the meteor takes 3 s to fall and the worker builds a tower first; the cap is generous (like TOOL_MAX_S). */
+const FIRST_HIT_MAX_S = 15;
 
 /** MB-12: how a CONTROLS row names the arrow keys ("W A S D / arrows", or the glyphs) and the C key ("C / left Ctrl"). */
 const ARROW_KEYS = /arrow|[↑↓←→]/i;
@@ -263,18 +288,21 @@ test('MB-05 T1 falls toward T2 and smashes it with no tool used on T2', { tag: '
   });
 });
 
-test('MB-06 A rocket at the Esplanade hits the static backdrop and leaves the grid untouched', { tag: '@MB-06' }, async ({ game, consoleErrors }) => {
+test('MB-06 A rocket at the Esplanade makes it breakable', { tag: '@MB-06' }, async ({ game, consoleErrors }) => {
   await test.step(BACKGROUND, () => game.open());
   await test.step(READY, () => game.whenReady());
-  const before = await test.step('And the grid hash and the explosion count are recorded', async () => ({
-    hash: await game.gridHash(),
-    explosions: (await game.stats()).explosions,
-  }));
+  const before = await test.step('And nothing is active, and the grid hash and the explosion count are recorded', async () => {
+    expect(await game.activated(), 'activated() on a fresh page').toEqual([]);
+    return { hash: await game.gridHash(), explosions: (await game.stats()).explosions };
+  });
   const shot = rocketAtEsplanade();
 
   await test.step('When a rocket is fired at the Esplanade (lat 1.2897, lon 103.8553)', () => game.fireRocket(shot.from, shot.dir));
-  await test.step('And the simulation advances until stats().explosions increases (at most 60 s), then 2 s more', async () => {
-    await game.advanceUntil(async () => (await game.stats()).explosions > before.explosions, { maxSeconds: 60, stepSeconds: 1 });
+  await test.step('And the simulation advances until the Esplanade is active and stats().explosions has increased (at most 60 s), then 2 s more', async () => {
+    await game.advanceUntil(
+      async () => (await game.stats()).explosions > before.explosions && (await game.activated()).includes(ESPLANADE_ITEM),
+      { maxSeconds: 60, stepSeconds: 1 },
+    );
     await game.advance(2);
   });
 
@@ -283,6 +311,10 @@ test('MB-06 A rocket at the Esplanade hits the static backdrop and leaves the gr
     expect(hit, 'lastHit() after the rocket').not.toBeNull();
     expect(hit?.backdrop, 'lastHit().backdrop').toBe(true);
   });
+  await test.step('And lastHit().item is landmark:esplanade', () => {
+    expect(hit?.item, `lastHit() ${JSON.stringify(hit)}`).toBe(ESPLANADE_ITEM);
+  });
+  // The two checks below are the old MB-06's, kept: they tie the shot to the Esplanade and the explosion to this rocket.
   await test.step('And the hit point is within 200 m of the Esplanade', () => {
     const distance = horizontalDistance(hit!.p, shot.target);
     expect(distance, `hit ${JSON.stringify(hit?.p)} vs Esplanade ${JSON.stringify(shot.target)}`).toBeLessThanOrEqual(ESPLANADE_HIT_RADIUS_M);
@@ -290,11 +322,32 @@ test('MB-06 A rocket at the Esplanade hits the static backdrop and leaves the gr
   await test.step('And stats().explosions increased', async () => {
     expect((await game.stats()).explosions).toBeGreaterThan(before.explosions);
   });
-  await test.step('And gridHash() is unchanged', async () => {
-    expect(await game.gridHash()).toBe(before.hash);
+  await test.step('And activated() contains landmark:esplanade', async () => {
+    expect(await game.activated(), 'activated()').toContain(ESPLANADE_ITEM);
+  });
+  await test.step('And gridHash() changed', async () => {
+    expect(await game.gridHash()).not.toBe(before.hash);
+  });
+  await test.step('And the voxel the re-cast hit, at lastHit().p + 0.25 x dir, is now 0', async () => {
+    const cell = pointAlong(hit!.p, shot.dir, RECAST_STEP_M);
+    expect(await game.voxelAt(cell), `voxelAt(${JSON.stringify(cell)}): lastHit().p ${JSON.stringify(hit?.p)} plus 0.25 m along the shot ${JSON.stringify(shot.dir)}`).toBe(0);
+  });
+  await test.step("And a control cell, the centre of the other theatre's shell wall (picked from the landmark's geometry, far from the hit), is non-zero", async () => {
+    const control = esplanadeControl(hit!.p);
+    const cell = control.otherTheatre.wallCentre;
+    const m = await game.voxelAt(cell);
+    expect(m, `voxelAt(${JSON.stringify(cell)}), the shell wall of the dome at ${JSON.stringify(control.otherTheatre.centre)}, ${control.distanceFromHitM.toFixed(0)} m from the hit`).not.toBe(0);
   });
   await test.step('And no console errors were logged', () => {
     expect(consoleErrors).toEqual([]);
+  });
+
+  await test.step('When reset() is called', () => game.reset());
+  await test.step('Then activated() is empty', async () => {
+    expect(await game.activated(), 'activated() after reset()').toEqual([]);
+  });
+  await test.step('And gridHash() equals the initial hash', async () => {
+    expect(await game.gridHash()).toBe(before.hash);
   });
 });
 
@@ -644,4 +697,148 @@ test('MB-14 Real number keys and Q select tools on the belt', { tag: '@MB-14' },
   await test.step('Then tool() is "satchel"', () => expectTool(game, 'satchel', 'after Q (swap back to the last tool)'));
   await test.step('When the player presses 6', () => game.press('Digit6'));
   await test.step('Then tool() is "meteor"', () => expectTool(game, 'meteor', 'after pressing 6'));
+});
+
+test('MB-15 After two towers fall, the game stays responsive', { tag: ['@MB-15', '@timing'] }, async ({ game, browser }, testInfo) => {
+  const collapseLimits = { p50Ms: 33.3, maxMs: 250 };
+  const idleLimits = { p50Ms: 16.9, p95Ms: 20 };
+  await test.step(BACKGROUND, () => game.open());
+  await test.step(READY, () => game.whenReady());
+  const entered = await test.step('And the player has clicked "Click to play"', () => game.enterGame());
+  testInfo.annotations.push({ type: 'entered-game', description: String(entered) });
+  await test.step('And the game has idled for 2 s', () => game.page.waitForTimeout(2_000));
+  const texturesAtStart = await test.step('And the textures are bound and at least 60 frames have been drawn with them', () => texturesWarm(game));
+  const rings = await test.step('And a ring of 8 charges is read for each of the west and east legs of T1 and of T2 (read-only)', async () => {
+    const t1 = await ringsOf(game, 'T1');
+    const t2 = await ringsOf(game, 'T2');
+    return { T1: [...t1.west, ...t1.east], T2: [...t2.west, ...t2.east] };
+  });
+  await test.step('And the 16 charges of the T1 rings are placed and every placeCharge returns true (the setup fails otherwise)', () =>
+    game.placeChargesAllAccepted(rings.T1, 'the 16 charges of the T1 rings'));
+
+  const destroyedBefore = (await game.stats()).destroyed;
+  const recorded = await test.step(
+    'When the T1 rings are detonated and every rAF delta is recorded in the page for 20 s, and 2 s after the first detonation the 16 charges of the T2 rings are placed (every placeCharge must return true) and detonated',
+    () =>
+      recordWindow(game.page, {
+        durationMs: TWO_TOWER_WINDOW_MS,
+        roofTops: ['T1', 'T2'],
+        steps: [
+          { atMs: 0, kind: 'detonate' },
+          { atMs: T2_DELAY_MS, kind: 'place', label: 'the 16 charges of the T2 rings', charges: rings.T2 },
+          { atMs: T2_DELAY_MS, kind: 'detonate' },
+        ],
+      }),
+  );
+  const measured = measureRecordedWindow(recorded, TWO_TOWER_WINDOW_MS);
+  const destroyedAfter = (await game.stats()).destroyed;
+  await test.step('And the numbers of the window and every frame delta are recorded in the test output', async () => {
+    await recordNumbers(testInfo, 'MB-15-collapse', collapseLimits, measured, {
+      enteredGame: entered,
+      texturesAtStart,
+      steps: recorded.steps,
+      roofTops: recorded.roofTops,
+      awakeAtEnd: recorded.awake,
+      destroyedDuringWindow: destroyedAfter - destroyedBefore,
+    });
+    await attachFrames(testInfo, 'MB-15-collapse', recorded.frames);
+  });
+
+  await test.step('Then every placeCharge of the T2 rings returned true and both detonations ran (the setup fails otherwise)', () => {
+    expect(recorded.aborted, `the window was cut short by a rejected placement: ${JSON.stringify(recorded.placements)}`).toBe(false);
+    expect(recorded.placements.map((p) => p.label), 'placement steps that ran in the window').toEqual(['the 16 charges of the T2 rings']);
+    for (const p of recorded.placements) expectAllAccepted(p.accepted, p.label, TOWER_CHARGES);
+    const detonations = recorded.steps.filter((s) => s.kind === 'detonate');
+    expect(detonations, 'detonations that ran in the window').toHaveLength(2);
+    expect(detonations[1].ranAtMs - detonations[0].ranAtMs, 'ms between the first detonation and the second').toBeGreaterThanOrEqual(T2_DELAY_MS - 10);
+  });
+  await test.step("And the frame window is real: the page's own rAF deltas cover the window and add up to its length", () => {
+    assertWindowIsReal(measured);
+  });
+  await test.step("And roofTop('T1') and roofTop('T2'), read at the end of the window before any advance(), are below 100 m", () => {
+    for (const tower of ['T1', 'T2'] as const) {
+      expect(recorded.roofTops[tower], `roofTop('${tower}') after ${TWO_TOWER_WINDOW_MS} ms of real time (${JSON.stringify(recorded.roofTops)})`).toBeLessThan(ROOF_DOWN_M);
+    }
+  });
+  const { p50, max } = measured.summary;
+  await test.step('And p50 of the whole window is at most 33.3 ms', () => {
+    expect(p50, `p50 frame time over ${measured.browserFrames} frames, ms`).toBeLessThanOrEqual(collapseLimits.p50Ms);
+  });
+  await test.step('And max of the whole window is at most 250 ms', () => {
+    expect(max, `max frame time over ${measured.browserFrames} frames, ms`).toBeLessThanOrEqual(collapseLimits.maxMs);
+  });
+
+  const settle = await test.step('When the simulation advances until stats().awake is 0 (at most 60 s)', () =>
+    game.advanceUntil(async () => (await game.stats()).awake === 0, { maxSeconds: SETTLE_MAX_S, stepSeconds: 1 }));
+  const asleep = await game.stats();
+  await test.step('Then stats().awake is 0', () => {
+    expect(settle.met, `stats().awake after ${settle.simulatedSeconds} s of simulation: ${asleep.awake} of ${asleep.bodies} bodies`).toBe(true);
+    expect(asleep.awake, 'stats().awake').toBe(0);
+  });
+  await test.step('When stats().impactCarves is recorded and the simulation advances 5 s more', () => game.advance(QUIET_S));
+  await test.step('Then stats().impactCarves is unchanged', async () => {
+    expect((await game.stats()).impactCarves, `stats().impactCarves after ${QUIET_S} s more (before: ${asleep.impactCarves})`).toBe(asleep.impactCarves);
+  });
+
+  const idleSample = await test.step('When real frames are recorded for 10 s with the player idle', () => game.sampleFrames({ durationMs: WINDOW_MS }));
+  const idle = measureWindow(idleSample, WINDOW_MS);
+  await test.step('And the machine and the Chrome version are recorded in the test output', () =>
+    recordTiming(testInfo, game.page, browser, 'MB-15-idle', idleLimits, idle, { enteredGame: entered, awake: asleep.awake, bodies: asleep.bodies }));
+  await test.step('Then the frame window is real: frameTimes() holds the frames the browser delivered and its deltas add up to the window length', () => {
+    assertWindowIsReal(idle);
+  });
+  await test.step('And p50 of the idle window is at most 16.9 ms', () => {
+    expect(idle.summary.p50, 'p50 frame time, ms').toBeLessThanOrEqual(idleLimits.p50Ms);
+  });
+  await test.step('And p95 of the idle window is at most 20 ms', () => {
+    expect(idle.summary.p95, 'p95 frame time, ms').toBeLessThanOrEqual(idleLimits.p95Ms);
+  });
+});
+
+test('MB-16 A meteor on MBFC Tower 2 breaks that tower and nothing else', { tag: '@MB-16' }, async ({ game }, testInfo) => {
+  await test.step(BACKGROUND, () => game.open());
+  await test.step(READY, () => game.whenReady());
+  await test.step('And nothing is active', async () => {
+    expect(await game.activated(), 'activated() on a fresh page').toEqual([]);
+  });
+  const target = await test.step(
+    `And the targets are read from public/data/buildings.json: the centroid of ${TOWER_2.osm}, its first outline vertex, and the neighbour ${RESIDENCES.osm}, at least ${NEIGHBOUR_MIN_DISTANCE_M} m from that centroid`,
+    () => {
+      const targets = tower2Targets(loadFootprints(testInfo));
+      expect(targets.neighbourM, `distance from the centroid of ${TOWER_2.osm} to the centroid of ${RESIDENCES.osm}, m`).toBeGreaterThanOrEqual(NEIGHBOUR_MIN_DISTANCE_M);
+      return targets;
+    },
+  );
+
+  await test.step('When a meteor is called in straight down onto the centroid of Tower 2 (way/116905042) from 400 m', () =>
+    game.useTool('meteor', target.shot.from, target.shot.dir));
+  await test.step(`And the simulation advances until lastHit().item is ${TOWER_2.item} and it is active (at most ${FIRST_HIT_MAX_S} s), then 2 s more`, async () => {
+    await game.advanceUntil(
+      async () => (await game.lastHit())?.item === TOWER_2.item && (await game.activated()).includes(TOWER_2.item),
+      { maxSeconds: FIRST_HIT_MAX_S, stepSeconds: 0.5 },
+    );
+    await game.advance(2);
+  });
+
+  const hit = await game.lastHit();
+  const active = await game.activated();
+  await test.step(`Then lastHit().item is ${TOWER_2.item}`, () => {
+    expect(hit?.item, `lastHit() ${JSON.stringify(hit)}`).toBe(TOWER_2.item);
+  });
+  await test.step(`And activated() contains ${TOWER_2.item}`, () => {
+    expect(active, 'activated()').toContain(TOWER_2.item);
+  });
+  await test.step('And the voxel the re-cast hit, at lastHit().p + 0.25 x (0, -1, 0), is now 0', async () => {
+    const cell = pointAlong(hit!.p, target.shot.dir, RECAST_STEP_M);
+    expect(await game.voxelAt(cell), `voxelAt(${JSON.stringify(cell)}): lastHit().p ${JSON.stringify(hit?.p)} plus 0.25 m straight down`).toBe(0);
+  });
+  await test.step("And the control cell, the facade 30 m above land at Tower 2's first outline vertex stepped 0.25 m inside, is non-zero: the tower stands", async () => {
+    expect(await game.voxelAt(target.facade), `voxelAt(${JSON.stringify(target.facade)}), the facade of ${TOWER_2.osm} at its first outline vertex`).not.toBe(0);
+  });
+  await test.step(`And ${RESIDENCES.item} (Marina Bay Residences, about 150 m away) is not activated`, () => {
+    expect(active, 'activated()').not.toContain(RESIDENCES.item);
+  });
+  await test.step(`And ${ESPLANADE_ITEM} is not activated`, () => {
+    expect(active, 'activated()').not.toContain(ESPLANADE_ITEM);
+  });
 });
