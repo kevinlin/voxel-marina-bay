@@ -212,7 +212,7 @@ async function main() {
       get backdrop() {
         return backdropIndex;
       },
-      groundY: (x, z) => (pointInPolygons(ground.land, x, z) ? LEVELS.land : LEVELS.bayFloor),
+      groundY: (x, z) => (pointInPolygons(ground.land, x, z) ? LEVELS.land : LEVELS.water),
     },
     {
       onUse: (origin, dir, tool) => game.use(tool, origin, dir),

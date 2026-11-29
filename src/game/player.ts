@@ -75,15 +75,45 @@ function collides(w: PlayerWorld, x: number, y: number, z: number): boolean {
   return false;
 }
 
+/** Longest single move (m) before the next collision test: under the 0.35 m radius, so a 0.5 m wall is never skipped. */
+export const SUBSTEP = 0.25;
+
 /**
- * Moves along one axis; on contact, bisects to the surface. Returns true when blocked. A body that already overlaps
- * something (debris landed on it) moves freely so it can walk out.
+ * Lifts a player who overlaps solid straight up to the lowest free height at or above the feet. Candidates are the
+ * floor, the top of every exposed grid voxel in the player's x-z box and the top of every backdrop item there. The
+ * highest top always qualifies, so a free height exists. Moves nothing but y. Returns false if none was found.
  */
-function moveAxis(s: PlayerState, w: PlayerWorld, axis: 0 | 1 | 2, delta: number): boolean {
-  if (delta === 0) return false;
+function lift(s: PlayerState, w: PlayerWorld): boolean {
+  const [x, y, z] = s.pos;
+  const r = PLAYER.radius;
+  const tops: number[] = [w.groundY ? w.groundY(x, z) : LEVELS.land];
+  const lo: Vec3 = [x - r + EPS, y, z - r + EPS];
+  const hi: Vec3 = [x + r - EPS, y + PLAYER.height, z + r - EPS];
+  if (w.backdrop) tops.push(...w.backdrop.topsAt(lo, hi));
+  const g = w.grid, vs = g.voxelSize;
+  const x0 = Math.floor((lo[0] - g.origin[0]) / vs), x1 = Math.floor((hi[0] - g.origin[0]) / vs);
+  const z0 = Math.floor((lo[2] - g.origin[2]) / vs), z1 = Math.floor((hi[2] - g.origin[2]) / vs);
+  const yStart = Math.max(0, Math.floor((y - g.origin[1]) / vs));
+  for (let iz = z0; iz <= z1; iz++) {
+    for (let ix = x0; ix <= x1; ix++) {
+      for (let iy = yStart; iy < g.dims[1]; iy++) {
+        if (g.get(ix, iy, iz) !== 0 && g.get(ix, iy + 1, iz) === 0) tops.push(g.origin[1] + (iy + 1) * vs);
+      }
+    }
+  }
+  tops.sort((a, b) => a - b);
+  for (const top of tops) {
+    if (top <= y || collides(w, x, top, z)) continue;
+    s.pos[1] = top;
+    return true;
+  }
+  return false;
+}
+
+/** One move of at most SUBSTEP along an axis; on contact, bisects to the surface. Returns true when blocked. */
+function slide(s: PlayerState, w: PlayerWorld, axis: 0 | 1 | 2, delta: number): boolean {
   const p = s.pos;
   const old = p[axis];
-  if (collides(w, p[0], p[1], p[2])) { p[axis] = old + delta; return false; }
   p[axis] = old + delta;
   if (!collides(w, p[0], p[1], p[2])) return false;
   let lo = 0, hi = 1;
@@ -96,8 +126,43 @@ function moveAxis(s: PlayerState, w: PlayerWorld, axis: 0 | 1 | 2, delta: number
   return true;
 }
 
+/**
+ * Moves along one axis in sub-steps of at most SUBSTEP. Returns true when blocked. A body that overlaps something does
+ * not move at all (stepPlayer lifts it out first). With `stepUp`, a blocked sub-step retries one ledge (stepUp) higher.
+ */
+function moveAxis(s: PlayerState, w: PlayerWorld, axis: 0 | 1 | 2, delta: number, stepUp = false): boolean {
+  if (delta === 0) return false;
+  const p = s.pos;
+  if (collides(w, p[0], p[1], p[2])) return true;
+  const n = Math.ceil(Math.abs(delta) / SUBSTEP - 1e-9);
+  const sub = delta / n;
+  for (let i = 0; i < n; i++) {
+    const startY = p[1], startAxis = p[axis];
+    if (!slide(s, w, axis, sub)) continue;
+    if (stepUp) {
+      const stuckAt = p[axis];
+      p[1] = startY + PLAYER.stepUp;
+      p[axis] = startAxis + sub;
+      if (!collides(w, p[0], p[1], p[2])) continue;
+      p[1] = startY;
+      p[axis] = stuckAt;
+    }
+    return true;
+  }
+  return false;
+}
+
 /** Pure, fixed-step player physics (walk with gravity, or fly), colliding with the mirror grid and the backdrop. */
 export function stepPlayer(s: PlayerState, input: PlayerInput, dt: number, w: PlayerWorld): void {
+  // Overlapping solid (restored voxels, an item activating around the player, below the floor): lift straight up and
+  // apply no other movement this step; input resumes on the next one.
+  if (collides(w, s.pos[0], s.pos[1], s.pos[2])) {
+    if (lift(s, w)) {
+      s.vel[1] = 0;
+      s.onGround = !s.fly;
+    }
+    return;
+  }
   const sin = Math.sin(s.yaw), cos = Math.cos(s.yaw);
   const fwd = (input.forward ? 1 : 0) - (input.back ? 1 : 0);
   const side = (input.right ? 1 : 0) - (input.left ? 1 : 0);
@@ -125,18 +190,8 @@ export function stepPlayer(s: PlayerState, input: PlayerInput, dt: number, w: Pl
   }
 
   for (const axis of [0, 2] as const) {
-    const startY = s.pos[1], startAxis = s.pos[axis];
-    if (!moveAxis(s, w, axis, s.vel[axis] * dt)) continue;
     // Blocked: a walking player on the ground steps up a ledge of up to stepUp (one voxel) instead of stopping.
-    if (!s.fly && s.onGround) {
-      const stuckAt = s.pos[axis];
-      s.pos[1] = startY + PLAYER.stepUp;
-      s.pos[axis] = startAxis + s.vel[axis] * dt;
-      if (!collides(w, s.pos[0], s.pos[1], s.pos[2])) continue;
-      s.pos[1] = startY;
-      s.pos[axis] = stuckAt;
-    }
-    s.vel[axis] = 0;
+    if (moveAxis(s, w, axis, s.vel[axis] * dt, !s.fly && s.onGround)) s.vel[axis] = 0;
   }
 
   const blockedY = moveAxis(s, w, 1, s.vel[1] * dt);
