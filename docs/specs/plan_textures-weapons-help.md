@@ -8,7 +8,7 @@
 
 **Tech Stack:** TypeScript, three.js 0.187 (`DataArrayTexture`, `PMREMGenerator`), Rapier, Vitest, Playwright; build-time `sharp`; `baoyu-image-gen --provider codex-cli`; ElevenLabs via `scripts/gen-audio.mjs`.
 
-**Spec:** [design_textures-weapons-help.md](design_textures-weapons-help.md) (parent: [design_voxel-marina-bay.md](design_voxel-marina-bay.md)). Revised after spec review round 1 (2026-11-29).
+**Spec:** [design_textures-weapons-help.md](design_textures-weapons-help.md) (parent: [design_voxel-marina-bay.md](design_voxel-marina-bay.md)). Revised after spec review rounds 1 and 2 (2026-11-29).
 
 ## Global Constraints
 
@@ -16,7 +16,7 @@
 - Perf: 60 fps idle in the zone, at least 30 fps during a full tower collapse, playable within 15 s of load. MB-01, MB-08, MB-09 keep their thresholds and run with textures bound.
 - Meshing and collapse checks stay in workers. No SharedArrayBuffer.
 - `.env.local` is read only by `scripts/`. Never imported by client code, never committed.
-- Image generation: `--provider codex-cli` only. OpenAI API fallback capped at US$10. ElevenLabs capped at 20 calls for this plan, one ledger: `<main repo>/.handoff/evidence/T7/spend.jsonl` (absolute path).
+- Image generation: `--provider codex-cli` only. OpenAI API fallback capped at US$10. ElevenLabs capped at 20 calls for this plan, spent only by the driver from the main checkout (it holds `.env.local`), one ledger and lock: `.handoff/evidence/T7/`.
 - Vertex attributes keep 4-byte strides (see `src/render/chunks.ts` header).
 - `window.__marina` (`MarinaTestHook` in `src/types.ts`) stays in sync with behaviour that tests check. The hook contract below is frozen in commit C0 before any worker starts.
 - Start screen keeps "© OpenStreetMap contributors" and "Fan-made. Not affiliated with Marina Bay Sands." (MB-02).
@@ -52,10 +52,23 @@ textures(): TextureStatus;
 - All texture data is linear data: `colorSpace = NoColorSpace`, decoded with `createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })` then `OffscreenCanvas` `getImageData`, in a worker.
 - Albedo RGB byte b → detail factor `b / 128` per channel (neutral layer: 128,128,128). Final albedo = vertex colour (linear) × factor.
 - Normal R,G → tangent-space XY as `b / 255 * 2 - 1` (OpenGL convention, +v = image up), Z reconstructed. Normal B → roughness factor `b / 128` (neutral 128). Final roughness = `clamp(MATERIALS[id].roughness * factor, 0.04, 1)`; metalness = `MATERIALS[id].metalness`.
-- Planar axes per face: x-faces (u, v) = (z, y); z-faces (u, v) = (x, y); y-faces (u, v) = (x, z). uv = axes of the pattern position / `MATERIALS[id].tile`, `RepeatWrapping`, mipmaps, anisotropy ≤ 8.
+- Orientation. Decoded rows are uploaded top row first with `flipY = false`, so texture t = 0 is the image's top row. Each face has an image-right axis T and image-up axis B with `T × B = N` (image upright, never mirrored, seen from outside):
+
+  | Face | T | B |
+  |---|---|---|
+  | +x | -z | +y |
+  | -x | +z | +y |
+  | +z | +x | +y |
+  | -z | -x | +y |
+  | +y | +x | -z |
+  | -y | -x | -z |
+
+  Sample at `s = dot(P, T) / tile`, `t = -dot(P, B) / tile` (P = pattern position), `RepeatWrapping`, mipmaps, anisotropy ≤ 8. Perturbed normal = `normalize(T * n.x + B * n.y + N * n.z)` with n from the map (OpenGL green = image up). For debris, T, B, N are the body-local face axes rotated with the body (the `normal` attribute is body-local).
 - Pattern position: object-space `position` for zone chunks and backdrop tiles (identity transform = world). Debris keeps body-local geometry and adds a `texPos` vec3 attribute = the voxel's original world position; fracture pieces carry their parent's `texPos` origin. The debris material is its own instance with a `VOXEL_TEXPOS` define, registered with CSM like the others.
 - Fallback (`setVoxelTextures(material, null)`, before load, on failure, `?tex=off`): factor 1, flat normal, roughness 0.88, metalness 0, `scene.environment` unset: identical to today. The PMREM environment is set in the same step that binds the arrays.
-- `?tex=flat` binds in-memory neutral arrays through the real upload path: the contract check (flat must render like off).
+- `?tex=flat` binds in-memory neutral arrays through the real upload path. `?neutral=1` (debug, contract check only) also forces roughness 0.88, metalness 0 and no environment, so `?tex=flat&neutral=1` must render like `?tex=off`. `?tex=probe` binds an in-memory asymmetric layer for every material (an arrow pointing image-up with a notch on image-right in albedo, a matching ramp in the normal map) for the orientation check.
+- Default mode: `import.meta.env.VITE_TEX_MODE ?? 'on'`; the URL parameter overrides it. Worker smoke runs build with `VITE_TEX_MODE=flat`; only T9b checks the real assets.
+- `textures().state === 'bound'` means both arrays are uploaded to the GPU (`renderer.initTexture` done for both) and at least one voxel mesh has been drawn with them since (counted from an `onAfterRender`); `framesSinceBound` counts rendered frames after that first textured draw.
 
 ### Tool semantics (T6)
 
@@ -74,8 +87,8 @@ textures(): TextureStatus;
 
 ## Review Focus
 
-1. **Textures in flight, 404, or `?tex=off`:** the game is playable and pixel-identical to today. → T4 contract check (flat vs off) and MB-13 404 run.
-2. **Debris carries its pattern:** a piece that breaks off, rotates and fractures keeps the same texture on the same voxels, and its world-space geometry is unchanged. → T4 tests on `texPos`.
+1. **Textures in flight, 404, or `?tex=off`:** the game is playable and pixel-identical to today. → T4 contract checks (`?tex=off` vs the C0 build; `?tex=flat&neutral=1` vs `?tex=off`) and the MB-13 404 run.
+2. **Debris carries its pattern, the right way up:** a piece that breaks off, rotates and fractures keeps the same texture on the same voxels, its world-space geometry is unchanged, and no face shows a mirrored or upside-down texture. → T4 tests on `texPos` and `faceFrame`, `?tex=probe` screenshots.
 3. **R repeated:** no GPU texture growth, textures stay bound. → MB-13 (`gpuTextures` stable over 3 resets), MB-07 unchanged.
 4. **New tools during pause, reset and range miss:** R clears pending timed blasts; a mark on the sky does nothing; G with only satchels fires them. → T6 tests.
 5. **Controls list vs bindings:** every key `Player` handles appears in `CONTROLS` (arrows, C / left Ctrl included). → T8 test that walks the bindings.
@@ -88,10 +101,10 @@ textures(): TextureStatus;
 |---|---|---|
 | 0 | C0 (driver), T1 (driver, done) | Contract commit on `v2-look-weapons`; base for every worktree. |
 | 1 | T3, T6, T9a | Worktrees off C0. |
-| 2 | T2a (after T3), T4 (after T3), T7 (after T6), T8 (after T6) | T4 does not need T2 assets: `?tex=flat` covers its checks. |
-| 3 | T2b (driver), T5 (driver + user), T9b | T9b on the pinned integrated commit. |
+| 2 | T2a (after T3), T4 (after T3), T7 (after T6), T8 (after T6) | T4 does not need T2 assets: `?tex=flat` covers its checks. T7 writes and tests the script; the driver spends (T7b). |
+| 3 | T2b, T7b (driver), T5 (driver + user), T9b | T9b on the pinned integrated commit. |
 
-Routing: T3, T6, T7, T8, T2a → `fast_worker`; T4 → `deep_reasoner`; T9a, T9b → `e2e_tester`; C0, T1, T2b, T5 → driver.
+Routing: T3, T6, T7, T8, T2a → `fast_worker`; T4 → `deep_reasoner`; T9a, T9b → `e2e_tester`; C0, T1, T2b, T5, T7b → driver.
 
 ---
 
@@ -147,14 +160,14 @@ Routing: T3, T6, T7, T8, T2a → `fast_worker`; T4 → `deep_reasoner`; T9a, T9b
 
 **Interfaces:**
 - Consumes: C0 `TextureStatus`; T3 `MaterialDef.tile/roughness/metalness`; the texture data contract.
-- Produces: `loadVoxelTextures(base: string, mode: 'on' | 'flat'): Promise<VoxelTextures>`; `interface VoxelTextures { albedo: DataArrayTexture; normal: DataArrayTexture; layers: string[]; dispose(): void }`; `setVoxelTextures(material: MeshStandardMaterial, tex: VoxelTextures | null): void`; `createVoxelMaterial(voxelSize: number, opts?: { texPos?: boolean })`. Hook `textures()` per C0. Load failure logs one `console.warn` (not error) and sets `state: 'failed'`.
+- Produces: `loadVoxelTextures(base: string, mode: 'on' | 'flat' | 'probe'): Promise<VoxelTextures>`; `faceFrame(axis: 0 | 1 | 2, sign: 1 | -1): { t: Vec3; b: Vec3 }` (the orientation table, also mirrored in GLSL); `interface VoxelTextures { albedo: DataArrayTexture; normal: DataArrayTexture; layers: string[]; dispose(): void }`; `setVoxelTextures(material: MeshStandardMaterial, tex: VoxelTextures | null): void`; `createVoxelMaterial(voxelSize: number, opts?: { texPos?: boolean })`. Hook `textures()` per C0. Load failure logs one `console.warn` (not error) and sets `state: 'failed'`.
 
-- [ ] **Step 1: Failing tests:** mesher colours have stride 4 and `colors[4k+3]` = material id on a two-material fixture; chunks repack keeps A; backdrop `mergeMeshes` keeps A; an island spawned at a known grid offset, then rotated: world-space vertex positions unchanged vs today and `texPos` equals source voxel world positions; its fracture pieces satisfy the same; manifest layers equal `MATERIALS.map(m => m.name)` (skip if T2 manifest absent); `setVoxelTextures(m, null)` leaves roughness 0.88, metalness 0, no env.
+- [ ] **Step 1: Failing tests:** `faceFrame` matches the orientation table and `cross(t, b)` equals the face normal for all six faces; mesher colours have stride 4 and `colors[4k+3]` = material id on a two-material fixture; chunks repack keeps A; backdrop `mergeMeshes` keeps A; an island spawned at a known grid offset, then rotated: world-space vertex positions unchanged vs today and `texPos` equals source voxel world positions; its fracture pieces satisfy the same; manifest layers equal `MATERIALS.map(m => m.name)` (skip if T2 manifest absent); `setVoxelTextures(m, null)` leaves roughness 0.88, metalness 0, no env.
 - [ ] **Step 2:** Run those files → FAIL.
 - [ ] **Step 3:** Implement buffers, backdrop, debris. → PASS.
 - [ ] **Step 4:** Implement decode worker, loader (`?tex=off|flat`, default on), shader per contract (existing per-voxel noise and edge darkening use the pattern position and are halved where a non-neutral layer is bound), PMREM env on bind, `textures()` hook. Textures load in parallel and never delay `ready`.
-- [ ] **Step 5:** Contract check in Chrome: postcard view (`?cam=` from `.handoff/look.mjs`), screenshots of `?tex=off` and `?tex=flat&env=0` (`env=0` is a debug switch for this check only, since binding also sets the environment); mean absolute pixel difference ≤ 2/255. Save both and the number to `.handoff/evidence/T4/`.
-- [ ] **Step 6:** `npm test && npm run typecheck`; `npx playwright test --grep "@MB-01|@MB-07|@MB-09"` → PASS.
+- [ ] **Step 5:** Contract checks in headed Chrome at the postcard view (`?cam=` from `.handoff/look.mjs`), each a mean absolute pixel difference ≤ 2/255: (a) `?tex=off` on this branch vs the same view on C0 (`864bf1d`); (b) `?tex=flat&neutral=1` vs `?tex=off`. Then `?tex=probe` screenshots of a +x, -x, +z, -z and top face of one building and of a rotated debris piece (fire a rocket via the hook, `advance(2)`). Save screenshots and numbers to `.handoff/evidence/T4/`; the driver reviews the probe shots.
+- [ ] **Step 6:** `npm test && npm run typecheck`; `VITE_TEX_MODE=flat npx playwright test --grep "@MB-01|@MB-07|@MB-09"` → PASS.
 
 ### Task 5: Visual tuning and user review (driver)
 
@@ -179,20 +192,23 @@ Routing: T3, T6, T7, T8, T2a → `fast_worker`; T4 → `deep_reasoner`; T9a, T9b
 - [ ] **Step 3:** Implement (simple primitive meshes for satchel, bombs, meteor, like the rocket). → PASS. `npm test && npm run typecheck` → PASS.
 - [ ] **Step 4:** Browser smoke via the hook: `useTool` each new tool at T1, `advance(5)`, `stats().destroyed` rises each time.
 
-### Task 7: Sounds for the new tools (paid)
+### Task 7: Sounds for the new tools (script by worker, spend by driver)
 
 **Files:**
-- Modify: `scripts/gen-audio.mjs` (prompt count from the JSON, not 14; `--only a,b`; `--ledger <abs path>`; `--max-calls <n>` checked against the ledger before every request, retries included; never overwrite an existing audio file), `scripts/audio-prompts.json`, `src/audio/audio.ts` (`SFX_NAMES`), `src/game/hook-wiring.ts`
+- Modify: `scripts/gen-audio.mjs` (prompt count from the JSON, not 14; `--only a,b`; `--ledger <path>` with the lock file beside the ledger, not in the worktree; `--max-calls <n>` checked against the ledger under the lock before every request, retries included; never overwrite an existing audio file), `scripts/audio-prompts.json`, `src/audio/audio.ts` (`SFX_NAMES`), `src/game/hook-wiring.ts`
 - Create: `public/audio/{satchel_throw,airstrike_whistle,cannon_fire,meteor_incoming,meteor_impact}.mp3`
 - Test: `tests/scripts/gen-audio.test.ts` (fake caller), `tests/audio/audio.test.ts`
 
 **Interfaces:**
 - Consumes: T6 `ToolEvent` (`throw` → satchel_throw, `release` → airstrike_whistle / meteor_incoming, `fire` → cannon_fire) and `onExplosion` (meteor → meteor_impact plus the usual explosion).
 
-- [ ] **Step 1: Failing tests:** with a fake caller, `--only` generates only named sounds, skips existing files, stops before the request that would exceed `--max-calls` (counting retries), and records each attempt's outcome; every name in `SFX_NAMES` has a file.
+- [ ] **Step 1: Failing tests:** with a fake caller, `--only` generates only named sounds, skips existing files, stops before the request that would exceed `--max-calls` (counting retries), records each attempt's outcome, and two concurrent runs sharing one ledger with one call left spend it once; every name in `SFX_NAMES` has a file (until T7b, the five new names are listed as pending in the test and the check is skipped for them only).
 - [ ] **Step 2:** Implement script changes; → PASS.
-- [ ] **Step 3:** `npm run gen-audio -- --only satchel_throw,airstrike_whistle,cannon_fire,meteor_incoming,meteor_impact --ledger <main repo>/.handoff/evidence/T7/spend.jsonl --max-calls 20`.
-- [ ] **Step 4:** Wire playback; `npm test && npm run typecheck` → PASS.
+- [ ] **Step 3:** Wire playback (a missing file logs once and plays nothing); `npm test && npm run typecheck` → PASS. No paid calls in this task.
+
+### Task 7b: Generate the sounds (driver, paid)
+
+- [ ] After T7 is integrated, from the main checkout: `npm run gen-audio -- --only satchel_throw,airstrike_whistle,cannon_fire,meteor_incoming,meteor_impact --ledger .handoff/evidence/T7/spend.jsonl --max-calls 20`; un-skip the five names in the audio test; user listens.
 
 ### Task 8: Controls help panel
 
@@ -217,14 +233,15 @@ Routing: T3, T6, T7, T8, T2a → `fast_worker`; T4 → `deep_reasoner`; T9a, T9b
 
 - [ ] New scenarios, IDs matching across the three files:
   - `@MB-10` Each of satchel, air strike, cannon, meteor, used through `useTool` at T1 after a fresh `reset()`, destroys voxels and raises the bill (per tool).
-  - `@MB-11` Cannon through a T1 leg: find the first and last solid cells along the shot line with `voxelAt` before firing; both read 0 right after the cannon's carve (before `advance`).
+  - `@MB-11` Cannon through a T1 leg at ring height (`legRing`), where one bore cannot fail the leg: find the first and last solid cells along the shot line with `voxelAt` before firing; after the carve reply both read 0, `stats().bodies` did not increase and `towerVoxels('T1')` dropped by less than 2,000 (so the removal is the bore, not a collapse).
   - `@MB-12` H toggles the controls panel during play; the state survives a reload; the panel lists arrow keys and C.
-  - `@MB-13` `textures().state === 'bound'` within 15 s of navigation start, zone + backdrop + debris materials bound, no console errors; with `/tex/` routed to 404 the game still reaches ready, `state === 'failed'`, a rocket still destroys voxels; three `reset()`s leave `gpuTextures` unchanged.
-  - `@MB-14` Real input: Click to play, press 3 → `tool() === 'satchel'`, wheel down → `'airstrike'`, Q → `'satchel'`, a left click throws a satchel that destroys voxels after `advance(5)`.
+  - `@MB-13` `textures().state === 'bound'` within 15 s of navigation start, `boundMaterials === 3`, no console errors; on that page three `reset()`s each leave `state === 'bound'` and `gpuTextures` unchanged; on a second page with `/tex/` routed to 404 the game still reaches ready, `state === 'failed'`, and a rocket still destroys voxels.
+  - `@MB-14` Real input: Click to play and wait until `document.pointerLockElement` is the canvas; press 3 → `tool() === 'satchel'`, wheel down → `'airstrike'`, Q → `'satchel'`; aim at ground about 10 m ahead (spawn camera set through `?cam=`), left click throws a satchel that destroys voxels after `advance(8)`.
   - MB-08 and MB-09: before the timing window, wait for `textures().state === 'bound'` and `framesSinceBound >= 60`. Thresholds unchanged.
 
 ### Task 9b: Acceptance gate (run)
 
 - [ ] On a clean checkout of the pinned `<sha1>`: `npm ci && npm run build`, served `version.json` commit equals `<sha1>`.
 - [ ] Full gate (incl. `@timing`) to its own output dir; then `--repeat-each 3 --grep "@MB-1[0-4]"` to a second output dir.
-- [ ] Verdict: raw Playwright JSON lists exactly MB-01..MB-09, MB-04b, MB-10..MB-14 (15 IDs), zero skipped, zero flaky, every one passed; `validate-verdict.py` PASS with the reviewed scenarios hash.
+- [ ] `npm run typecheck && npm test` on `<sha1>`.
+- [ ] Verdict: raw Playwright JSON of the full gate lists exactly MB-01..MB-09, MB-04b, MB-10..MB-14 (15 IDs), zero skipped, zero flaky, every one passed; the repeat run shows all 15 executions passed; `validate-verdict.py` PASS with the reviewed scenarios hash. The driver records its review of the executable assertions (not only the Gherkin) before pinning.

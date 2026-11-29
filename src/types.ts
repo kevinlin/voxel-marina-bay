@@ -103,10 +103,11 @@ export type Tower = 'T1' | 'T2' | 'T3';
 export type ToolId = 'rocket' | 'charge' | 'satchel' | 'airstrike' | 'cannon' | 'meteor';
 
 export interface TextureStatus {
+  /** 'bound': both arrays uploaded to the GPU and at least one voxel mesh drawn with them since. */
   state: 'off' | 'loading' | 'bound' | 'failed';
   layers: number; // layers in each bound array (0 until bound)
   boundMaterials: number; // voxel materials (zone, backdrop, debris) using the arrays
-  framesSinceBound: number;
+  framesSinceBound: number; // rendered frames after the first textured draw
   gpuTextures: number; // renderer.info.memory.textures, for leak checks across R
 }
 
