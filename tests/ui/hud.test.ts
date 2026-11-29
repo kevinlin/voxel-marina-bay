@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { BELT } from '../../src/game/belt';
 import { M, MATERIALS } from '../../src/voxel/materials';
 import { DamageTally, billFor, createHud, formatBill } from '../../src/ui/hud';
 import { FakeDocument, FakeElement } from './fake-dom';
@@ -102,5 +103,79 @@ describe('createHud', () => {
     expect(hud.destroyed).toBe(0);
     expect(text('hud-bill')).toBe('S$0');
     expect(text('hud-charges')).toContain('0');
+  });
+});
+
+describe('tool belt', () => {
+  const slots = (doc: FakeDocument) => {
+    const out: FakeElement[] = [];
+    doc.body.find((e) => { if (e.className.split(' ').includes('hud-slot')) out.push(e); return false; });
+    return out;
+  };
+  const setup = () => {
+    const doc = new FakeDocument();
+    const hud = createHud({ doc: doc as unknown as Document });
+    const hint = () => doc.body.find((e) => e.className.split(' ').includes('hud-hint')) as FakeElement;
+    const active = () => slots(doc).filter((s) => s.className.split(' ').includes('is-active'));
+    return { doc, hud, hint, active };
+  };
+
+  it('shows the six slots in key order, with the rocket marked at the start', () => {
+    const { doc, active } = setup();
+    expect(slots(doc).map((s) => s.textContent)).toEqual(BELT.map((b) => `${b.key} ${b.name}`));
+    expect(active()).toHaveLength(1);
+    expect(active()[0].textContent).toContain('Rocket');
+  });
+
+  it('setTool marks exactly the active slot and moves the mark', () => {
+    const { doc, hud, active } = setup();
+    for (const b of BELT) {
+      hud.setTool(b.id);
+      expect(active()).toHaveLength(1);
+      expect(active()[0].textContent).toContain(b.name);
+      expect(slots(doc).findIndex((s) => s === active()[0])).toBe(BELT.indexOf(b));
+    }
+  });
+
+  it('shows the tool\'s hint for 6 s after a switch, then clears it', () => {
+    vi.useFakeTimers();
+    try {
+      const { hud, hint } = setup();
+      expect(hint().textContent).toBe('');
+      hud.setTool('cannon');
+      expect(hint().textContent).toBe(BELT.find((b) => b.id === 'cannon')!.hint);
+      expect(hint().hidden).toBe(false);
+      vi.advanceTimersByTime(5900);
+      expect(hint().textContent).not.toBe('');
+      vi.advanceTimersByTime(200);
+      expect(hint().textContent).toBe('');
+      expect(hint().hidden).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a second switch restarts the 6 s and shows the new hint', () => {
+    vi.useFakeTimers();
+    try {
+      const { hud, hint } = setup();
+      hud.setTool('satchel');
+      vi.advanceTimersByTime(4000);
+      hud.setTool('meteor');
+      expect(hint().textContent).toBe(BELT.find((b) => b.id === 'meteor')!.hint);
+      vi.advanceTimersByTime(4000); // 8 s after the first switch, 4 s after the second
+      expect(hint().textContent).not.toBe('');
+      vi.advanceTimersByTime(2100);
+      expect(hint().textContent).toBe('');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the one-line label keeps naming the selected tool', () => {
+    const { hud, doc } = setup();
+    hud.setTool('airstrike');
+    const label = (doc.body.find((e) => e.className.split(' ').includes('hud-tool')) as FakeElement).textContent;
+    expect(label).toContain('Air strike');
   });
 });

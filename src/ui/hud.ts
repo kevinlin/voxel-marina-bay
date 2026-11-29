@@ -1,4 +1,6 @@
 import './styles.css';
+import { BELT } from '../game/belt';
+import type { ToolId } from '../types';
 import { M, MATERIALS } from '../voxel/materials';
 import { h } from './dom';
 
@@ -40,12 +42,17 @@ export class DamageTally {
   }
 }
 
-export type ToolName = 'rocket' | 'charge';
-const TOOL_LABEL: Record<ToolName, string> = { rocket: '1 · Rocket', charge: '2 · Cutting charge' };
+/** How long a tool's hint stays up after it is selected. */
+export const HINT_SECONDS = 6;
+const toolLabel = (id: ToolId): string => {
+  const b = BELT.find((x) => x.id === id)!;
+  return `${b.key} · ${b.name}`;
+};
 
 export interface Hud {
   readonly element: HTMLElement;
-  setTool(tool: ToolName): void;
+  /** Marks the tool's belt slot and shows its hint for HINT_SECONDS. */
+  setTool(tool: ToolId): void;
   setCharges(placed: number): void;
   /** Feed `CarveResult.byMaterial` for every carve (tool and impact). */
   addDamage(byMaterial: Record<number, number>): void;
@@ -69,13 +76,18 @@ export function createHud(opts: HudOptions = {}): Hud {
   const tally = new DamageTally();
 
   const crosshair = h(doc, 'div', { class: 'hud-crosshair', 'aria-hidden': 'true' });
-  const tool = h(doc, 'div', { class: 'hud-tool' }, TOOL_LABEL.rocket);
+  const tool = h(doc, 'div', { class: 'hud-tool' }, toolLabel('rocket'));
+  const slots = BELT.map((b) => h(doc, 'div', { class: b.id === 'rocket' ? 'hud-slot is-active' : 'hud-slot' }, h(doc, 'span', { class: 'hud-slot-key' }, b.key), ' ', b.name));
+  const hint = h(doc, 'div', { class: 'hud-hint', role: 'status' }, '');
+  hint.hidden = true;
+  const belt = h(doc, 'div', { class: 'hud-belt' }, hint, h(doc, 'div', { class: 'hud-slots' }, ...slots));
+  let hintTimer: ReturnType<typeof setTimeout> | undefined;
   const charges = h(doc, 'div', { class: 'hud-charges' }, 'Charges placed: 0');
   const voxels = h(doc, 'div', { class: 'hud-voxels' }, 'Voxels destroyed: 0');
   const bill = h(doc, 'div', { class: 'hud-bill' }, formatBill(0));
   const billBox = h(doc, 'div', { class: 'hud-billbox' }, h(doc, 'span', { class: 'hud-bill-label' }, 'Damage bill'), bill);
   const panel = h(doc, 'div', { class: 'hud-panel' }, tool, charges, voxels, billBox);
-  const root = h(doc, 'div', { class: 'hud' }, crosshair, panel);
+  const root = h(doc, 'div', { class: 'hud' }, crosshair, panel, belt);
   parent.append(root);
 
   const render = () => {
@@ -86,7 +98,15 @@ export function createHud(opts: HudOptions = {}): Hud {
   return {
     element: root,
     setTool(t) {
-      tool.textContent = TOOL_LABEL[t];
+      tool.textContent = toolLabel(t);
+      BELT.forEach((b, i) => { slots[i].className = b.id === t ? 'hud-slot is-active' : 'hud-slot'; });
+      hint.textContent = BELT.find((b) => b.id === t)!.hint;
+      hint.hidden = false;
+      clearTimeout(hintTimer);
+      hintTimer = setTimeout(() => {
+        hint.textContent = '';
+        hint.hidden = true;
+      }, HINT_SECONDS * 1000);
     },
     setCharges(n) {
       charges.textContent = `Charges placed: ${group(n)}`;
@@ -107,6 +127,7 @@ export function createHud(opts: HudOptions = {}): Hud {
       render();
     },
     dispose() {
+      clearTimeout(hintTimer);
       root.remove();
     },
   };

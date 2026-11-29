@@ -2,10 +2,10 @@ import * as THREE from 'three';
 import { LEVELS } from '../config';
 import { project } from '../geo/project';
 import { mbs } from '../landmarks/mbs';
-import type { CarveShape, Footprint, MarinaTestHook, Tower, Vec2, Vec3 } from '../types';
+import type { CarveShape, Footprint, MarinaTestHook, Tower, ToolId, Vec2, Vec3 } from '../types';
 import { M, MATERIALS } from '../voxel/materials';
 import type { SparseGrid } from '../voxel/grid';
-import { BackdropIndex, raycastWorld } from './raycast';
+import { BackdropIndex, raycastGrid, raycastWorld } from './raycast';
 
 /**
  * The slice of the sim client the tools need. `SimClient` (src/sim/client.ts) satisfies it structurally.
@@ -32,8 +32,42 @@ export const MAX_CHARGES = 24;
 /** How far the crosshair reaches when sticking a charge on a surface. */
 export const PLACE_REACH = 80;
 
+/** The new tools' numbers (docs/specs/plan_textures-weapons-help.md, "Tool semantics (T6)"). Metres and seconds. */
+export const SATCHEL = {
+  speed: 25, // m/s, thrown with gravity
+  fuse: 3.5, // s, starts when it lands
+  radius: 6, // blast sphere
+} as const;
+export const AIRSTRIKE = {
+  delay: 2, // s from the mark to the first hit
+  bombs: 3,
+  spacing: 15, // m between bombs, horizontally, away from the player
+  interval: 0.4, // s between hits; also how long a bomb takes to fall, so a release comes this long before its hit
+  radius: 8,
+  dropHeight: 150, // m above the target a bomb is released
+} as const;
+export const CANNON = {
+  radius: 1.2, // spheres along the shot
+  step: 1, // m between spheres
+  budget: 600, // spent as MATERIALS[m].strength per solid voxel crossed
+  range: 2500,
+} as const;
+export const METEOR = {
+  height: 400, // m above the mark it starts
+  fall: 3, // s from the mark to the hit
+  radius: 12,
+  boreDepth: 20, // m of shaft straight down from the mark
+  boreRadius: 3,
+} as const;
+
+const GRAVITY = 9.81;
+/** A cannon shot ends once it has been in air this long (a hollow member has gaps; another building is another shot). */
+const CANNON_GAP = 12;
+const SATCHEL_MAX_AGE = 30; // s in flight before a satchel that found nothing is dropped
+const EPS = 1e-9;
+
 export interface ExplosionEvent {
-  kind: 'rocket' | 'charge';
+  kind: ToolId;
   p: Vec3;
   n: Vec3;
   backdrop: boolean;
@@ -54,6 +88,14 @@ export interface RocketResult {
 /** A tower row's local frame: world = origin + rotY-rotated local (VoxelWriter / three.js rotation.y convention). */
 export interface Frame { origin: Vec2; rotY: number }
 
+/** What a new tool just did, for sounds and effects. Rocket and cutting charge do not emit these. */
+export interface ToolEvent {
+  /** throw: a satchel leaves the hand. mark: a strike or meteor is called in. release: a bomb or the meteor starts falling. fire: the cannon shoots. */
+  kind: 'throw' | 'mark' | 'release' | 'fire';
+  tool: ToolId;
+  p: Vec3;
+}
+
 export interface ToolsOptions {
   sim: ToolSim;
   /** Static backdrop for rocket hits outside the zone. Pass only footprints the backdrop actually draws. */
@@ -67,6 +109,7 @@ export interface ToolsOptions {
   /** Visible rockets and charges are added here when given. */
   scene?: THREE.Object3D;
   onExplosion?(e: ExplosionEvent): void;
+  onToolEvent?(e: ToolEvent): void;
   /** A carve request failed (worker error). Default: console.error. */
   onError?(err: unknown): void;
 }
@@ -347,20 +390,71 @@ export function mbsTowerFootprints(footprints: Footprint[]): Record<Tower, Vec2[
   return out as Record<Tower, Vec2[]>;
 }
 
+// ---- cannon ----------------------------------------------------------------------------------------------------------
+
+/**
+ * Spheres (r CANNON.radius, every CANNON.step metres) along a cannon shot from `from` along `dir`. The shot starts at the
+ * first solid voxel and spends `budget` as `strength` per voxel crossed (the step is a few voxels long, so each sample
+ * pays for the ones it stands for). It ends inside the voxel that spends the last of it, or, once it is out in air,
+ * one sphere past the far face (so the far skin is cut clean) and then after CANNON_GAP metres of air.
+ */
+export function cannonPath(grid: SparseGrid, from: Vec3, dir: Vec3, budget: number): CarveShape[] {
+  const len = Math.hypot(dir[0], dir[1], dir[2]);
+  if (!(len > 0) || !from.every(Number.isFinite)) return [];
+  const d: Vec3 = [dir[0] / len, dir[1] / len, dir[2] / len];
+  const first = raycastGrid(grid, from, d, CANNON.range);
+  if (!first) return [];
+  const perSample = CANNON.step / grid.voxelSize;
+  const shapes: CarveShape[] = [];
+  let left = budget, air = 0, wasSolid = false;
+  for (let t = first.distance + 1e-3; t <= CANNON.range; t += CANNON.step) {
+    const c: Vec3 = [from[0] + d[0] * t, from[1] + d[1] * t, from[2] + d[2] * t];
+    const m = grid.get(...grid.toVoxel(c));
+    if (m !== 0) {
+      shapes.push({ kind: 'sphere', c, r: CANNON.radius });
+      left -= MATERIALS[m].strength * perSample;
+      air = 0;
+      wasSolid = true;
+      if (left <= 0) break;
+    } else {
+      if (wasSolid) { shapes.push({ kind: 'sphere', c, r: CANNON.radius }); wasSolid = false; }
+      air += CANNON.step;
+      if (air > CANNON_GAP) break;
+    }
+  }
+  return shapes;
+}
+
 // ---- the tools -----------------------------------------------------------------------------------------------------
 
 interface Rocket { pos: Vec3; dir: Vec3; travelled: number; mesh?: THREE.Object3D }
+/** `landed`: stuck at `pos` on a surface with outward normal `n`; until then it is flying with velocity `vel`. */
+interface Satchel { pos: Vec3; vel: Vec3; age: number; landed: boolean; n: Vec3; backdrop: boolean; fuseAt: number; mesh?: THREE.Object3D }
+/** Something that happens when the tools' clock reaches `at` (sim seconds, advanced only by update()). */
+interface Timed { at: number; run(): void }
+/** A bomb or meteor falling for show, from `a` at `t0` to `b` at `t1`. */
+interface Fall { mesh: THREE.Object3D; a: Vec3; b: Vec3; t0: number; t1: number }
 
 const rocketGeo = new THREE.CylinderGeometry(0.08, 0.1, 0.9, 8).rotateX(Math.PI / 2);
 const rocketMat = new THREE.MeshBasicMaterial({ color: 0xffb347 });
 const chargeGeo = new THREE.BoxGeometry(0.5, 0.35, 0.14);
 const chargeMat = new THREE.MeshBasicMaterial({ color: 0xd8342c });
+const satchelGeo = new THREE.BoxGeometry(0.4, 0.3, 0.3);
+const satchelMat = new THREE.MeshBasicMaterial({ color: 0x4f6b3a });
+const bombGeo = new THREE.CylinderGeometry(0.25, 0.25, 1.4, 8);
+const bombMat = new THREE.MeshBasicMaterial({ color: 0x2b2f36 });
+const meteorGeo = new THREE.IcosahedronGeometry(3, 1);
+const meteorMat = new THREE.MeshBasicMaterial({ color: 0xff6a2a });
 
 export class Tools {
   private readonly sim: ToolSim;
   private readonly opts: ToolsOptions;
   private placed: (Charge & { mesh?: THREE.Object3D })[] = [];
   private rockets: Rocket[] = [];
+  private satchels: Satchel[] = [];
+  private timed: Timed[] = [];
+  private falls: Fall[] = [];
+  private clock = 0;
   private blasts = 0;
   private last: { backdrop: boolean; p: Vec3 } | null = null;
 
@@ -373,6 +467,9 @@ export class Tools {
   rocketsInFlight(): number { return this.rockets.length; }
   explosions(): number { return this.blasts; }
   lastHit(): { backdrop: boolean; p: Vec3 } | null { return this.last; }
+  /** Satchels in the air or stuck, and those stuck (their fuse is running). */
+  satchelsLive(): number { return this.satchels.length; }
+  satchelsLanded(): number { return this.satchels.filter((s) => s.landed).length; }
 
   /** Sticks a charge at p along outward normal n; its slot depth is computed from the grid now. False when 24 are already live or the arguments are not finite. */
   placeCharge(p: Vec3, n: Vec3): boolean {
@@ -393,10 +490,17 @@ export class Tools {
   }
 
   /**
-   * Fires every live charge as one slot batch (one `carve` call). Resolves to the carve result, or null when there was
-   * nothing to fire or the request failed (reported through onError).
+   * G: fires every live charge as one slot batch (cause 'charge'), then every live satchel as one sphere batch (cause
+   * 'rocket'). Resolves to the first carve's result, or null when there was nothing to fire or the requests failed
+   * (reported through onError).
    */
   detonate(): Promise<unknown> {
+    const charges = this.detonateCharges();
+    const satchels = this.fireSatchels(this.satchels.splice(0));
+    return Promise.all([charges, satchels]).then(([a, b]) => a ?? b);
+  }
+
+  private detonateCharges(): Promise<unknown> {
     if (this.placed.length === 0) return Promise.resolve(null);
     const fired = this.placed;
     this.placed = [];
@@ -432,6 +536,14 @@ export class Tools {
 
   /** Advances projectiles. Each frame's flight segment is ray-cast, so a rocket cannot skip through a thin wall. */
   update(dt: number): void {
+    this.clock += dt;
+    this.updateRockets(dt);
+    this.updateSatchels(dt);
+    this.runTimed();
+    this.updateFalls();
+  }
+
+  private updateRockets(dt: number): void {
     const keep: Rocket[] = [];
     for (const r of this.rockets) {
       const seg = ROCKET.speed * dt;
@@ -450,11 +562,23 @@ export class Tools {
     this.rockets = keep;
   }
 
-  /** Left click: launch a rocket, or stick a charge on the surface under the crosshair. False when nothing happened. */
-  use(tool: 'rocket' | 'charge', from: Vec3, dir: Vec3): boolean {
+  /**
+   * Left click with `tool`. False when nothing happened: no surface under the crosshair for a charge, nothing in range
+   * for a mark or a shot (sky), or arguments that are not a finite point and a direction.
+   */
+  use(tool: ToolId, from: Vec3, dir: Vec3): boolean {
     if (tool === 'rocket') {
       this.launchRocket(from, dir);
       return true;
+    }
+    if (tool !== 'charge') {
+      if (!from.every(Number.isFinite) || !dir.every(Number.isFinite) || Math.hypot(dir[0], dir[1], dir[2]) === 0) return false;
+      switch (tool) {
+        case 'satchel': return this.throwSatchel(from, dir);
+        case 'airstrike': return this.callAirstrike(from, dir);
+        case 'cannon': return this.fireCannon(from, dir);
+        case 'meteor': return this.callMeteor(from, dir);
+      }
     }
     const hit = raycastWorld(this.sim.mirror, this.opts.backdrop ?? null, from, dir, PLACE_REACH);
     if (!hit || hit.backdrop) return false;
@@ -475,8 +599,179 @@ export class Tools {
   reset(): void {
     for (const c of this.placed) c.mesh?.removeFromParent();
     for (const r of this.rockets) r.mesh?.removeFromParent();
+    for (const s of this.satchels) s.mesh?.removeFromParent();
+    for (const f of this.falls) f.mesh.removeFromParent();
     this.placed = [];
     this.rockets = [];
+    this.satchels = [];
+    this.timed = [];
+    this.falls = [];
+  }
+
+  // ---- satchel, air strike, cannon, meteor -----------------------------------------------------------------------
+
+  private emit(kind: ToolEvent['kind'], tool: ToolId, p: Vec3): void {
+    this.opts.onToolEvent?.({ kind, tool, p: [p[0], p[1], p[2]] });
+  }
+
+  /** The surface under the crosshair, at rocket range, in the zone or the backdrop. Null on the sky. */
+  private mark(from: Vec3, dir: Vec3) {
+    return raycastWorld(this.sim.mirror, this.opts.backdrop ?? null, from, dir, ROCKET.range);
+  }
+
+  private after(delay: number, run: () => void): void {
+    this.timed.push({ at: this.clock + delay, run });
+  }
+
+  private fall(mesh: THREE.Object3D | undefined, a: Vec3, b: Vec3, seconds: number): void {
+    if (!mesh) return;
+    mesh.position.set(...a);
+    this.opts.scene?.add(mesh);
+    this.falls.push({ mesh, a, b, t0: this.clock, t1: this.clock + seconds });
+  }
+
+  private runTimed(): void {
+    for (;;) {
+      let next = -1;
+      for (let i = 0; i < this.timed.length; i++) {
+        if (this.timed[i].at <= this.clock + EPS && (next < 0 || this.timed[i].at < this.timed[next].at)) next = i;
+      }
+      if (next < 0) return;
+      const [item] = this.timed.splice(next, 1);
+      item.run(); // may queue more
+    }
+  }
+
+  private updateFalls(): void {
+    const keep: Fall[] = [];
+    for (const f of this.falls) {
+      const k = Math.min(1, Math.max(0, (this.clock - f.t0) / (f.t1 - f.t0)));
+      if (this.clock + EPS >= f.t1) { f.mesh.removeFromParent(); continue; }
+      f.mesh.position.set(f.a[0] + (f.b[0] - f.a[0]) * k, f.a[1] + (f.b[1] - f.a[1]) * k, f.a[2] + (f.b[2] - f.a[2]) * k);
+      keep.push(f);
+    }
+    this.falls = keep;
+  }
+
+  /** The blast of a new tool: event, counter, and (zone only) one carve batch of `spheres` with cause 'rocket'. */
+  private blast(kind: ToolId, p: Vec3, n: Vec3, backdrop: boolean, radius: number, spheres: { c: Vec3; r: number }[]): Promise<unknown> | null {
+    this.last = { backdrop, p: [p[0], p[1], p[2]] };
+    this.blasts++;
+    this.opts.onExplosion?.({ kind, p, n, backdrop, radius });
+    if (backdrop || spheres.length === 0) return null;
+    return this.carve(spheres.map((s) => ({ kind: 'sphere', c: s.c, r: s.r })), 'rocket');
+  }
+
+  private inset(p: Vec3, n: Vec3): Vec3 {
+    return [p[0] - n[0] * ROCKET.inset, p[1] - n[1] * ROCKET.inset, p[2] - n[2] * ROCKET.inset];
+  }
+
+  private throwSatchel(from: Vec3, dir: Vec3): boolean {
+    const len = Math.hypot(dir[0], dir[1], dir[2]);
+    const s: Satchel = {
+      pos: [from[0], from[1], from[2]],
+      vel: [(dir[0] / len) * SATCHEL.speed, (dir[1] / len) * SATCHEL.speed, (dir[2] / len) * SATCHEL.speed],
+      age: 0, landed: false, n: [0, 1, 0], backdrop: false, fuseAt: Infinity,
+    };
+    if (this.opts.scene) {
+      s.mesh = new THREE.Mesh(satchelGeo, satchelMat);
+      s.mesh.position.set(...s.pos);
+      this.opts.scene.add(s.mesh);
+    }
+    this.satchels.push(s);
+    this.emit('throw', 'satchel', from);
+    return true;
+  }
+
+  private updateSatchels(dt: number): void {
+    const keep: Satchel[] = [];
+    const due: Satchel[] = [];
+    for (const s of this.satchels) {
+      if (!s.landed) {
+        s.vel[1] -= GRAVITY * dt;
+        const seg = Math.hypot(s.vel[0], s.vel[1], s.vel[2]) * dt;
+        const hit = seg > 0 ? raycastWorld(this.sim.mirror, this.opts.backdrop ?? null, s.pos, s.vel, seg) : null;
+        if (hit) {
+          s.landed = true;
+          s.pos = [hit.point[0], hit.point[1], hit.point[2]];
+          s.n = [hit.normal[0], hit.normal[1], hit.normal[2]];
+          s.backdrop = hit.backdrop;
+          s.fuseAt = this.clock + SATCHEL.fuse;
+          s.mesh?.position.set(s.pos[0] + s.n[0] * 0.1, s.pos[1] + s.n[1] * 0.1, s.pos[2] + s.n[2] * 0.1);
+        } else {
+          s.pos = [s.pos[0] + s.vel[0] * dt, s.pos[1] + s.vel[1] * dt, s.pos[2] + s.vel[2] * dt];
+          s.age += dt;
+          if (s.pos[1] < LEVELS.bayFloor - 5 || s.age > SATCHEL_MAX_AGE) { s.mesh?.removeFromParent(); continue; }
+          s.mesh?.position.set(...s.pos);
+        }
+      }
+      if (s.landed && this.clock + EPS >= s.fuseAt) due.push(s);
+      else keep.push(s);
+    }
+    this.satchels = keep;
+    for (const s of due) void this.fireSatchels([s]);
+  }
+
+  /** One sphere per satchel, one carve batch for the lot. Satchels still in the air blow where they are. */
+  private fireSatchels(list: Satchel[]): Promise<unknown> {
+    if (list.length === 0) return Promise.resolve(null);
+    const spheres: { c: Vec3; r: number }[] = [];
+    let carved = false;
+    for (const s of list) {
+      s.mesh?.removeFromParent();
+      const c = s.landed ? this.inset(s.pos, s.n) : s.pos;
+      this.blast('satchel', s.pos, s.n, s.backdrop, SATCHEL.radius, []);
+      if (!s.backdrop) { spheres.push({ c, r: SATCHEL.radius }); carved = true; }
+    }
+    return carved ? this.carve(spheres.map((s) => ({ kind: 'sphere', c: s.c, r: s.r })), 'rocket') : Promise.resolve(null);
+  }
+
+  private callAirstrike(from: Vec3, dir: Vec3): boolean {
+    const hit = this.mark(from, dir);
+    if (!hit) return false;
+    this.emit('mark', 'airstrike', hit.point);
+    const base = this.inset(hit.point, hit.normal);
+    const h = Math.hypot(dir[0], dir[2]);
+    const away: [number, number] = h > 1e-6 ? [dir[0] / h, dir[2] / h] : [0, -1];
+    for (let i = 0; i < AIRSTRIKE.bombs; i++) {
+      const hitIn = AIRSTRIKE.delay + i * AIRSTRIKE.interval;
+      const c: Vec3 = [base[0] + away[0] * AIRSTRIKE.spacing * i, base[1], base[2] + away[1] * AIRSTRIKE.spacing * i];
+      const top: Vec3 = [c[0], c[1] + AIRSTRIKE.dropHeight, c[2]];
+      this.after(hitIn - AIRSTRIKE.interval, () => {
+        this.emit('release', 'airstrike', top);
+        this.fall(this.opts.scene ? new THREE.Mesh(bombGeo, bombMat) : undefined, top, c, AIRSTRIKE.interval);
+      });
+      this.after(hitIn, () => void this.blast('airstrike', c, [0, 1, 0], hit.backdrop, AIRSTRIKE.radius, [{ c, r: AIRSTRIKE.radius }]));
+    }
+    return true;
+  }
+
+  private callMeteor(from: Vec3, dir: Vec3): boolean {
+    const hit = this.mark(from, dir);
+    if (!hit) return false;
+    this.emit('mark', 'meteor', hit.point);
+    const c = this.inset(hit.point, hit.normal);
+    const top: Vec3 = [c[0], c[1] + METEOR.height, c[2]];
+    this.emit('release', 'meteor', top);
+    this.fall(this.opts.scene ? new THREE.Mesh(meteorGeo, meteorMat) : undefined, top, c, METEOR.fall);
+    const spheres: { c: Vec3; r: number }[] = [{ c, r: METEOR.radius }];
+    // a shaft straight down, a sphere every boreRadius, the last one exactly boreDepth below the mark
+    for (let d = METEOR.boreRadius; d < METEOR.boreDepth + 1e-9; d += METEOR.boreRadius) spheres.push({ c: [c[0], c[1] - d, c[2]], r: METEOR.boreRadius });
+    if (METEOR.boreDepth % METEOR.boreRadius !== 0) spheres.push({ c: [c[0], c[1] - METEOR.boreDepth, c[2]], r: METEOR.boreRadius });
+    this.after(METEOR.fall, () => void this.blast('meteor', c, hit.normal, hit.backdrop, METEOR.radius, spheres));
+    return true;
+  }
+
+  private fireCannon(from: Vec3, dir: Vec3): boolean {
+    const hit = this.mark(from, dir);
+    if (!hit) return false;
+    this.emit('fire', 'cannon', from);
+    const shapes = hit.backdrop ? [] : cannonPath(this.sim.mirror, from, dir, CANNON.budget);
+    this.last = { backdrop: hit.backdrop, p: [hit.point[0], hit.point[1], hit.point[2]] };
+    this.blasts++;
+    this.opts.onExplosion?.({ kind: 'cannon', p: hit.point, n: hit.normal, backdrop: hit.backdrop, radius: CANNON.radius });
+    if (shapes.length > 0) void this.carve(shapes, 'charge');
+    return true;
   }
 
   private explodeRocket(backdrop: boolean, p: Vec3, n: Vec3): RocketResult {
