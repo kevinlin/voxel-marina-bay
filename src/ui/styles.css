@@ -127,6 +127,47 @@
   box-shadow: 0 0 0 1px var(--ui-accent);
 }
 
+/* controls help: top-right, opposite the stats panel; H toggles it (pointer lock makes it unclickable in play) */
+.controls-panel {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 1;
+  max-width: min(19rem, 46vw);
+  max-height: calc(100vh - 32px);
+  overflow: hidden;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgb(11 18 32 / 0.86);
+  color: var(--ui-ink);
+  font: 0.8rem/1.35 var(--ui-font);
+  pointer-events: none;
+  user-select: none;
+}
+.controls-panel summary {
+  font-weight: 700;
+  color: var(--ui-accent);
+  cursor: default;
+}
+.controls-list {
+  display: grid;
+  gap: 2px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.controls-list kbd {
+  display: inline-block;
+  min-width: 1.6em;
+  margin-right: 6px;
+  padding: 0 6px;
+  border: 1px solid rgb(255 255 255 / 0.3);
+  border-radius: 4px;
+  background: rgb(255 255 255 / 0.08);
+  font: 600 0.75rem ui-monospace, monospace;
+  text-align: center;
+}
+
 /* ---------- Start screen (native <dialog>, opened with showModal()) ---------- */
 dialog.start-screen {
   padding: 0;
