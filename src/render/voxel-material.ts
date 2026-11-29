@@ -177,6 +177,13 @@ float voxHash( vec3 p3 ) {
 #endif`,
       )
       .replace(
+        '#include <lights_fragment_maps>',
+        /* glsl */ `#include <lights_fragment_maps>
+// The sky environment is for reflections only: the hemisphere light already gives the diffuse fill, and the Sky
+// shader's raw HDR radiance as diffuse light washes every surface out.
+iblIrradiance = vec3( 0.0 );`,
+      )
+      .replace(
         '#include <normal_fragment_maps>',
         /* glsl */ `#include <normal_fragment_maps>
 #ifdef VOXEL_TEXTURES

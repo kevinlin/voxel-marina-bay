@@ -33,15 +33,15 @@ describe('PBR table fields', () => {
     expect(m.metalness).toBeLessThanOrEqual(1);
   });
 
-  it('starts from the agreed per-material values', () => {
+  it('holds the tuned per-material values (T5)', () => {
     const tile: Record<string, number> = {
       Concrete: 4, Steel: 2, Glass: 3, Frame: 2, Stone: 2, White: 3, Foliage: 2, Paving: 2, Roof: 4, Trunk: 2, Soil: 4, Anchor: 4,
       MbsGlass: 6.4, SkyPark: 6, ArtSkin: 6, EspFin: 3, HelixSteel: 2, Supertree: 4, Air: 1,
     };
     const rough: Record<string, number> = {
-      Glass: 0.08, MbsGlass: 0.08, Steel: 0.35, HelixSteel: 0.35, Frame: 0.45, EspFin: 0.4, SkyPark: 0.5, ArtSkin: 0.55,
+      Glass: 0.08, MbsGlass: 0.08, Steel: 0.5, HelixSteel: 0.35, Frame: 0.5, EspFin: 0.4, SkyPark: 0.5, ArtSkin: 0.55,
     };
-    const metal: Record<string, number> = { Steel: 0.9, HelixSteel: 0.9, Frame: 0.6, EspFin: 0.8, SkyPark: 0.3 };
+    const metal: Record<string, number> = { Steel: 0.25, HelixSteel: 0.9, Frame: 0.3, EspFin: 0.8, SkyPark: 0.3 };
     for (const m of MATERIALS) {
       expect(m.tile, `${m.name} tile`).toBe(tile[m.name]);
       expect(m.roughness, `${m.name} roughness`).toBe(rough[m.name] ?? 0.88);

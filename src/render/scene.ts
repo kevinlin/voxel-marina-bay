@@ -10,7 +10,7 @@ import {
   Vector3,
   WebGLRenderer,
 } from 'three';
-import type { Material, WebGLRenderTarget } from 'three';
+import type { Material, Texture, WebGLRenderTarget } from 'three';
 import { CSM } from 'three/addons/csm/CSM.js';
 import { Sky } from 'three/addons/objects/Sky.js';
 import type { Ground } from './ground';
@@ -34,8 +34,8 @@ export interface SceneKit {
   quality: Quality;
   /** Make a material receive CSM sun shadows (composes with an existing onBeforeCompile, e.g. the voxel material). */
   useShadows(material: Material): void;
-  /** Generate and bind the fixed sky's environment when the voxel textures arrive. */
-  enableSkyEnvironment(): void;
+  /** The fixed sky as a PMREM environment map, generated once on first call (for voxel reflections only). */
+  skyEnvironment(): Texture;
   /** Add the ground group, wire its materials into CSM, and drive its water each frame. */
   attachGround(ground: Ground): void;
   /** Per frame, before render: advances water and adapts render scale. dt in seconds. */
@@ -139,7 +139,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneKit {
     csm,
     quality,
     useShadows,
-    enableSkyEnvironment() {
+    skyEnvironment() {
       if (!environment) {
         const skyScene = new Scene();
         skyScene.add(sky.clone());
@@ -150,7 +150,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneKit {
           generator.dispose();
         }
       }
-      scene.environment = environment.texture;
+      return environment.texture;
     },
     attachGround,
     update(dt) {

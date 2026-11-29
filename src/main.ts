@@ -86,10 +86,11 @@ async function main() {
       try {
         kit.renderer.initTexture(tex.albedo);
         kit.renderer.initTexture(tex.normal);
-        if (!neutral) kit.enableSkyEnvironment();
+        const env = neutral ? null : kit.skyEnvironment();
         for (const material of voxelMaterials) {
           if (neutral) material.defines!.VOXEL_NEUTRAL = 1;
           setVoxelTextures(material, tex);
+          material.envMap = env; // voxels only: ground and water keep their own lighting
         }
       } catch (error) {
         tex.dispose();
@@ -110,7 +111,6 @@ async function main() {
         };
       };
     }).catch((error) => {
-      kit.scene.environment = null;
       for (const material of voxelMaterials) setVoxelTextures(material, null);
       textureStatus.state = 'failed';
       console.warn('[marina] voxel textures unavailable', error);
