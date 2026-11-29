@@ -186,7 +186,7 @@ describe('ArtScience Museum', () => {
 
   it('is white and sits on an anchored base', () => {
     expect(g.count((m) => m === M.Anchor)).toBeGreaterThan(0);
-    expect(g.count((m) => m === M.White)).toBeGreaterThan(g.count() * 0.4);
+    expect(g.count((m) => m === M.ArtSkin)).toBeGreaterThan(g.count() * 0.4);
   });
 
   it('stays inside the OSM footprint (+3 m) and nothing floats free of the anchor', () => {
@@ -350,7 +350,7 @@ describe('Helix Bridge', () => {
   it('is a double helix of steel: the upper strand changes side at least 8 times', () => {
     const sum = new Map<number, { z: number; n: number }>();
     eachVoxel(g, (ix, iy, iz, m) => {
-      if (m !== M.Steel || yOf(g, iy) < 6.5) return;
+      if (m !== M.HelixSteel || yOf(g, iy) < 6.5) return;
       const e = sum.get(ix) ?? { z: 0, n: 0 };
       e.z += zOf(g, iz);
       e.n++;

@@ -30,7 +30,7 @@ function strandPoint(x: number, phase: number): [number, number, number] {
 
 function build(w: VoxelWriter): void {
   // deck: steel girder layer, paved walking surface
-  w.box([-HALF, DECK_Y, -DECK_W], [HALF, DECK_Y + 0.5, DECK_W], M.Steel);
+  w.box([-HALF, DECK_Y, -DECK_W], [HALF, DECK_Y + 0.5, DECK_W], M.HelixSteel);
   w.box([-HALF, DECK_Y + 0.5, -DECK_W], [HALF, DECK_Y + 1, DECK_W], M.Paving);
 
   // both landings are on the ground: anchor strip under the deck
@@ -51,7 +51,7 @@ function build(w: VoxelWriter): void {
     let prev = strandPoint(STRAND.x0, phase);
     for (let x = STRAND.x0 + 1; x <= STRAND.x1; x++) {
       const next = strandPoint(x, phase);
-      w.tube(prev, next, STRAND.tube, M.Steel);
+      w.tube(prev, next, STRAND.tube, M.HelixSteel);
       prev = next;
     }
   }
@@ -59,7 +59,7 @@ function build(w: VoxelWriter): void {
   // end posts carry the strand that is up in the air at each end down to the deck edge
   for (const x of [STRAND.x0, STRAND.x1]) {
     const top = strandPoint(x, Math.PI);
-    w.tube(top, [top[0], DECK_Y + 1, top[2]], 0.5, M.Steel);
+    w.tube(top, [top[0], DECK_Y + 1, top[2]], 0.5, M.HelixSteel);
   }
 
   // cross-ties between the strands where they lie level (like base pairs), 2.5 m above the walkway
@@ -67,7 +67,7 @@ function build(w: VoxelWriter): void {
   const first = STRAND.x0 - (Math.asin((DECK_Y + 0.5 - STRAND.yc) / STRAND.r) * STRAND.pitch) / (2 * Math.PI);
   for (let x = first; x <= STRAND.x1; x += half) {
     if (x < STRAND.x0) continue;
-    w.tube([x, STRAND.yc, -STRAND.r], [x, STRAND.yc, STRAND.r], 0.5, M.Steel);
+    w.tube([x, STRAND.yc, -STRAND.r], [x, STRAND.yc, STRAND.r], 0.5, M.HelixSteel);
   }
 }
 

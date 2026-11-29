@@ -75,7 +75,7 @@ function finger(w: VoxelWriter, azDeg: number, top: number): void {
     // hollow shell, closed at the tip, open at the base (inside the base)
     const ia = a - WALL, ib = b - WALL;
     const hollow = s < len - WALL && (q / ia) ** 2 + (n / ib) ** 2 < 1;
-    return hollow ? 0 : M.White;
+    return hollow ? 0 : M.ArtSkin;
   });
 }
 
@@ -84,14 +84,14 @@ function build(w: VoxelWriter): void {
   // base: anchor footing, floor slab, white walls, roof slab
   w.prism(BASE_OUTLINE, land - 0.5, land, M.Anchor);
   w.prism(BASE_OUTLINE, land, land + 1, M.Concrete);
-  w.prism(BASE_OUTLINE, land + 1, BASE_TOP - 1, M.White, { shell: 1.5 });
+  w.prism(BASE_OUTLINE, land + 1, BASE_TOP - 1, M.ArtSkin, { shell: 1.5 });
   w.prism(BASE_OUTLINE, BASE_TOP - 1, BASE_TOP, M.Concrete);
 
   // central bowl: a hemispherical white shell resting on the roof slab
   const { y: by, r, wall } = BOWL;
   w.fill([-r, BASE_TOP - 0.5, -r], [r, by + 0.5, r], (p) => {
     const d = Math.hypot(p[0], p[1] - by, p[2]);
-    return p[1] <= by && d <= r && d > r - wall ? M.White : 0;
+    return p[1] <= by && d <= r && d > r - wall ? M.ArtSkin : 0;
   });
 
   for (const [az, top] of FINGERS) finger(w, az, top);
