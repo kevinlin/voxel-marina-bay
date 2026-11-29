@@ -159,7 +159,7 @@ function stand(y: number, r: number, a: number): number {
   const facadeTop = Math.floor(DECK + 33 * s);
   if (r >= R_ROOF_IN && r < R_ROOF_OUT) {
     const base = facadeTop - (R_ROOF_OUT - r) * 0.18;
-    if (y >= base && y < base + 2) return M.Frame; // ring roof, rising towards the facade
+    if (y >= base && y < base + 2) return M.SkyPark; // ring roof: white painted metal, as in the WOHA renders
   }
   const k = Math.round(a / WALL_STEP);
   const dd = Math.abs(a - k * WALL_STEP) * DEG * r; // metres to the nearest radial wall

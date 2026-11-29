@@ -525,9 +525,9 @@ describe('NS Square', () => {
   });
 
   it('has the ring roof over the upper tier, glass atrium roofs, roof gardens and a glass pool on columns', () => {
-    const roof = g.bounds(isMat(M.Frame))!;
+    const roof = g.bounds(isMat(M.SkyPark))!; // the ring roof is white painted metal (WOHA renders)
     expect(roof.max[1] + g.origin[1]).toBeGreaterThan(30);
-    expect(g.count(isMat(M.Frame))).toBeGreaterThan(8000);
+    expect(g.count(isMat(M.SkyPark))).toBeGreaterThan(8000);
     expect(g.count(isMat(M.Glass))).toBeGreaterThan(3000);
     expect(g.count(isMat(M.Foliage))).toBeGreaterThan(2000);
     // the pool: a block of glass well above the water, with columns under it
