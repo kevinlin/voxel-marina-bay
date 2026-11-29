@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import type { MarinaTestHook, Tower, Vec3 } from '../../src/types';
+import type { MarinaTestHook, TextureStatus, ToolId, Tower, Vec3 } from '../../src/types';
 import { TIMEOUTS } from './target';
 
 // Typed handle on window.__marina. Every call is a thin page.evaluate over the real hook: nothing is stubbed or cached,
@@ -22,12 +22,33 @@ export interface FrameSample {
   elapsedMs: number;
 }
 
+/** One sample of the line scan: distance along the line, the world point, the material id there (0 = air). */
+export interface LineSample {
+  s: number;
+  p: Vec3;
+  m: number;
+}
+
+/** A wheel event as the page received it (what the game's own listener sees). */
+export interface WheelRecord {
+  deltaY: number;
+  deltaMode: number;
+}
+
 export class Game {
   constructor(readonly page: Page) {}
 
-  /** Fresh navigation. Does not wait for the game: MB-02 looks at the page before and independent of `ready`. */
-  async open(): Promise<void> {
-    await this.page.goto('/', { waitUntil: 'domcontentloaded' });
+  /**
+   * Fresh navigation. Does not wait for the game: MB-02 looks at the page before and independent of `ready`.
+   * `search` is a query string such as `?cam=...` (see camAtLegFoot).
+   */
+  async open(search = ''): Promise<void> {
+    await this.page.goto(`/${search}`, { waitUntil: 'domcontentloaded' });
+  }
+
+  /** Reload the current page (same browser context, so localStorage survives). Does not wait for the game. */
+  async reload(): Promise<void> {
+    await this.page.reload({ waitUntil: 'domcontentloaded' });
   }
 
   /** Waits for the hook to be installed and `ready` to resolve; returns the game's own `readyAt` (ms since navigation start). */
@@ -64,6 +85,65 @@ export class Game {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Click "Click to play" the way a player would and wait until the browser really granted pointer lock to the canvas
+   * (`document.pointerLockElement` is `canvas#game`, the only canvas in index.html). Unlike enterGame() this is not
+   * best-effort: scenarios that press keys, scroll and click need the lock, so a refusal fails here with the start
+   * screen's own reason.
+   */
+  async enterPlay(): Promise<void> {
+    await this.page.bringToFront(); // pointer lock needs a focused document
+    await this.page.getByRole('button', { name: /click to play/i }).click({ timeout: TIMEOUTS.pointerLock });
+    try {
+      await this.page.waitForFunction(
+        () => {
+          const canvas = document.querySelector('canvas#game');
+          return canvas !== null && document.pointerLockElement === canvas;
+        },
+        undefined,
+        { timeout: TIMEOUTS.pointerLock },
+      );
+    } catch {
+      const said = await this.page.locator('dialog [role="status"]').first().textContent({ timeout: 1_000 }).catch(() => null);
+      throw new Error(
+        `document.pointerLockElement did not become the canvas within ${TIMEOUTS.pointerLock} ms of "Click to play"` +
+          (said?.trim() ? ` (the start screen says: "${said.trim()}")` : ''),
+      );
+    }
+  }
+
+  /** A real key press (keydown + keyup) by `KeyboardEvent.code`, e.g. 'Digit3', 'KeyQ', 'KeyH'. */
+  async press(code: string): Promise<void> {
+    await this.page.keyboard.press(code);
+  }
+
+  /**
+   * One real mouse-wheel event of `deltaY` pixels (positive = wheel down) at the pointer's current position. The pointer is
+   * not moved first: under pointer lock a move would turn the camera. Returns the wheel events the page received while this
+   * ran, so a scenario can report the delta the game actually saw.
+   */
+  async wheel(deltaY: number): Promise<WheelRecord[]> {
+    type Held = Window & { __e2eWheel?: WheelRecord[] };
+    await this.page.evaluate(() => {
+      const w = window as Held;
+      if (!w.__e2eWheel) {
+        const log: WheelRecord[] = [];
+        w.__e2eWheel = log;
+        // Capture phase on window: sees the event before the game does and changes nothing.
+        window.addEventListener('wheel', (e) => log.push({ deltaY: e.deltaY, deltaMode: e.deltaMode }), { capture: true, passive: true });
+      }
+      w.__e2eWheel.length = 0;
+    });
+    await this.page.mouse.wheel(0, deltaY);
+    return this.page.evaluate(() => [...((window as Held).__e2eWheel ?? [])]);
+  }
+
+  /** A real left click (button down, button up) at the pointer's current position, without moving it. */
+  async leftClick(): Promise<void> {
+    await this.page.mouse.down({ button: 'left' });
+    await this.page.mouse.up({ button: 'left' });
   }
 
   stats(): Promise<Stats> {
@@ -105,6 +185,41 @@ export class Game {
   }
   async fireRocket(from: Vec3, dir: Vec3): Promise<void> {
     await this.page.evaluate(([f, d]) => window.__marina!.fireRocket(f, d), [from, dir] as const);
+  }
+  /** The hook's entry for a left click with `tool` selected. */
+  async useTool(tool: ToolId, from: Vec3, dir: Vec3): Promise<void> {
+    await this.page.evaluate(([t, f, d]) => window.__marina!.useTool(t, f, d), [tool, from, dir] as const);
+  }
+  /** The player's current selection. */
+  tool(): Promise<ToolId> {
+    return this.page.evaluate(() => window.__marina!.tool());
+  }
+  voxelAt(p: Vec3): Promise<number> {
+    return this.page.evaluate((q) => window.__marina!.voxelAt(q), p);
+  }
+  textures(): Promise<TextureStatus> {
+    return this.page.evaluate(() => window.__marina!.textures());
+  }
+
+  /**
+   * voxelAt() sampled every `stepM` along the line from + dir * s for s in [fromM, toM], in one page round trip. The step
+   * is below the voxel size (0.5 m) so no cell the line passes through can be skipped.
+   */
+  voxelsAlong(from: Vec3, dir: Vec3, fromM: number, toM: number, stepM: number): Promise<LineSample[]> {
+    return this.page.evaluate(
+      ([f, d, a, b, step]) => {
+        const hook = window.__marina!;
+        const out: { s: number; p: [number, number, number]; m: number }[] = [];
+        const n = Math.floor((b - a) / step + 1e-9);
+        for (let i = 0; i <= n; i++) {
+          const s = a + i * step;
+          const p: [number, number, number] = [f[0] + d[0] * s, f[1] + d[1] * s, f[2] + d[2] * s];
+          out.push({ s, p, m: hook.voxelAt(p) });
+        }
+        return out;
+      },
+      [from, dir, fromM, toM, stepM] as const,
+    );
   }
 
   /** Fixed 1/60 s steps, waits for worker replies. Correctness only; never use it to measure time. */

@@ -1,13 +1,26 @@
-import type { Tower } from '../src/types';
-import { ESPLANADE_HIT_RADIUS_M, horizontalDistance, rocketAtEsplanade, rocketAtLeg, horizontalDirection, splitFacing } from './support/aim';
+import type { ToolId, Tower } from '../src/types';
+import {
+  ESPLANADE_HIT_RADIUS_M,
+  camAtLegFoot,
+  horizontalDirection,
+  horizontalDistance,
+  legShot,
+  rocketAtEsplanade,
+  rocketAtLeg,
+  splitFacing,
+} from './support/aim';
+import { ControlsPanel } from './support/controls-panel';
 import { expect, test } from './support/fixtures';
-import type { Game } from './support/game';
+import { Game } from './support/game';
+import { TIMEOUTS } from './support/target';
+import { WARM_FRAMES, framesRendered, routeTexturesTo404, waitForTextureOutcome, waitForTexturesWarm } from './support/textures';
 import { assertWindowIsReal, measureWindow, recordTiming } from './support/timing';
 
 // Executable counterpart of e2e/features/demolition.feature. Scenario IDs are in each title and tag; step titles repeat
 // the Gherkin step text. Launch scaffolding, waits and the hook wrapper live in playwright.config.ts and e2e/support/.
-// Everything goes through window.__marina. Collapse scenarios use advance() (correctness, no timing); only MB-08 and
-// MB-09 look at real frames.
+// Everything goes through window.__marina, except MB-12 (the controls panel is DOM) and MB-14 (real keyboard, wheel and
+// mouse input under pointer lock). Collapse scenarios use advance() (correctness, no timing); only MB-08 and MB-09 look
+// at real frames.
 
 const BACKGROUND = 'Given a fresh page load of the production build in headed Chrome';
 const READY = 'Given the game is ready';
@@ -22,6 +35,40 @@ const WINDOW_MS = 10_000;
 
 const TOWERS: Tower[] = ['T1', 'T2', 'T3'];
 
+/** The new tools of MB-10, in belt order. */
+const NEW_TOOLS = ['satchel', 'airstrike', 'cannon', 'meteor'] as const satisfies readonly ToolId[];
+/**
+ * How far outside the T1 west leg each MB-10 shot starts, m. The rocket-range tools start 25 m out like MB-03. The satchel is
+ * thrown in an arc (gravity), so it starts 6 m out: it cannot fall short of the leg, and a landing on the leg's face is
+ * within its 6 m blast of the leg wherever on the face it sticks.
+ */
+const STANDOFF_M: Record<(typeof NEW_TOOLS)[number], number> = { satchel: 6, airstrike: 25, cannon: 25, meteor: 25 };
+/** Longest the slowest MB-10 tool needs is the meteor (3 s) or the satchel (flight plus 3.5 s fuse); the cap is generous. */
+const TOOL_MAX_S = 15;
+
+/** MB-11: voxelAt() is sampled this often along the shot, m. Half the 0.5 m voxel size, so no cell on the line is skipped. */
+const SCAN_STEP_M = 0.25;
+/** MB-11: one bore through one leg's skins takes far fewer voxels than this; a collapse takes hundreds of thousands. */
+const BORE_VOXEL_LIMIT = 2_000;
+
+/** MB-13: the textures must be bound this long after navigation start, ms. */
+const TEXTURES_DEADLINE_MS = 15_000;
+/** MB-13: voxel materials that use the arrays: zone, backdrop and debris. */
+const BOUND_MATERIALS = 3;
+/** MB-13: R presses on the good page. */
+const RESETS = 3;
+/** MB-13: frames drawn after each reset before gpuTextures is read, so a texture created on the next draw would show. */
+const SETTLE_FRAMES = 30;
+
+/** MB-14: one wheel step is 50 px of delta (plan, Task 6: "wheel steps (one step per 50 px of delta)"). */
+const WHEEL_STEP_PX = 50;
+/** MB-14: distance from the player to the aimed ground point, m. */
+const GROUND_AHEAD_M = 10;
+
+/** MB-12: how a CONTROLS row names the arrow keys ("W A S D / arrows", or the glyphs) and the C key ("C / left Ctrl"). */
+const ARROW_KEYS = /arrow|[↑↓←→]/i;
+const C_KEY = /(^|[^A-Za-z])C([^A-Za-z]|$)/;
+
 async function ringsOf(game: Game, tower: Tower) {
   const west = await game.legRing(tower, 'west', RING);
   const east = await game.legRing(tower, 'east', RING);
@@ -32,6 +79,21 @@ async function ringsOf(game: Game, tower: Tower) {
 
 async function towerVoxelCounts(game: Game): Promise<Record<Tower, number>> {
   return { T1: await game.towerVoxels('T1'), T2: await game.towerVoxels('T2'), T3: await game.towerVoxels('T3') };
+}
+
+/** MB-08 / MB-09 precondition: textured frames are what gets measured, so they are bound and have been drawn for a second. */
+async function texturesWarm(game: Game) {
+  const status = await waitForTexturesWarm(game);
+  expect(status.state, `textures() ${JSON.stringify(status)}`).toBe('bound');
+  expect(status.framesSinceBound, `framesSinceBound in ${JSON.stringify(status)}`).toBeGreaterThanOrEqual(WARM_FRAMES);
+  return status;
+}
+
+/** Poll tool() until it reports `expected` (a key or wheel event reaches the game a moment after the driver sends it). */
+async function expectTool(game: Game, expected: ToolId, context = ''): Promise<void> {
+  await expect
+    .poll(() => game.tool(), { timeout: TIMEOUTS.input, message: `tool()${context ? ` ${context}` : ''}, expected ${expected}` })
+    .toBe(expected);
 }
 
 test('MB-01 Ready within 15 s with zone and backdrop uploaded and no console errors', { tag: '@MB-01' }, async ({ game, consoleErrors }) => {
@@ -303,6 +365,7 @@ test('MB-08 Real-time collapse of T1 holds the frame budget for 10 s', { tag: ['
   const entered = await test.step('And the player has clicked "Click to play"', () => game.enterGame());
   testInfo.annotations.push({ type: 'entered-game', description: String(entered) });
   await test.step('And the game has idled for 2 s', () => game.page.waitForTimeout(2_000));
+  const texturesAtStart = await test.step('And the textures are bound and at least 60 frames have been drawn with them', () => texturesWarm(game));
   await test.step('And a ring of 8 charges is placed on each of the west and east legs of T1', async () => {
     const { west, east } = await ringsOf(game, 'T1');
     await game.placeCharges([...west, ...east]);
@@ -314,7 +377,11 @@ test('MB-08 Real-time collapse of T1 holds the frame budget for 10 s', { tag: ['
   const measured = measureWindow(sample, WINDOW_MS);
   const destroyedAfter = (await game.stats()).destroyed;
   await test.step('And the machine and the Chrome version are recorded in the test output', () =>
-    recordTiming(testInfo, game.page, browser, 'MB-08', thresholds, measured, { enteredGame: entered, destroyedDuringWindow: destroyedAfter - destroyedBefore }));
+    recordTiming(testInfo, game.page, browser, 'MB-08', thresholds, measured, {
+      enteredGame: entered,
+      texturesAtStart,
+      destroyedDuringWindow: destroyedAfter - destroyedBefore,
+    }));
 
   await test.step("Then the frame window is real: frameTimes() holds the frames the browser delivered and its deltas add up to the window length", () => {
     assertWindowIsReal(measured);
@@ -341,12 +408,13 @@ test('MB-09 Idle in the zone holds 60 fps for 10 s', { tag: ['@MB-09', '@timing'
   const entered = await test.step('And the player has clicked "Click to play"', () => game.enterGame());
   testInfo.annotations.push({ type: 'entered-game', description: String(entered) });
   await test.step('And the game has idled for 2 s', () => game.page.waitForTimeout(2_000));
+  const texturesAtStart = await test.step('And the textures are bound and at least 60 frames have been drawn with them', () => texturesWarm(game));
 
   const sample = await test.step('When real frames are recorded for 10 s with the player idle in the zone', () =>
     game.sampleFrames({ durationMs: WINDOW_MS }));
   const measured = measureWindow(sample, WINDOW_MS);
   await test.step('And the machine and the Chrome version are recorded in the test output', () =>
-    recordTiming(testInfo, game.page, browser, 'MB-09', thresholds, measured, { enteredGame: entered }));
+    recordTiming(testInfo, game.page, browser, 'MB-09', thresholds, measured, { enteredGame: entered, texturesAtStart }));
 
   await test.step("Then the frame window is real: frameTimes() holds the frames the browser delivered and its deltas add up to the window length", () => {
     assertWindowIsReal(measured);
@@ -357,5 +425,255 @@ test('MB-09 Idle in the zone holds 60 fps for 10 s', { tag: ['@MB-09', '@timing'
   });
   await test.step('And p95 of the window is at most 20 ms', () => {
     expect(p95, 'p95 frame time, ms').toBeLessThanOrEqual(thresholds.p95Ms);
+  });
+});
+
+test('MB-10 Satchel, air strike, cannon and meteor each destroy voxels and raise the bill', { tag: '@MB-10' }, async ({ game }) => {
+  await test.step(BACKGROUND, () => game.open());
+  await test.step(READY, () => game.whenReady());
+  const ring = await test.step('And the west leg ring of T1 is read: it gives every shot its line, straight at the leg at ring height', async () => {
+    const points = await game.legRing('T1', 'west', RING);
+    expect(points, `legRing('T1', 'west', ${RING}) points`).toHaveLength(RING);
+    return points;
+  });
+
+  // Four tools, one after the other, each from a freshly reset bay: what one tool took out must not count for the next.
+  // Each tool is one outer step named "For <tool>" holding the Gherkin steps. Soft assertions: a tool that fails does not
+  // hide the verdict on the tools after it. The test still fails at the end.
+  for (const tool of NEW_TOOLS) {
+    await test.step(`For ${tool}`, async () => {
+      const shot = rocketAtLeg(ring, 'west', STANDOFF_M[tool]);
+      const before = await test.step('When reset() is called and the destroyed count and the bill are recorded', async () => {
+        await game.reset();
+        const { destroyed, bill } = await game.stats();
+        return { destroyed, bill };
+      });
+      await test.step('And the tool is used through useTool at the west leg of T1 from its standoff (6 m for the satchel, which is thrown in an arc; 25 m for the others)', () =>
+        game.useTool(tool, shot.from, shot.dir));
+      await test.step(`And the simulation advances until stats().destroyed and stats().bill have both risen (at most ${TOOL_MAX_S} s)`, async () => {
+        await game.advanceUntil(
+          async () => {
+            const now = await game.stats();
+            return now.destroyed > before.destroyed && now.bill > before.bill;
+          },
+          { maxSeconds: TOOL_MAX_S, stepSeconds: 0.5 },
+        );
+      });
+      const after = await game.stats();
+      await test.step('Then stats().destroyed increased', () => {
+        expect.soft(after.destroyed, `${tool}: stats().destroyed after (before: ${before.destroyed})`).toBeGreaterThan(before.destroyed);
+      });
+      await test.step('And stats().bill increased', () => {
+        expect.soft(after.bill, `${tool}: stats().bill after (before: ${before.bill})`).toBeGreaterThan(before.bill);
+      });
+    });
+  }
+});
+
+test('MB-11 A cannon bore through a T1 leg at ring height clears the first and last solid cells on its line without a collapse', { tag: '@MB-11' }, async ({ game }) => {
+  await test.step(BACKGROUND, () => game.open());
+  await test.step(READY, () => game.whenReady());
+  const shot = await test.step(
+    'And the shot line starts 25 m outside the west leg of T1 at ring height and runs straight at the leg, and the far face of the leg is found from the ring',
+    async () => {
+      const ring = await game.legRing('T1', 'west', RING);
+      expect(ring, `legRing('T1', 'west', ${RING}) points`).toHaveLength(RING);
+      return legShot(ring, 'west', 25);
+    },
+  );
+  const { first, last } = await test.step(
+    `And the first and last solid cells along the shot line are found with voxelAt, sampled every ${SCAN_STEP_M} m from the start of the line to just past the leg's far face`,
+    async () => {
+      const samples = await game.voxelsAlong(shot.from, shot.dir, 0, shot.exitM, SCAN_STEP_M);
+      const solid = samples.filter((s) => s.m !== 0);
+      expect(solid.length, `solid samples along ${JSON.stringify(shot)}`).toBeGreaterThan(0);
+      const [firstSolid, lastSolid] = [solid[0], solid[solid.length - 1]];
+      // Two different cells, a whole leg apart (it is about 12 m deep): a graze that touched one cell would prove nothing.
+      expect(lastSolid.s - firstSolid.s, 'distance along the line between the first and the last solid cell, m').toBeGreaterThanOrEqual(1);
+      return { first: firstSolid, last: lastSolid };
+    },
+  );
+  const before = await test.step("And stats().bodies and towerVoxels('T1') are recorded", async () => ({
+    bodies: (await game.stats()).bodies,
+    t1Voxels: await game.towerVoxels('T1'),
+  }));
+
+  await test.step('When the cannon is used through useTool along the shot line', () => game.useTool('cannon', shot.from, shot.dir));
+  await test.step('And the simulation advances until the carve reply has been applied and both cells read 0 (at most 5 s)', async () => {
+    await game.advanceUntil(async () => (await game.voxelAt(first.p)) === 0 && (await game.voxelAt(last.p)) === 0, { maxSeconds: 5, stepSeconds: 0.25 });
+  });
+
+  await test.step('Then the first solid cell reads 0', async () => {
+    expect(await game.voxelAt(first.p), `voxelAt(${JSON.stringify(first.p)}), material ${first.m} before the shot`).toBe(0);
+  });
+  await test.step('And the last solid cell reads 0', async () => {
+    expect(await game.voxelAt(last.p), `voxelAt(${JSON.stringify(last.p)}), material ${last.m} before the shot`).toBe(0);
+  });
+  await test.step('And stats().bodies did not increase', async () => {
+    expect((await game.stats()).bodies, `stats().bodies after (before: ${before.bodies})`).toBeLessThanOrEqual(before.bodies);
+  });
+  await test.step(`And towerVoxels('T1') dropped by less than ${BORE_VOXEL_LIMIT}`, async () => {
+    const dropped = before.t1Voxels - (await game.towerVoxels('T1'));
+    expect(dropped, `towerVoxels('T1') dropped (before: ${before.t1Voxels})`).toBeLessThan(BORE_VOXEL_LIMIT);
+    // The two cells above are inside T1's footprint, so something was removed; a count that did not move would be a broken hook.
+    expect(dropped, `towerVoxels('T1') dropped (before: ${before.t1Voxels})`).toBeGreaterThan(0);
+  });
+});
+
+test('MB-12 H toggles the controls panel during play, the state survives a reload, and the panel lists the arrow keys and C', { tag: '@MB-12' }, async ({ game }) => {
+  const panel = new ControlsPanel(game.page);
+  const expectOpen = (open: boolean, when: string) =>
+    expect.poll(() => panel.isOpen(), { timeout: TIMEOUTS.input, message: `the controls panel's open state ${when}, expected ${open}` }).toBe(open);
+  /** The player's way in: the page is ready, "Click to play" has been clicked and the browser granted pointer lock. */
+  const play = async () => {
+    await game.whenReady();
+    await game.enterPlay();
+    expect(await panel.count(), 'controls panels (<details> with a "Controls" <summary>) on the page').toBe(1);
+  };
+
+  await test.step(BACKGROUND, () => game.open());
+  await test.step('And the player has clicked "Click to play" and holds pointer lock', play);
+  const initial = await panel.isOpen();
+
+  await test.step('When the player presses H', () => game.press('KeyH'));
+  await test.step('Then the controls panel has toggled', () => expectOpen(!initial, 'after the first H'));
+  await test.step('When the player presses H again', () => game.press('KeyH'));
+  await test.step('Then the controls panel has toggled back', () => expectOpen(initial, 'after the second H'));
+
+  await test.step('When the controls panel is open', async () => {
+    if (!initial) {
+      await game.press('KeyH');
+      await expectOpen(true, 'after opening it for the listing check');
+    }
+  });
+  await test.step('Then the panel lists the arrow keys', async () => {
+    expect(await panel.visibleText(), 'text of the open controls panel').toMatch(ARROW_KEYS);
+  });
+  await test.step('And the panel lists C', async () => {
+    expect(await panel.visibleText(), 'text of the open controls panel').toMatch(C_KEY);
+  });
+
+  // Both directions: with a default of "open", persisting "open" alone would prove nothing, and the same the other way round.
+  await test.step('When the player closes the panel with H and the page is reloaded and the player clicks "Click to play" again', async () => {
+    await game.press('KeyH');
+    await expectOpen(false, 'after closing it before the reload');
+    await game.reload();
+    await play();
+  });
+  await test.step('Then the controls panel is still closed', () => expectOpen(false, 'after the reload that followed closing it'));
+  await test.step('When the player opens the panel with H and the page is reloaded and the player clicks "Click to play" again', async () => {
+    await game.press('KeyH');
+    await expectOpen(true, 'after opening it before the reload');
+    await game.reload();
+    await play();
+  });
+  await test.step('Then the controls panel is still open', () => expectOpen(true, 'after the reload that followed opening it'));
+});
+
+test('MB-13 Textures bind within 15 s and survive R without GPU growth, and a missing /tex/ leaves a playable game', { tag: '@MB-13' }, async ({ game, consoleErrors, context }) => {
+  await test.step(BACKGROUND, () => game.open());
+  const outcome = await test.step('When the game reports a final texture state, "bound" or "failed"', () => waitForTextureOutcome(game));
+  await test.step('Then textures().state is "bound"', () => {
+    expect(outcome.status.state, `textures() when it settled: ${JSON.stringify(outcome.status)}`).toBe('bound');
+  });
+  await test.step(`And that was at most ${TEXTURES_DEADLINE_MS} ms after navigation start`, () => {
+    expect(outcome.atMs, 'ms since navigation start (the page clock) when the driver first saw "bound"').toBeLessThanOrEqual(TEXTURES_DEADLINE_MS);
+  });
+  await test.step('And the game is ready', () => game.whenReady());
+  const bound = await test.step(`And ${WARM_FRAMES} frames have been drawn with the textures`, () => waitForTexturesWarm(game));
+  await test.step(`And textures().boundMaterials is ${BOUND_MATERIALS}`, () => {
+    expect(bound.boundMaterials, `textures() ${JSON.stringify(bound)}`).toBe(BOUND_MATERIALS);
+  });
+  await test.step('And no console errors were logged', () => {
+    expect(consoleErrors).toEqual([]);
+  });
+
+  const baseline = await test.step('And gpuTextures is recorded as the baseline', async () => (await game.textures()).gpuTextures);
+  for (let i = 1; i <= RESETS; i++) {
+    await test.step(`When reset() is called (${i} of ${RESETS}) and ${SETTLE_FRAMES} frames are drawn`, async () => {
+      await game.reset();
+      await framesRendered(game.page, SETTLE_FRAMES);
+    });
+    await test.step(`Then textures().state is "bound" and gpuTextures equals the baseline (after reset ${i} of ${RESETS})`, async () => {
+      const now = await game.textures();
+      expect(now.state, `textures() after reset ${i}: ${JSON.stringify(now)}`).toBe('bound');
+      expect(now.gpuTextures, `gpuTextures after reset ${i} (baseline ${baseline})`).toBe(baseline);
+    });
+  }
+  await test.step('And still no console errors were logged', () => {
+    expect(consoleErrors).toEqual([]);
+  });
+
+  // A second page in the same browser, where every request under /tex/ is a 404. Its console errors are its own business:
+  // the browser logs each 404 as one. The fixture's consoleErrors only watches the first page.
+  const bad = await context.newPage();
+  try {
+    const answered = await test.step('Given a second page where every request under /tex/ is answered 404', () => routeTexturesTo404(bad));
+    const badGame = new Game(bad);
+    await test.step('When the second page loads', () => badGame.open());
+    await test.step('Then the game reaches ready', () => badGame.whenReady());
+    const failed = await test.step('And the game reports a final texture state', () => waitForTextureOutcome(badGame));
+    await test.step('And textures().state is "failed"', () => {
+      expect(failed.status.state, `textures() when it settled: ${JSON.stringify(failed.status)}`).toBe('failed');
+    });
+    await test.step('And the 404 route answered at least one request under /tex/', () => {
+      expect(answered.urls.length, 'requests under /tex/ answered 404 (none: the loader never asked, or the route does not see its requests)').toBeGreaterThan(0);
+    });
+
+    const before = await test.step('When the destroyed count is recorded and a rocket is fired at the west leg of T1 from 25 m outside it', async () => {
+      const destroyed = (await badGame.stats()).destroyed;
+      const aim = rocketAtLeg(await badGame.legRing('T1', 'west', RING), 'west', 25);
+      await badGame.fireRocket(aim.from, aim.dir);
+      return destroyed;
+    });
+    await test.step('And the simulation advances until stats().destroyed increases (at most 15 s)', () =>
+      badGame.advanceUntil(async () => (await badGame.stats()).destroyed > before, { maxSeconds: 15, stepSeconds: 1 }));
+    await test.step('Then stats().destroyed increased', async () => {
+      expect((await badGame.stats()).destroyed, `stats().destroyed on the page without textures (before: ${before})`).toBeGreaterThan(before);
+    });
+  } finally {
+    await bad.close();
+  }
+});
+
+test('MB-14 Real keys, wheel and click select a satchel and throw it at the ground ahead under pointer lock', { tag: '@MB-14' }, async ({ game }, testInfo) => {
+  await test.step(BACKGROUND, () => game.open());
+  await test.step(READY, () => game.whenReady());
+  const cam = await test.step(
+    `And the page is loaded again with ?cam= so the player stands ${GROUND_AHEAD_M} m from the foot of the west leg of T1 and looks at the ground there`,
+    async () => {
+      const ring = await game.legRing('T1', 'west', RING);
+      expect(ring, `legRing('T1', 'west', ${RING}) points`).toHaveLength(RING);
+      const spot = camAtLegFoot(ring, 'west', GROUND_AHEAD_M);
+      testInfo.annotations.push({ type: 'cam', description: spot.search });
+      await game.open(spot.search);
+      await game.whenReady();
+      return spot;
+    },
+  );
+
+  await test.step('When the player clicks "Click to play" and document.pointerLockElement is the canvas', () => game.enterPlay());
+  await test.step('And the player presses 3', () => game.press('Digit3'));
+  await test.step('Then tool() is "satchel"', () => expectTool(game, 'satchel', 'after pressing 3'));
+
+  await test.step(`When the player scrolls the mouse wheel down one step (${WHEEL_STEP_PX} px)`, async () => {
+    const seen = await game.wheel(WHEEL_STEP_PX);
+    testInfo.annotations.push({ type: 'wheel-events-the-page-saw', description: JSON.stringify(seen) });
+    expect(seen.length, 'wheel events the page received from the real wheel input').toBeGreaterThan(0);
+  });
+  await test.step('Then tool() is "airstrike"', () => expectTool(game, 'airstrike', `after one wheel step down from satchel (sent ${WHEEL_STEP_PX} px; the wheel-events-the-page-saw annotation has what arrived)`));
+
+  await test.step('When the player presses Q', () => game.press('KeyQ'));
+  await test.step('Then tool() is "satchel"', () => expectTool(game, 'satchel', 'after Q (swap back to the last tool)'));
+
+  const destroyedBefore = await test.step('When the destroyed count is recorded and the player left-clicks', async () => {
+    const destroyed = (await game.stats()).destroyed;
+    await game.leftClick();
+    return destroyed;
+  });
+  testInfo.annotations.push({ type: 'aimed-at-ground', description: JSON.stringify(cam.target) });
+  await test.step('And the simulation advances 8 s', () => game.advance(8));
+  await test.step('Then stats().destroyed increased', async () => {
+    expect((await game.stats()).destroyed, `stats().destroyed after the satchel (before: ${destroyedBefore})`).toBeGreaterThan(destroyedBefore);
   });
 });

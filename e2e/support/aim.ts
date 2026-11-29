@@ -1,3 +1,4 @@
+import { LEVELS } from '../../src/config';
 import { project } from '../../src/geo/project';
 import type { Vec3 } from '../../src/types';
 import type { ChargePoint, Leg } from './game';
@@ -38,10 +39,71 @@ export function rocketAtEsplanade(): { from: Vec3; dir: Vec3; target: Vec3 } {
  * legRing() points sit on the leg 3 m above its anchor, so the rocket meets the leg's own surface first.
  */
 export function rocketAtLeg(ring: ChargePoint[], leg: Leg, standoff = 25): { from: Vec3; dir: Vec3 } {
-  const outwardness = (c: ChargePoint) => (leg === 'west' ? -c.n[0] : c.n[0]);
-  const best = ring.reduce((a, b) => (outwardness(b) > outwardness(a) ? b : a));
+  const best = outermostPoint(ring, leg);
   const n = unit(best.n);
   return { from: add(best.p, scale(n, standoff)), dir: scale(n, -1) };
+}
+
+/** The ring point whose outward normal faces most squarely away from the tower (west leg: most -x, east leg: most +x). */
+function outermostPoint(ring: ChargePoint[], leg: Leg): ChargePoint {
+  const outwardness = (c: ChargePoint) => (leg === 'west' ? -c.n[0] : c.n[0]);
+  return ring.reduce((a, b) => (outwardness(b) > outwardness(a) ? b : a));
+}
+
+/** The shot line's far end lies this far past the leg's far face, so the far skin's last cell is inside the scanned range. */
+const FAR_FACE_MARGIN_M = 0.5;
+
+export interface LegShot {
+  from: Vec3;
+  /** Unit vector, horizontal, straight at the leg. */
+  dir: Vec3;
+  /** Distance along the shot from `from` to the leg's near face (the ring point it aims at). */
+  entryM: number;
+  /** Distance along the shot from `from` to just past the leg's far face (MB-11 scans [0, exitM] for solid cells). */
+  exitM: number;
+}
+
+/**
+ * A shot straight across a leg at ring height: `rocketAtLeg`'s line, plus where that line leaves the leg. The far face is
+ * found from the ring itself: the leg is a rectangle, the ring has points on every face, and a point on the far face has an
+ * outward normal along the shot. Its depth along the shot is the leg's thickness in that direction. Throws if the ring has
+ * no such point, so a changed ring fails loudly instead of scanning the wrong range.
+ */
+export function legShot(ring: ChargePoint[], leg: Leg, standoff = 25): LegShot {
+  const { from, dir } = rocketAtLeg(ring, leg, standoff);
+  const entry = add(from, scale(dir, standoff));
+  const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const farFace = ring.filter((c) => dot(unit(c.n), dir) > 0.9);
+  if (farFace.length === 0) throw new Error(`legShot: no ring point on the far face of the ${leg} leg (normals ${JSON.stringify(ring.map((c) => c.n))})`);
+  const depth = Math.max(...farFace.map((c) => dot(sub(c.p, entry), dir)));
+  if (!(depth > 0)) throw new Error(`legShot: the ${leg} leg's far face is not beyond its near face (depth ${depth})`);
+  return { from, dir, entryM: standoff, exitM: standoff + depth + FAR_FACE_MARGIN_M };
+}
+
+/** Ground level (land), m. The zone has no ground voxels outside building footprints; this is the walkable surface. */
+const LAND_Y = LEVELS.land;
+/** A standing player's eye height above the ground, m. `?cam=` takes an eye position, so this is only the choice of height. */
+const EYE_ABOVE_GROUND_M = 1.62;
+
+export interface GroundCam {
+  eye: Vec3;
+  /** The ground point at the foot of the leg's near face, `distance` m ahead of the eye. */
+  target: Vec3;
+  /** Query string for Game.open(): `?cam=ex,ey,ez,tx,ty,tz` (src/main.ts puts the flying player there, looking at the target). */
+  search: string;
+}
+
+/**
+ * Where to stand to look at the ground at the foot of a leg, `distance` m ahead: on the leg's outward normal at the ring
+ * point `rocketAtLeg` aims at, at standing eye height, looking at the land surface right at the leg's near face. A thrown
+ * satchel that falls short of that point still lands within its blast radius of the leg; one that carries on sticks to it.
+ */
+export function camAtLegFoot(ring: ChargePoint[], leg: Leg, distance = 10): GroundCam {
+  const best = outermostPoint(ring, leg);
+  const n = unit([best.n[0], 0, best.n[2]]);
+  const eye: Vec3 = [best.p[0] + n[0] * distance, LAND_Y + EYE_ABOVE_GROUND_M, best.p[2] + n[2] * distance];
+  const target: Vec3 = [best.p[0], LAND_Y, best.p[2]];
+  return { eye, target, search: `?cam=${[...eye, ...target].map((v) => v.toFixed(3)).join(',')}` };
 }
 
 /** Horizontal [x, z] centroid of charge points. */
