@@ -212,7 +212,7 @@ async function main() {
     settle: () => game.settled(),
   });
   loop.start();
-  gameHook.wire(game, loop);
+  gameHook.wire(game, loop, () => player.tool);
 
   // ---- ready: zone meshes + colliders, every backdrop tile and the landmark boxes are in, input is attached ----
   await Promise.all([zoneDone, backdropDone, boxesDone]);

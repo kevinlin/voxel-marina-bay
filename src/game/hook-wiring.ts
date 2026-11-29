@@ -6,7 +6,7 @@ import { debrisHookPart, type Debris } from '../sim/debris';
 import type { CarvedReply, SimClient, Stale } from '../sim/client';
 import type { StaticColliders } from '../sim/static-colliders';
 import type { Hud } from '../ui/hud';
-import type { CarveShape, ChunkUpdate, Island, Landmark, MarinaTestHook, Vec3 } from '../types';
+import type { CarveShape, ChunkUpdate, Island, Landmark, MarinaTestHook, ToolId, Vec3 } from '../types';
 import { SparseGrid } from '../voxel/grid';
 import { M } from '../voxel/materials';
 import { VoxelWriter } from '../voxel/writer';
@@ -152,18 +152,25 @@ export class Game {
     while (this.inflight.size > 0) await Promise.allSettled([...this.inflight]);
   }
 
-  /** Player left click: rocket launch, or a charge on the surface under the crosshair. */
-  use(tool: 'rocket' | 'charge', origin: Vec3, dir: Vec3): void {
+  /**
+   * Player left click (and the hook's `useTool`): rocket launch, a charge on the surface under the crosshair, or one of
+   * the belt's other tools. The new tools make no sound of their own yet: their blasts play through `onExplosion`.
+   */
+  use(tool: ToolId, origin: Vec3, dir: Vec3): void {
     if (tool === 'rocket') {
       this.tools.use('rocket', origin, dir);
       this.sfx('rocket_launch', origin);
-    } else if (this.tools.use('charge', origin, dir)) {
-      const placed = this.tools.charges().at(-1);
-      this.sfx('charge_place', placed?.p);
+    } else if (tool === 'charge') {
+      if (this.tools.use('charge', origin, dir)) {
+        const placed = this.tools.charges().at(-1);
+        this.sfx('charge_place', placed?.p);
+      }
+    } else {
+      this.tools.use(tool, origin, dir);
     }
   }
 
-  /** G: fire every placed charge as one batch. */
+  /** G: fire every placed charge as one batch, then every live satchel. */
   detonate(): void {
     void this.tools.detonate();
   }
@@ -384,7 +391,11 @@ export function createReadiness(now: () => number = () => performance.now()): Re
  * `window.__marina`: exists from the start (so a test can await `ready` while the world loads), and `wire()` adds the
  * tool, debris and game parts once the game exists. Until then every other method throws "not wired".
  */
-export function createGameHook(readiness: Readiness): { hook: MarinaTestHook; wire(game: Game, loop: GameLoop): void } {
+export function createGameHook(readiness: Readiness): {
+  hook: MarinaTestHook;
+  /** `selected` is the player's current tool (for `hook.tool()`); without it `tool()` stays "not wired". */
+  wire(game: Game, loop: GameLoop, selected?: () => ToolId): void;
+} {
   const parts: Partial<MarinaTestHook>[] = [
     {
       ready: readiness.ready,
@@ -396,7 +407,7 @@ export function createGameHook(readiness: Readiness): { hook: MarinaTestHook; wi
   const hook = createHook(parts);
   return {
     hook,
-    wire(game, loop) {
+    wire(game, loop, selected) {
       parts.push(
         toolsHookPart(game.tools),
         // stats: the game's counters plus the debris part's `bodies` and `impactCarves`
@@ -406,8 +417,11 @@ export function createGameHook(readiness: Readiness): { hook: MarinaTestHook; wi
           reset: () => game.reset(),
           frameTimes: () => loop.frameTimes(),
           gridHash: () => game.client.hash(),
+          useTool: (tool, from, dir) => game.use(tool, from, dir),
+          voxelAt: (p) => game.client.mirror.get(...game.client.mirror.toVoxel(p)),
         },
       );
+      if (selected) parts.push({ tool: selected });
     },
   };
 }

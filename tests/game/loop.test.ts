@@ -21,7 +21,7 @@ import { hashGrid } from '../../src/sim/hash';
 import { createSimCore, type SimCore } from '../../src/sim/sim.worker';
 import { StaticColliders } from '../../src/sim/static-colliders';
 import type { ZONE } from '../../src/config';
-import type { CarveShape, ChunkUpdate, FromSim, GroundData, Island, MarinaTestHook, ToSim, Vec3 } from '../../src/types';
+import type { CarveShape, ChunkUpdate, FromSim, GroundData, Island, MarinaTestHook, ToSim, ToolId, Vec3 } from '../../src/types';
 import type { SparseGrid } from '../../src/voxel/grid';
 import { M, MATERIALS } from '../../src/voxel/materials';
 import { DamageTally } from '../../src/ui/hud';
@@ -594,6 +594,69 @@ describe('window.__marina composition', () => {
     await hook.advance(2);
     expect(hook.gridHash()).toBe(before);
     expect(hook.stats().bodies).toBe(0);
+  });
+});
+
+describe('hook: useTool, tool, voxelAt', () => {
+  const wired = async () => {
+    const readiness = createReadiness();
+    const { hook, wire } = createGameHook(readiness);
+    const rig = await makeRig();
+    const loop = new GameLoop({ step: (dt) => rig.game.step(dt), busy: () => rig.game.busy(), settle: () => rig.game.settled() });
+    let held: ToolId = 'cannon';
+    wire(rig.game, loop, () => held);
+    return { hook, rig, hold: (t: ToolId) => { held = t; } };
+  };
+
+  it('tool() reads the player\'s selection live, and is "not wired" when wire() is not given one', async () => {
+    const { hook, hold } = await wired();
+    expect(hook.tool()).toBe('cannon');
+    hold('meteor');
+    expect(hook.tool()).toBe('meteor');
+    const bare = createGameHook(createReadiness());
+    const rig = await makeRig();
+    bare.wire(rig.game, new GameLoop({ step: () => {} }));
+    expect(() => bare.hook.tool()).toThrow(/not wired: tool/);
+  });
+
+  it('voxelAt returns the mirror\'s material id, 0 for air and outside, and follows a carve', async () => {
+    const { hook, rig } = await wired();
+    const inWall: Vec3 = [3, 3.2, 3.2];
+    const m = hook.voxelAt(inWall);
+    expect(m).toBe(rig.client.mirror.get(...rig.client.mirror.toVoxel(inWall)));
+    expect(m).toBeGreaterThan(0);
+    expect(hook.voxelAt([-500, 3, 3])).toBe(0);
+    hook.fireRocket([-5, 3.2, 3.2], [1, 0, 0]);
+    await hook.advance(0.2);
+    expect(hook.voxelAt([2, 3.2, 3.2])).toBe(0);
+  });
+
+  it('useTool goes through Game.use: each new tool carves, with no rocket sound, and the rocket still has its sound', async () => {
+    for (const tool of ['cannon', 'satchel', 'airstrike', 'meteor'] as const) {
+      const { hook, rig } = await wired();
+      const before = hook.stats().destroyed;
+      hook.useTool(tool, [-5, 3.2, 3.2], [1, 0, 0]);
+      await hook.advance(5);
+      expect(hook.stats().destroyed, tool).toBeGreaterThan(before);
+      expect(rig.played.map((p) => p.name), tool).not.toContain('rocket_launch');
+      disposables.splice(0).forEach((d) => d()); // each tool gets a fresh rig
+      rapierWorld?.free();
+      rapierWorld = undefined;
+    }
+    const { hook, rig } = await wired();
+    hook.useTool('rocket', [-5, 3.2, 3.2], [1, 0, 0]);
+    expect(rig.played.map((p) => p.name)).toContain('rocket_launch');
+  });
+
+  it('reset() through the hook clears a pending air strike', async () => {
+    const { hook, rig } = await wired();
+    hook.useTool('airstrike', [-5, 3.2, 3.2], [1, 0, 0]);
+    await hook.advance(0.5);
+    await hook.reset();
+    const hash = hook.gridHash();
+    await hook.advance(5);
+    expect(hook.gridHash()).toBe(hash);
+    expect(rig.worker.carves()).toHaveLength(0);
   });
 });
 

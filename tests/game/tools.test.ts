@@ -4,7 +4,7 @@ import { project } from '../../src/geo/project';
 import { mbs } from '../../src/landmarks/mbs';
 import { PLAYER, spawnState } from '../../src/game/player';
 import { BackdropIndex } from '../../src/game/raycast';
-import { CHARGE, MAX_CHARGES, ROCKET, Tools, legRing, mbsTowerFootprints, throughDepth, toolsHookPart, type ExplosionEvent, type ToolSim } from '../../src/game/tools';
+import { AIRSTRIKE, CANNON, CHARGE, MAX_CHARGES, METEOR, ROCKET, SATCHEL, Tools, cannonPath, legRing, mbsTowerFootprints, throughDepth, toolsHookPart, type ExplosionEvent, type ToolEvent, type ToolSim } from '../../src/game/tools';
 import { carve, findFailures } from '../../src/sim/collapse';
 import type { CarveShape, Footprint, MarinaTestHook, Vec2, Vec3 } from '../../src/types';
 import { SparseGrid } from '../../src/voxel/grid';
@@ -578,4 +578,344 @@ describe('legRing on the real MBS grid', () => {
       expect(d).toBeLessThanOrEqual(15);
     }
   }, 60_000);
+});
+
+// ---- the new tools (T6) ----------------------------------------------------------------------------------------------
+
+const STEP = 1 / 60;
+
+/** Floor of concrete at y 0..2 m over x, z -20..60 m (the top face is y = 2). */
+function floorWorld(apply = false) {
+  const g = mk();
+  fillBox(g, [0, 0, 0], [159, 3, 159], M.Concrete);
+  const sim = new FakeSim(g, apply);
+  const events: ToolEvent[] = [];
+  const explosions: ExplosionEvent[] = [];
+  const tools = new Tools({ sim, onToolEvent: (e) => events.push(e), onExplosion: (e) => explosions.push(e) });
+  return { g, sim, tools, events, explosions };
+}
+
+/** Steps `tools` frame by frame and records the step number (1-based) at which each watched count first changed. */
+function stepsUntil(tools: Tools, n: number, watch: () => number): number[] {
+  const at: number[] = [];
+  let seen = watch();
+  for (let i = 1; i <= n; i++) {
+    tools.update(STEP);
+    const now = watch();
+    while (seen < now) { at.push(i); seen++; }
+  }
+  return at;
+}
+
+describe('cannonPath', () => {
+  it('through a 3 m concrete wall and out: the last shape is past the far face', () => {
+    const g = mk();
+    fillBox(g, [60, 0, 0], [65, 40, 159], M.Concrete); // x 10..13 m
+    const path = cannonPath(g, [0, 5.25, 5.25], [1, 0, 0], CANNON.budget);
+    expect(path.length).toBeGreaterThan(2);
+    for (const s of path) expect(s).toMatchObject({ kind: 'sphere', r: CANNON.radius });
+    const xs = path.map((s) => s.c[0]);
+    expect(Math.min(...xs)).toBeGreaterThan(9.9);
+    expect(Math.max(...xs)).toBeGreaterThan(13);
+    expect(Math.max(...xs)).toBeLessThan(15); // it does not run on through the air behind the wall
+    for (const s of path) { expect(s.c[1]).toBeCloseTo(5.25, 6); expect(s.c[2]).toBeCloseTo(5.25, 6); }
+  });
+
+  it('into a 30 m steel block it stops inside, where the budget runs out', () => {
+    const g = mk();
+    fillBox(g, [60, 0, 0], [119, 40, 159], M.Steel); // x 10..40 m
+    const path = cannonPath(g, [0, 5.25, 5.25], [1, 0, 0], CANNON.budget);
+    const last = path[path.length - 1].c[0];
+    expect(last).toBeGreaterThan(14);
+    expect(last).toBeLessThan(40);
+    // spent as strength per voxel crossed: 600 / 36 = 16.7 voxels = 8.3 m
+    expect(last - 10).toBeGreaterThan(7);
+    expect(last - 10).toBeLessThan(10);
+  });
+
+  it('concrete costs less than steel, so the same budget goes further', () => {
+    const run = (m: number) => {
+      const g = mk();
+      fillBox(g, [60, 0, 0], [139, 40, 159], m);
+      return cannonPath(g, [0, 5.25, 5.25], [1, 0, 0], CANNON.budget).length;
+    };
+    expect(run(M.Concrete)).toBeGreaterThan(run(M.Steel) * 2);
+  });
+
+  it('is empty when nothing solid is in the way, and a bad direction gives nothing', () => {
+    const g = mk();
+    expect(cannonPath(g, [0, 50, 0], [1, 0, 0], CANNON.budget)).toEqual([]);
+    expect(cannonPath(g, [0, 50, 0], [0, 0, 0], CANNON.budget)).toEqual([]);
+  });
+});
+
+describe('satchel', () => {
+  /** Thrown straight down onto the floor from 2 m above; returns once it has landed. */
+  function landed() {
+    const w = floorWorld();
+    expect(w.tools.use('satchel', [10, 4, 10], [0, -1, 0])).toBe(true);
+    let frames = 0;
+    while (w.tools.satchelsLanded() < 1 && frames++ < 120) w.tools.update(STEP);
+    expect(w.tools.satchelsLanded()).toBe(1);
+    return w;
+  }
+
+  it('carves one sphere r 6 with cause "rocket" 3.5 s after landing, not before', () => {
+    const { tools, sim } = landed();
+    expect([SATCHEL.speed, SATCHEL.fuse, SATCHEL.radius]).toEqual([25, 3.5, 6]);
+    for (let i = 0; i < 209; i++) tools.update(STEP); // 3.483 s
+    expect(sim.calls).toHaveLength(0);
+    for (let i = 0; i < 2; i++) tools.update(STEP);
+    expect(sim.calls).toHaveLength(1);
+    expect(sim.calls[0].cause).toBe('rocket');
+    expect(sim.calls[0].shapes).toHaveLength(1);
+    expect(sim.calls[0].shapes[0]).toMatchObject({ kind: 'sphere', r: 6 });
+    const c = sim.calls[0].shapes[0].c;
+    expect(c[0]).toBeCloseTo(10, 1);
+    expect(c[1]).toBeGreaterThan(1.2);
+    expect(c[1]).toBeLessThan(2.1); // just inside the floor's top face
+    for (let i = 0; i < 600; i++) tools.update(STEP);
+    expect(sim.calls).toHaveLength(1);
+    expect(tools.satchelsLanded()).toBe(0);
+  });
+
+  it('flies in an arc: gravity pulls a level throw down onto the floor and the fuse starts only there', () => {
+    const w = floorWorld();
+    w.tools.use('satchel', [0, 8, 10], [1, 0, 0]);
+    let landedAt = -1, firedAt = -1;
+    for (let i = 1; i <= 400; i++) {
+      w.tools.update(STEP);
+      if (landedAt < 0 && w.tools.satchelsLanded() > 0) landedAt = i;
+      if (firedAt < 0 && w.sim.calls.length > 0) firedAt = i;
+    }
+    // a 6 m drop at g = 9.81 takes ~1.1 s (~67 frames), over which it covers ~28 m: it landed well past the thrower
+    expect(landedAt).toBeGreaterThan(40);
+    expect(landedAt).toBeLessThan(90);
+    expect((firedAt - landedAt) * STEP).toBeCloseTo(SATCHEL.fuse, 1); // the fuse started on landing
+    expect(w.sim.calls[0].shapes[0].c[0]).toBeGreaterThan(20);
+  });
+
+  it('G before the fuse fires it at once', async () => {
+    const { tools, sim } = landed();
+    for (let i = 0; i < 30; i++) tools.update(STEP);
+    expect(sim.calls).toHaveLength(0);
+    await tools.detonate();
+    expect(sim.calls).toHaveLength(1);
+    expect(sim.calls[0].cause).toBe('rocket');
+    for (let i = 0; i < 600; i++) tools.update(STEP);
+    expect(sim.calls).toHaveLength(1); // the fuse does not fire it a second time
+  });
+
+  it('G with a charge and a satchel live gives a "charge" batch, then a "rocket" batch', async () => {
+    const { tools, sim, g } = landed();
+    fillBox(g, [60, 4, 40], [63, 11, 47], M.Concrete);
+    tools.placeCharge([10, 3, 2], [-1, 0, 0]);
+    await tools.detonate();
+    expect(sim.calls.map((c) => c.cause)).toEqual(['charge', 'rocket']);
+    expect(sim.calls[0].shapes[0].kind).toBe('slot');
+    expect(sim.calls[1].shapes[0]).toMatchObject({ kind: 'sphere', r: 6 });
+  });
+
+  it('G with only satchels live fires them; G with nothing stays null', async () => {
+    const { tools, sim } = landed();
+    await tools.detonate();
+    expect(sim.calls).toHaveLength(1);
+    expect(await tools.detonate()).toBeNull();
+  });
+
+  it('a satchel stuck to a backdrop building explodes for show and carves nothing', () => {
+    const g = mk();
+    const sim = new FakeSim(g);
+    const backdrop = new BackdropIndex([building('way/9', square(100, 2, 10), 40)]);
+    const explosions: ExplosionEvent[] = [];
+    const tools = new Tools({ sim, backdrop, onExplosion: (e) => explosions.push(e) });
+    tools.use('satchel', [60, 20, 2], [1, 0, 0]);
+    for (let i = 0; i < 400; i++) tools.update(STEP);
+    expect(sim.calls).toHaveLength(0);
+    expect(explosions).toHaveLength(1);
+    expect(explosions[0]).toMatchObject({ kind: 'satchel', backdrop: true, radius: 6 });
+  });
+
+  it('a satchel that never lands is dropped', () => {
+    const { tools, sim } = floorWorld();
+    tools.use('satchel', [100, 50, 100], [0, -1, 0]); // off the grid: nothing to land on
+    for (let i = 0; i < 60 * 40; i++) tools.update(STEP);
+    expect(tools.satchelsLanded()).toBe(0);
+    expect(tools.satchelsLive()).toBe(0);
+    expect(sim.calls).toHaveLength(0);
+  });
+
+  it('emits a throw event at the thrower', () => {
+    const { tools, events } = floorWorld();
+    tools.use('satchel', [10, 4, 10], [0, -1, 0]);
+    expect(events).toEqual([{ kind: 'throw', tool: 'satchel', p: [10, 4, 10] }]);
+  });
+});
+
+describe('air strike', () => {
+  /** Mark on the floor ~6 m ahead of a player at x = 0 looking along +x and down. */
+  function marked() {
+    const w = floorWorld();
+    expect(w.tools.use('airstrike', [0, 20, 5], [1, -3, 0])).toBe(true);
+    return w;
+  }
+
+  it('drops 3 rocket batches of one sphere r 8, 15 m apart away from the player, at 2.0 / 2.4 / 2.8 s', () => {
+    const { tools, sim } = marked();
+    expect(AIRSTRIKE).toEqual({ delay: 2, bombs: 3, spacing: 15, interval: 0.4, radius: 8, dropHeight: 150 });
+    const hits = stepsUntil(tools, 200, () => sim.calls.length);
+    expect(hits).toHaveLength(3);
+    expect(hits.map((i) => i * STEP)).toEqual([expect.closeTo(2.0, 1), expect.closeTo(2.4, 1), expect.closeTo(2.8, 1)]);
+    expect(hits[0]).toBe(120);
+    expect(hits[1]).toBe(144);
+    expect(hits[2]).toBe(168);
+    for (const c of sim.calls) {
+      expect(c.cause).toBe('rocket');
+      expect(c.shapes).toHaveLength(1);
+      expect(c.shapes[0]).toMatchObject({ kind: 'sphere', r: 8 });
+    }
+    const [a, b, c] = sim.calls.map((x) => x.shapes[0].c);
+    expect(b[0] - a[0]).toBeCloseTo(15, 6);
+    expect(c[0] - b[0]).toBeCloseTo(15, 6);
+    expect(b[2]).toBeCloseTo(a[2], 6);
+    expect(c[1]).toBeCloseTo(a[1], 6);
+    expect(a[0]).toBeCloseTo(6, 0); // the first lands on the mark: 20 m up at 3:1 meets the floor (y 2) at x = 6
+  });
+
+  it('a release event comes 0.4 s before each hit', () => {
+    const { tools, events, sim } = marked();
+    const marks = events.filter((e) => e.kind === 'mark');
+    expect(marks).toHaveLength(1);
+    expect(marks[0]).toMatchObject({ tool: 'airstrike' });
+    const rel = stepsUntil(tools, 200, () => events.filter((e) => e.kind === 'release').length);
+    expect(rel).toEqual([96, 120, 144]); // 1.6, 2.0, 2.4 s
+    expect(sim.calls).toHaveLength(3);
+    for (const e of events.filter((x) => x.kind === 'release')) {
+      expect(e.tool).toBe('airstrike');
+      expect(e.p[1]).toBeGreaterThan(100); // released high above the target
+    }
+  });
+
+  it('runs away from the player along the horizontal aim, whichever way that points', () => {
+    const w = floorWorld();
+    w.tools.use('airstrike', [20, 20, 30], [0, -3, -1]); // looking north (-z)
+    for (let i = 0; i < 180; i++) w.tools.update(STEP);
+    const cs = w.sim.calls.map((x) => x.shapes[0].c);
+    expect(cs).toHaveLength(3);
+    expect(cs[1][2] - cs[0][2]).toBeCloseTo(-15, 6);
+    expect(cs[1][0]).toBeCloseTo(cs[0][0], 6);
+  });
+
+  it('a mark on the sky returns false and does nothing', () => {
+    const { tools, sim, events } = floorWorld();
+    expect(tools.use('airstrike', [0, 50, 0], [0, 1, 0])).toBe(false);
+    for (let i = 0; i < 300; i++) tools.update(STEP);
+    expect(sim.calls).toHaveLength(0);
+    expect(events).toEqual([]);
+  });
+
+  it('keeps running while the caller keeps stepping, and reset() clears pending timed blasts', () => {
+    const { tools, sim } = marked();
+    for (let i = 0; i < 60; i++) tools.update(STEP);
+    tools.reset();
+    for (let i = 0; i < 600; i++) tools.update(STEP);
+    expect(sim.calls).toHaveLength(0);
+  });
+});
+
+describe('meteor', () => {
+  it('one rocket batch 3 s after the mark: a sphere r 12 at the mark plus bore spheres r 3 straight down', () => {
+    const { tools, sim, events } = floorWorld();
+    expect(tools.use('meteor', [0, 20, 5], [1, -3, 0])).toBe(true);
+    expect(METEOR).toEqual({ height: 400, fall: 3, radius: 12, boreDepth: 20, boreRadius: 3 });
+    const hits = stepsUntil(tools, 300, () => sim.calls.length);
+    expect(hits).toEqual([180]);
+    const [call] = sim.calls;
+    expect(call.cause).toBe('rocket');
+    const [main, ...bore] = call.shapes;
+    expect(main).toMatchObject({ kind: 'sphere', r: 12 });
+    expect(main.c[0]).toBeCloseTo(6, 0);
+    expect(main.c[1]).toBeGreaterThan(1.2);
+    expect(main.c[1]).toBeLessThan(2.1);
+    expect(bore.length).toBeGreaterThanOrEqual(5);
+    for (const s of bore) {
+      expect(s).toMatchObject({ kind: 'sphere', r: 3 });
+      expect(s.c[0]).toBeCloseTo(main.c[0], 6);
+      expect(s.c[2]).toBeCloseTo(main.c[2], 6);
+      expect(s.c[1]).toBeLessThan(main.c[1]);
+    }
+    expect(Math.min(...bore.map((s) => s.c[1]))).toBeCloseTo(main.c[1] - 20, 6);
+    expect(events.map((e) => e.kind)).toEqual(['mark', 'release']);
+    expect(events[1].p[1]).toBeGreaterThan(300);
+  });
+
+  it('a mark on the sky returns false and does nothing', () => {
+    const { tools, sim, events } = floorWorld();
+    expect(tools.use('meteor', [0, 50, 0], [0, 1, 0])).toBe(false);
+    for (let i = 0; i < 400; i++) tools.update(STEP);
+    expect(sim.calls).toHaveLength(0);
+    expect(events).toEqual([]);
+  });
+
+  it('reset() clears a meteor in flight', () => {
+    const { tools, sim } = floorWorld();
+    tools.use('meteor', [0, 20, 5], [1, -3, 0]);
+    for (let i = 0; i < 100; i++) tools.update(STEP);
+    tools.reset();
+    for (let i = 0; i < 600; i++) tools.update(STEP);
+    expect(sim.calls).toHaveLength(0);
+  });
+});
+
+describe('cannon', () => {
+  it('fires at once: one "charge" batch of r 1.2 spheres through a 3 m wall, and a fire event', () => {
+    const { g, sim, tools, events } = floorWorld();
+    fillBox(g, [60, 8, 0], [65, 40, 159], M.Concrete); // x 10..13 m above the floor
+    expect(CANNON).toEqual({ radius: 1.2, step: 1, budget: 600, range: 2500 });
+    expect(tools.use('cannon', [0, 6, 5.25], [1, 0, 0])).toBe(true);
+    expect(sim.calls).toHaveLength(1);
+    expect(sim.calls[0].cause).toBe('charge');
+    const xs = sim.calls[0].shapes.map((s) => s.c[0]);
+    expect(Math.max(...xs)).toBeGreaterThan(13);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ kind: 'fire', tool: 'cannon', p: [0, 6, 5.25] });
+  });
+
+  it('a shot at the sky returns false and does nothing', () => {
+    const { tools, sim, events } = floorWorld();
+    expect(tools.use('cannon', [0, 50, 0], [0, 1, 0])).toBe(false);
+    expect(sim.calls).toHaveLength(0);
+    expect(events).toEqual([]);
+  });
+
+  it('a shot at a backdrop building only makes an explosion', () => {
+    const g = mk();
+    const sim = new FakeSim(g);
+    const backdrop = new BackdropIndex([building('way/9', square(100, 2, 10), 40)]);
+    const explosions: ExplosionEvent[] = [];
+    const tools = new Tools({ sim, backdrop, onExplosion: (e) => explosions.push(e) });
+    expect(tools.use('cannon', [0, 12, 2], [1, 0, 0])).toBe(true);
+    expect(sim.calls).toHaveLength(0);
+    expect(explosions).toHaveLength(1);
+    expect(explosions[0]).toMatchObject({ kind: 'cannon', backdrop: true });
+  });
+});
+
+describe('new tools and the existing ones', () => {
+  it('counts every blast in explosions() and reports kinds from the belt', () => {
+    const { tools, explosions } = floorWorld();
+    tools.use('satchel', [10, 4, 10], [0, -1, 0]);
+    tools.use('airstrike', [0, 20, 5], [1, -3, 0]);
+    for (let i = 0; i < 400; i++) tools.update(STEP);
+    expect(explosions.map((e) => e.kind).sort()).toEqual(['airstrike', 'airstrike', 'airstrike', 'satchel']);
+    expect(tools.explosions()).toBe(4);
+  });
+
+  it('use("rocket") and use("charge") emit no tool events (their sounds stay as they are)', () => {
+    const { tools, events } = floorWorld();
+    tools.use('rocket', [0, 20, 5], [1, -3, 0]);
+    tools.use('charge', [0, 20, 5], [1, -3, 0]);
+    for (let i = 0; i < 60; i++) tools.update(STEP);
+    expect(events).toEqual([]);
+  });
 });

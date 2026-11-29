@@ -1,11 +1,10 @@
 import * as THREE from 'three';
 import { LEVELS } from '../config';
 import { project } from '../geo/project';
-import type { Vec3 } from '../types';
+import type { ToolId, Vec3 } from '../types';
 import type { SparseGrid } from '../voxel/grid';
+import { BELT, stepTool } from './belt';
 import type { BackdropIndex } from './raycast';
-
-export type ToolId = 'rocket' | 'charge';
 
 export const PLAYER = {
   radius: 0.35,
@@ -163,16 +162,22 @@ export interface PlayerHandlers {
 }
 
 const LOOK = 0.0022;
+/** Wheel travel (px) that moves the belt one slot. */
+export const WHEEL_STEP = 50;
+const LINE_PX = 16; // a wheel that reports lines instead of pixels
 const PITCH_LIMIT = Math.PI / 2 - 0.01;
 
 export class Player {
   readonly state: PlayerState = spawnState();
   tool: ToolId = 'rocket';
+  /** The tool Q swaps back to. */
+  previous: ToolId = 'charge';
   locked = false;
   paused = true; // update() does nothing until the game is running
 
   private readonly input: PlayerInput = { forward: false, back: false, left: false, right: false, jump: false, down: false, fast: false };
   private readonly disposers: (() => void)[] = [];
+  private wheel = 0;
 
   constructor(
     private readonly camera: THREE.PerspectiveCamera,
@@ -196,6 +201,14 @@ export class Player {
     on<MouseEvent>(dom, 'mousedown', (e) => {
       if (e.button !== 0 || !this.locked || this.paused) return;
       this.handlers.onUse?.(this.eye(), this.look(), this.tool);
+    });
+    on<WheelEvent>(doc, 'wheel', (e) => {
+      if (!this.locked || this.paused) return;
+      this.wheel += e.deltaY * (e.deltaMode === 1 ? LINE_PX : 1);
+      const steps = Math.trunc(this.wheel / WHEEL_STEP);
+      if (steps === 0) return;
+      this.wheel -= steps * WHEEL_STEP;
+      for (let i = 0; i < Math.abs(steps); i++) this.select(stepTool(this.tool, steps > 0 ? 1 : -1));
     });
     on(doc, 'pointerlockchange', () => {
       const locked = doc.pointerLockElement === dom;
@@ -225,6 +238,15 @@ export class Player {
     const { yaw, pitch } = this.state;
     const cp = Math.cos(pitch);
     return [-Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp];
+  }
+
+  /** Puts `tool` in hand. Choosing the one already held keeps Q's target and just reports the selection again (the HUD re-shows its hint). */
+  select(tool: ToolId): void {
+    if (tool !== this.tool) {
+      this.previous = this.tool;
+      this.tool = tool;
+    }
+    this.handlers.onSelect?.(tool);
   }
 
   respawn(): void {
@@ -262,9 +284,10 @@ export class Player {
       case 'ShiftLeft': case 'ShiftRight': i.fast = down; break;
       default:
         if (!down || e.repeat) return;
+        const slot = BELT.find((b) => `Digit${b.key}` === e.code);
         if (e.code === 'KeyF') { this.state.fly = !this.state.fly; this.handlers.onFlyChange?.(this.state.fly); }
-        else if (e.code === 'Digit1') { this.tool = 'rocket'; this.handlers.onSelect?.('rocket'); }
-        else if (e.code === 'Digit2') { this.tool = 'charge'; this.handlers.onSelect?.('charge'); }
+        else if (slot) this.select(slot.id);
+        else if (e.code === 'KeyQ') this.select(this.previous);
         else if (e.code === 'KeyG' && !this.paused) this.handlers.onDetonate?.();
         else if (e.code === 'KeyR') this.handlers.onReset?.();
     }

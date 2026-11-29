@@ -81,6 +81,52 @@
   line-height: 1.2;
 }
 
+/* tool belt: six slots along the bottom, the selected tool's hint above them */
+.hud-belt {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  translate: -50% 0;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  max-width: 94vw;
+}
+.hud-hint {
+  padding: 6px 12px;
+  border-radius: 6px;
+  background: var(--ui-panel);
+  font-size: 0.85rem;
+  text-align: center;
+}
+.hud-hint[hidden] {
+  display: none;
+}
+.hud-slots {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+.hud-slot {
+  padding: 6px 10px;
+  border: 1px solid rgb(255 255 255 / 0.18);
+  border-radius: 6px;
+  background: var(--ui-panel);
+  color: var(--ui-muted);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+.hud-slot-key {
+  margin-right: 2px;
+  font-weight: 700;
+}
+.hud-slot.is-active {
+  border-color: var(--ui-accent);
+  color: var(--ui-ink);
+  box-shadow: 0 0 0 1px var(--ui-accent);
+}
+
 /* ---------- Start screen (native <dialog>, opened with showModal()) ---------- */
 dialog.start-screen {
   padding: 0;
