@@ -117,7 +117,7 @@ describe('BackdropIndex', () => {
   });
 
   it('also hits supplied landmark boxes', () => {
-    const withBox = new BackdropIndex([], { boxes: [{ min: [10, 0, 10], max: [20, 50, 20] }] });
+    const withBox = new BackdropIndex([], { boxes: [{ id: 'landmark:box', min: [10, 0, 10], max: [20, 50, 20] }] });
     const hit = withBox.raycast([0, 5, 15], [1, 0, 0], 100)!;
     expect(hit.point[0]).toBeCloseTo(10, 6);
     expect(hit.normal).toEqual([-1, 0, 0]);
@@ -127,6 +127,45 @@ describe('BackdropIndex', () => {
     expect(idx.blocks([95, 3, 95], [96, 5, 96])).toBe(true);
     expect(idx.blocks([95, 40, 95], [96, 42, 96])).toBe(false); // above the roof
     expect(idx.blocks([0, 3, 0], [1, 5, 1])).toBe(false);
+  });
+});
+
+describe('BackdropIndex items', () => {
+  // A (x 90..110) stands in front of B (x 190..210) on a ray along +x at z = 100.
+  const a = footprint('way/A', square(100, 100, 10), 30);
+  const b = footprint('way/B', square(200, 100, 10), 30);
+  const ray = (idx: BackdropIndex) => idx.raycast([0, 12, 100], [1, 0, 0], 500);
+
+  it('hits carry the item id: osm for footprints, the landmark id for boxes', () => {
+    const idx = new BackdropIndex([a, b], { boxes: [{ id: 'landmark:L', min: [300, 0, 90], max: [320, 50, 110] }] });
+    expect(ray(idx)!.item).toBe('osm:way/A');
+    expect(idx.raycast([250, 12, 100], [1, 0, 0], 500)!.item).toBe('landmark:L');
+  });
+
+  it('hidden items are invisible to raycast and blocks', () => {
+    const idx = new BackdropIndex([a, b]);
+    idx.hide(['osm:way/A']);
+    const hit = ray(idx)!;
+    expect(hit.item).toBe('osm:way/B');
+    expect(hit.point[0]).toBeCloseTo(190, 1);
+    expect(idx.blocks([99, 3, 99], [101, 5, 101])).toBe(false);
+    expect(idx.blocks([199, 3, 99], [201, 5, 101])).toBe(true);
+    idx.showAll();
+    expect(ray(idx)!.item).toBe('osm:way/A');
+    expect(idx.blocks([99, 3, 99], [101, 5, 101])).toBe(true);
+    expect(idx.blocks([199, 3, 99], [201, 5, 101])).toBe(true);
+  });
+
+  it('hides every polygon of one OSM id, and landmark boxes by landmark id', () => {
+    const a2 = footprint('way/A', square(100, 300, 10), 30);
+    const idx = new BackdropIndex([a, a2], { boxes: [{ id: 'landmark:L', min: [300, 0, 90], max: [320, 50, 110] }] });
+    idx.hide(['osm:way/A', 'landmark:L', 'osm:unknown']);
+    expect(idx.raycast([0, 12, 100], [1, 0, 0], 500)).toBeNull();
+    expect(idx.raycast([0, 12, 300], [1, 0, 0], 500)).toBeNull();
+    expect(idx.raycast([250, 12, 100], [1, 0, 0], 500)).toBeNull();
+    idx.showAll();
+    expect(idx.raycast([0, 12, 300], [1, 0, 0], 500)).not.toBeNull();
+    expect(idx.raycast([250, 12, 100], [1, 0, 0], 500)).not.toBeNull();
   });
 });
 
