@@ -222,6 +222,10 @@ export class Game {
   /** A fresh (current generation) carved reply: damage, effects, sounds, and the islands it released. */
   handleReply(reply: CarvedReply, shapes: CarveShape[], cause: CarveCause): void {
     const { result } = reply;
+    if (result.removedBounds) {
+      const { min, max } = result.removedBounds;
+      this.debris.wakeInBox([min[0] - 1, min[1] - 1, min[2] - 1], [max[0] + 1, max[1] + 1, max[2] + 1]);
+    }
     this.deps.hud.addDamage(result.byMaterial);
     const at = centroid(shapes);
     if (cause === 'impact') {
@@ -266,6 +270,7 @@ export class Game {
   }
 
   private onExplosion(e: ExplosionEvent): void {
+    this.debris.wakeNear?.(e.p, 2 * e.radius);
     this.deps.particles.explosion(e.p, e.radius);
     if (e.kind === 'charge') {
       this.sfx('charge_detonate', e.p);
@@ -365,7 +370,7 @@ export class Game {
       destroyed: this.deps.hud.destroyed,
       bill: this.deps.hud.bill,
       bodies: this.debris.count(),
-      awake: this.debris.count(), // C0 placeholder: T1 replaces with Debris.awakeCount()
+      awake: this.debris.awakeCount(),
       voxels: this.counted.voxels,
       explosions: this.tools.explosions(),
       impactCarves: this.debris.impactCarves(),

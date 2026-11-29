@@ -7,7 +7,7 @@ export type { CarveResult, CarveShape, Island } from '../types';
 
 type Region = CarveResult['region'];
 type Damage = { pending: Set<number>; scars: Map<number, number> };
-type Crushed = Pick<CarveResult, 'removed' | 'byMaterial'>;
+type Crushed = Pick<CarveResult, 'removed' | 'byMaterial'> & { region?: Region };
 // Retain the original bearing material so several smaller cuts can weaken the same section.
 const damageByGrid = new WeakMap<SparseGrid, Damage>();
 const crushedByGrid = new WeakMap<SparseGrid, Crushed>();
@@ -306,6 +306,7 @@ function release(cells: Cells, falling: Map<number, boolean>, tips: Map<number, 
       grid.set(x, y, z, M.Air);
       tally.removed++;
       tally.byMaterial[material] = (tally.byMaterial[material] ?? 0) + 1;
+      expand(tally.region ??= { min: [x, y, z], max: [x, y, z] }, x, y, z);
       cells.around(below, rememberStanding);
     }
   };

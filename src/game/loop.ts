@@ -2,8 +2,9 @@
 export const STEP = 1 / 60;
 /** `frameTimes()` keeps this many real requestAnimationFrame deltas. */
 export const FRAME_HISTORY = 1200;
-/** A real-time frame never owes more than this much simulated time; a longer hitch is dropped, not replayed. */
+/** The cap on the delta passed to rendering. */
 export const MAX_FRAME = 0.1;
+export const MAX_STEPS_PER_FRAME = 2;
 /** `advance()` hands the thread back to the browser after this many steps so the page stays alive. */
 const YIELD_EVERY = 30;
 const EPS = 1e-6;
@@ -101,7 +102,7 @@ export class GameLoop {
       this.head = (this.head + 1) % FRAME_HISTORY;
       if (this.count < FRAME_HISTORY) this.count++;
       if (this.holds === 0) {
-        this.acc += Math.min(delta / 1000, MAX_FRAME);
+        this.acc = Math.min(this.acc + delta / 1000, STEP * MAX_STEPS_PER_FRAME);
         while (this.acc >= STEP - EPS) {
           this.acc -= STEP;
           this.runStep();

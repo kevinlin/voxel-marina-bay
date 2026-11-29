@@ -51,6 +51,12 @@ function fakeRaf() {
 }
 
 describe('GameLoop.advance', () => {
+  it('advance(1) still runs 60 steps', async () => {
+    const loop = new GameLoop({ step: () => {} });
+    await loop.advance(1);
+    expect(loop.steps).toBe(60);
+  });
+
   it('runs exactly round(seconds x 60) fixed steps of 1/60 s', async () => {
     const dts: number[] = [];
     const loop = new GameLoop({ step: (dt) => void dts.push(dt) });
@@ -128,20 +134,21 @@ describe('GameLoop real time', () => {
     expect(dts).toHaveLength(0);
     f.frame(2 * (1000 / 120)); // one full step
     expect(dts).toHaveLength(1);
-    f.frame(2 * (1000 / 120) + 50); // 50 ms owes 3 steps (3.0 x 16.67)
-    expect(dts).toHaveLength(4);
+    f.frame(3 * (1000 / 60)); // two more full steps
+    expect(dts).toHaveLength(3);
     expect(new Set(dts)).toEqual(new Set([STEP]));
   });
 
-  it('caps the catch-up after a long hitch instead of spiralling', () => {
+  it('a 500 ms frame runs at most 2 steps', () => {
     const f = fakeRaf();
     let steps = 0;
     const loop = new GameLoop({ raf: f.raf, caf: f.caf, step: () => void steps++ });
     loop.start();
     f.frame(0);
-    f.frame(2_000);
-    expect(steps).toBeGreaterThan(0);
-    expect(steps).toBeLessThanOrEqual(8);
+    f.frame(500);
+    expect(steps).toBe(2);
+    f.frame(505);
+    expect(steps).toBe(2);
   });
 
   it('keeps the last 1,200 real rAF deltas in order', () => {
@@ -324,6 +331,31 @@ const sphere = (x: number, y: number, z: number, r: number): CarveShape => ({ ki
 const LEG_CUT: CarveShape = sphere(2.5, 3, 3, 4);
 
 describe('Game wiring', () => {
+  it('an unchanged remesh neighbour wakes nothing', async () => {
+    const rig = await makeRig(false);
+    const min: Vec3 = [25, 2.01, 6];
+    rig.debris.spawn({ min, size: [2, 2, 2], voxelSize: 0.5, data: new Uint8Array(8).fill(M.Concrete), mass: 19.2, com: [25.5, 2.51, 6.5] });
+    for (let i = 0; i < 240; i++) rig.game.step(STEP);
+    expect(rig.game.readStats()).toMatchObject({ bodies: 1, awake: 0 });
+    const key = rig.client.mirror.key(1, 0, 0);
+    const reply: FromSim = {
+      t: 'carved', gen: rig.client.gen, id: 1, islands: [],
+      chunks: [{ key, data: rig.client.mirror.getChunk(1, 0, 0)!.slice() }],
+      result: { removed: 0, byMaterial: {}, region: { min: [0, 0, 0], max: [-1, -1, -1] }, removedBounds: null },
+    };
+    const carved = rig.game.sim.carve([sphere(100, 20, 3, 1)], 'charge');
+    rig.worker.onmessage?.({ data: reply });
+    await carved;
+    expect(rig.staticBatches).toContainEqual([key]);
+    expect(rig.game.readStats()).toMatchObject({ bodies: 1, awake: 0 });
+
+    // A later cut within the 1 m margin wakes it without waiting for the loop.
+    rig.game.handleReply({ ...reply, result: {
+      ...reply.result, removedBounds: { min: [23.5, 2, 6], max: [24.25, 2.5, 6.5] },
+    } }, [], 'charge');
+    expect(rig.game.readStats()).toMatchObject({ bodies: 1, awake: 1 });
+  });
+
   it('sends sim chunk updates to ChunkMeshes and StaticColliders with the same keys in the same turn', async () => {
     const rig = await makeRig();
     const hit = rig.game.tools.fireRocket([-5, 3.2, 3.2], [1, 0, 0]);

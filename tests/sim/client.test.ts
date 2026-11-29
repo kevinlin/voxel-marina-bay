@@ -6,7 +6,8 @@ import { hashGrid } from '../../src/sim/hash';
 import { createSimCore, type SimCore } from '../../src/sim/sim.worker';
 import type { CarveShape, ChunkUpdate, FromSim, ToSim } from '../../src/types';
 import { CHUNK, SparseGrid } from '../../src/voxel/grid';
-import { threeTowers } from './fixtures';
+import { M } from '../../src/voxel/materials';
+import { aFrameTower, threeTowers } from './fixtures';
 
 /** In-process stand-in for the worker. Auto mode answers on a timer tick; manual mode answers when step() is called. */
 class FakeWorker implements SimWorkerLike {
@@ -78,6 +79,30 @@ function reference(batches: { shapes: CarveShape[]; resist: boolean }[]): Sparse
 const sphere = (x: number, y: number, z: number, r: number): CarveShape => ({ kind: 'sphere', c: [x, y, z], r });
 
 describe('SimClient with an in-process worker', () => {
+  it('removedBounds is in world metres and covers cuts, crushes and islands', () => {
+    const original = aFrameTower();
+    const grid = new SparseGrid(0.5, [-84, 2, 10], original.dims);
+    for (const key of original.chunkKeys()) {
+      const chunk = original.unkey(key);
+      grid.setChunk(...chunk, original.getChunk(...chunk)!.slice());
+    }
+    grid.set(2, 3, 3, M.Anchor);
+    const w = new FakeWorker(false, () => grid);
+    w.core.handle({ t: 'init', zone: FIXTURE_ZONE, gen: 0 });
+    w.core.handle({ t: 'carve', gen: 0, id: 1, cause: 'charge', shapes: [{
+      kind: 'slot', c: grid.toMetres([5, 6.5, 3]), normal: [0, 0, -1], width: 3, depth: 3, height: 0.5,
+    }] });
+    const reply = w.delivered.at(-1);
+    if (reply?.t !== 'carved') throw new Error('expected carved reply');
+    expect(reply.result.region).toEqual({ min: [2, 6, 3], max: [7, 6, 8] });
+    expect(reply.result.removed).toBeGreaterThan(36); // direct cuts plus crushed supports
+    expect(reply.islands.length).toBeGreaterThan(0);
+    // The crushed stub extends down to 2.5 m and the islands extend up to 32.5 m.
+    expect(reply.result.removedBounds).toEqual({ min: [-83, 2.5, 11.5], max: [-69.5, 32.5, 14.5] });
+    w.core.handle({ t: 'carve', gen: 0, id: 2, cause: 'charge', shapes: [sphere(0, 0, 0, 1)] });
+    expect(w.delivered.at(-1)).toMatchObject({ t: 'carved', result: { removedBounds: null } });
+  });
+
   it('init applies every chunk to the mirror; its hash equals the worker hash', async () => {
     const w = new FakeWorker(true);
     const client = new SimClient(w, { zone: FIXTURE_ZONE });

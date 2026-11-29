@@ -1,5 +1,5 @@
 import type RAPIER from '@dimforge/rapier3d-compat';
-import { Quaternion, Vector3, type Material, type Mesh, type Object3D } from 'three';
+import { Box3, Quaternion, Sphere, Vector3, type Material, type Mesh, type Object3D } from 'three';
 import { LEVELS } from '../config';
 import type { CarveShape, Island, MarinaTestHook, MeshBuffers, Tower, Vec2, Vec3 } from '../types';
 import { CHUNK, type SparseGrid } from '../voxel/grid';
@@ -17,6 +17,10 @@ const MIN_CRUSH_LOAD = 20_000; // force floor keeps ordinary rubble from wearing
 const CRUSH_FORCE_PER_STRENGTH = 2_000; // Rapier force per strength unit per square metre
 const CRUSH_DWELL = 0.05;
 const CRUSH_INTERVAL = 0.25;
+const REST_TIME = 2;
+const REST_SPEED_SQUARED = 0.3 ** 2;
+const REST_DROP = 0.25;
+const PILE_MARGIN = 0.5;
 const IMPACT_RETRY = 0.10;
 const DEBRIS_VOXEL_GROUPS = (1 << 16) | 1;
 const TOWERS: Tower[] = ['T1', 'T2', 'T3'];
@@ -41,13 +45,15 @@ interface Piece extends PieceData {
   glass: boolean;
   radius: number;
   wet: boolean;
-  waterVertex: number;
+  waterPoints: Vector3[];
   splashed: boolean;
   center: Vector3;
   linear: Vector3;
   angular: Vector3;
   crushLoadTime: number;
   nextCrush: number;
+  restSince?: number;
+  restHeight: number;
 }
 
 interface Impact {
@@ -86,6 +92,38 @@ function heightAt(mesh: Mesh, index: number): number {
   const positions = mesh.geometry.getAttribute('position');
   const m = mesh.matrix.elements;
   return m[1] * positions.getX(index) + m[5] * positions.getY(index) + m[9] * positions.getZ(index) + m[13];
+}
+
+function pieceBounds({ mesh }: Piece): Box3 {
+  return new Box3().copy(mesh.geometry.boundingBox!).applyMatrix4(mesh.matrix);
+}
+
+function lowestPoint(mesh: Mesh, out: Vector3): Vector3 {
+  const { min, max } = mesh.geometry.boundingBox!;
+  const m = mesh.matrix.elements;
+  // The sign of each coefficient of world Y selects the lowest transformed corner.
+  return out.set(m[1] < 0 ? max.x : min.x, m[5] < 0 ? max.y : min.y, m[9] < 0 ? max.z : min.z).applyMatrix4(mesh.matrix);
+}
+
+const WATER_DIRECTIONS = [-1, 0, 1].flatMap((x) => [-1, 0, 1].flatMap((y) => [-1, 0, 1]
+  .filter((z) => x || y || z).map((z) => new Vector3(x, y, z))));
+
+/** Cache mesh extrema once, so empty corners of sparse fragments don't trigger water damping. */
+function waterPoints(mesh: Mesh): Vector3[] {
+  const positions = mesh.geometry.getAttribute('position');
+  const vertices = positions.array;
+  const indices = new Set<number>();
+  for (const { x, y, z } of WATER_DIRECTIONS) {
+    let best = Infinity, index = 0;
+    for (let i = 0; i < vertices.length; i += 3) {
+      const height = x * vertices[i] + y * vertices[i + 1] + z * vertices[i + 2];
+      if (height >= best) continue;
+      best = height;
+      index = i / 3;
+    }
+    indices.add(index);
+  }
+  return [...indices].map((index) => new Vector3().fromBufferAttribute(positions, index));
 }
 
 function stripGlass(island: PieceData, events: DebrisEvent[]): Uint8Array {
@@ -160,6 +198,10 @@ function halfIsland(piece: PieceData, axis: number, start: number, end: number):
 
 export class Debris {
   private readonly pieces = new Set<Piece>();
+  private readonly dynamic = new Set<Piece>();
+  private readonly frozen = new Map<Piece, Box3>();
+  private readonly point = new Vector3();
+  private readonly velocity = new Vector3();
   private readonly roofs = new Map<Tower, Roof>();
   private readonly byCollider = new Map<number, Piece>();
   private readonly listeners = new Set<(event: DebrisEvent) => void>();
@@ -194,7 +236,7 @@ export class Debris {
   }
 
   step(dt: number): CarveShape[] {
-    for (const piece of this.pieces) {
+    for (const piece of this.dynamic) {
       const { body, center, linear, angular } = piece;
       body.worldCom(center);
       body.linvel(linear);
@@ -207,22 +249,25 @@ export class Debris {
     this.advanceFracture(events);
     this.world.timestep = dt;
     this.world.step(this.queue);
+    if (!this.dynamic.size && !events.length) return [];
 
-    for (const piece of this.pieces) {
+    const settling = new Set<Piece>();
+    for (const piece of this.dynamic) {
       const center = piece.body.worldCom();
       if (!inWorld(center) || !this.syncMesh(piece)) {
         this.remove(piece);
         continue;
       }
-      const wet = this.belowWater(piece);
+      const point = lowestPoint(piece.mesh, this.point);
+      const bottom = point.y;
+      const wet = bottom < LEVELS.water && this.belowWater(piece, point);
       if (piece.wet !== wet) this.setWet(piece, wet);
       if (wet && !piece.splashed) {
         piece.splashed = true;
-        const point = new Vector3().fromBufferAttribute(piece.mesh.geometry.getAttribute('position'), piece.waterVertex)
-          .applyMatrix4(piece.mesh.matrix);
         const vy = piece.linear.y + piece.angular.z * (point.x - piece.center.x) - piece.angular.x * (point.z - piece.center.z);
         events.push({ kind: 'splash', p: [point.x, LEVELS.water, point.z], energy: 0.5 * piece.mass * vy ** 2 });
       }
+      if (this.isResting(piece, bottom)) settling.add(piece);
     }
 
     const strongest = new Map<Piece, Impact>();
@@ -244,7 +289,7 @@ export class Debris {
       const impact = useOther ? this.impactAt(other, piece, target, collider, event, dt)
         : this.impactAt(piece, other, collider, target, event, dt);
       const isChunk = !other && target.parent() === null && target.shapeType() === this.rapier.ShapeType.Voxels;
-      if (isChunk) {
+      if (isChunk && !settling.has(piece)) {
         // The contact carries the load of any debris supported above this body as well.
         const load = event.totalForceMagnitude();
         if (piece.coarse || piece.mass * gravity > MIN_CRUSH_LOAD || load > MIN_CRUSH_LOAD) awakeOnGrid.add(piece);
@@ -266,8 +311,7 @@ export class Debris {
       }
     });
 
-    // Rapier stops emitting forces for sleeping contacts. Reset the sleep timer while
-    // crush-capable debris bears on the grid, and let terrain and free piles sleep normally.
+    // Keep unresolved loads active so Rapier continues reporting the force as they sink.
     for (const { body } of awakeOnGrid) body.wakeUp();
 
     const carves: CarveShape[] = [];
@@ -282,7 +326,7 @@ export class Debris {
       this.recentImpacts.push({ target, p, radius: r, time: this.time });
       if (carves.length === CARVE_BUDGET) break;
     }
-    for (const piece of this.pieces) {
+    for (const piece of this.dynamic) {
       piece.crushLoadTime = crushing.has(piece) ? piece.crushLoadTime + dt : Math.max(0, piece.crushLoadTime - dt);
     }
     if (carves.length < CARVE_BUDGET) {
@@ -297,6 +341,8 @@ export class Debris {
     }
     this.carves += carves.length;
     for (const [piece, impact] of strongest) {
+      if (this.frozen.has(piece)) this.thaw(new Set([piece]));
+      piece.restSince = undefined;
       if (impact.p) events.push({ kind: 'impact', p: impact.p, energy: impact.energy });
       if (impact.energy < FRACTURE_ENERGY) continue;
       if (piece.glass && impact.p) events.push({ kind: 'shatter', p: impact.p, energy: impact.energy });
@@ -306,6 +352,9 @@ export class Debris {
     }
     this.enforceLimit(events);
     for (const roof of this.roofs.values()) this.roofY(roof);
+    for (const piece of settling) {
+      if (piece.restSince !== undefined && this.dynamic.has(piece) && !this.fractures.has(piece)) this.freeze(piece);
+    }
     this.emit(events);
     return carves;
   }
@@ -318,6 +367,7 @@ export class Debris {
 
   private roofY(roof: Roof): number {
     if (roof.piece && this.pieces.has(roof.piece)) {
+      if (this.frozen.has(roof.piece)) return roof.lastY;
       const t = roof.piece.body.translation(), q = roof.piece.body.rotation();
       roof.lastY = roof.local.clone().applyQuaternion(new Quaternion(q.x, q.y, q.z, q.w)).y + t.y;
     } else {
@@ -346,7 +396,7 @@ export class Debris {
   }
 
   clear(): void {
-    for (const piece of this.pieces) this.remove(piece);
+    for (const piece of this.pieces) this.remove(piece, false);
     this.roofs.clear();
     this.queue?.free();
     this.queue = undefined;
@@ -357,6 +407,34 @@ export class Debris {
 
   count(): number { return this.pieces.size; }
   impactCarves(): number { return this.carves; }
+
+  awakeCount(): number {
+    let awake = 0;
+    for (const { body } of this.dynamic) if (!body.isSleeping()) awake++;
+    return awake;
+  }
+
+  movingBounds(): { min: Vec3; max: Vec3 }[] {
+    const moving = [];
+    for (const piece of this.dynamic) {
+      if (piece.body.isSleeping()) continue;
+      const { min, max } = pieceBounds(piece);
+      moving.push({ min: min.toArray(), max: max.toArray() });
+    }
+    return moving;
+  }
+
+  wakeNear(p: Vec3, r: number): void {
+    if (!this.frozen.size) return;
+    const sphere = new Sphere(new Vector3(...p), r);
+    this.wakeMatching((bounds) => bounds.intersectsSphere(sphere));
+  }
+
+  wakeInBox(min: Vec3, max: Vec3): void {
+    if (!this.frozen.size) return;
+    const box = new Box3(new Vector3(...min), new Vector3(...max));
+    this.wakeMatching((bounds) => bounds.intersectsBox(box));
+  }
 
   onEvent(cb: (event: DebrisEvent) => void): void {
     this.listeners.add(cb);
@@ -397,8 +475,8 @@ export class Debris {
     const mesh = debrisMesh(buffers ?? meshIsland(data), this.material, texOrigin, extent);
     const piece: Piece = {
       ...data, body, mesh, texOrigin, tags, coarse, glass: coarse && SHATTER_IDS.some((id) => data.data.includes(id)),
-      mass: 0, volume: 0, radius: 0, wet: false, waterVertex: 0, splashed,
-      center: new Vector3(), linear: new Vector3(), angular: new Vector3(), crushLoadTime: 0, nextCrush: 0,
+      mass: 0, volume: 0, radius: 0, wet: false, waterPoints: waterPoints(mesh), splashed,
+      center: new Vector3(), linear: new Vector3(), angular: new Vector3(), crushLoadTime: 0, nextCrush: 0, restHeight: 0,
     };
     const attach = (collider: RAPIER.ColliderDesc) => {
       const attached = this.world.createCollider(collider.setFriction(0.8).setRestitution(0.05)
@@ -426,20 +504,28 @@ export class Debris {
     piece.radius = sphere.radius + sphere.center.distanceTo(body.localCom());
     this.queue ??= new this.rapier.EventQueue(true);
     this.pieces.add(piece);
+    this.dynamic.add(piece);
     this.scene.add(mesh);
     this.syncMesh(piece);
-    if (this.belowWater(piece)) {
+    if (lowestPoint(mesh, this.point).y < LEVELS.water && this.belowWater(piece, this.point)) {
       this.setWet(piece, true);
       piece.splashed = true;
     }
     return piece;
   }
 
-  private remove(piece: Piece): void {
+  private remove(piece: Piece, wakeNeighbours = true): void {
+    const frozenBounds = this.frozen.get(piece);
+    this.frozen.delete(piece);
+    this.dynamic.delete(piece);
     this.fractures.delete(piece);
     for (let i = 0; i < piece.body.numColliders(); i++) this.byCollider.delete(piece.body.collider(i).handle);
     this.world.removeRigidBody(piece.body);
     this.scene.remove(piece.mesh);
+    if (wakeNeighbours && this.frozen.size) {
+      const box = (frozenBounds ?? pieceBounds(piece)).expandByScalar(PILE_MARGIN);
+      this.wakeMatching((bounds) => bounds.intersectsBox(box));
+    }
     piece.mesh.geometry.dispose();
     this.pieces.delete(piece);
   }
@@ -466,28 +552,79 @@ export class Debris {
     return true;
   }
 
-  private belowWater(piece: Piece): boolean {
-    const { mesh } = piece;
-    const { min, max } = mesh.geometry.boundingBox!;
-    const m = mesh.matrix.elements;
-    const lowerBound = m[13] + m[1] * (m[1] < 0 ? max.x : min.x)
-      + m[5] * (m[5] < 0 ? max.y : min.y) + m[9] * (m[9] < 0 ? max.z : min.z);
-    if (lowerBound >= LEVELS.water) return false;
-    if (heightAt(mesh, piece.waterVertex) < LEVELS.water) return true;
-    const count = mesh.geometry.getAttribute('position').count;
-    for (let i = 0; i < count; i++) {
-      if (heightAt(mesh, i) < LEVELS.water) {
-        piece.waterVertex = i;
-        return true;
-      }
+  private isResting(piece: Piece, bottom: number): boolean {
+    const { body, linear, angular } = piece;
+    if (linear.lengthSq() >= REST_SPEED_SQUARED || angular.lengthSq() >= REST_SPEED_SQUARED) {
+      piece.restSince = undefined;
+      return false;
     }
-    return false;
+    body.linvel(this.velocity);
+    const speed = this.velocity.lengthSq();
+    body.angvel(this.velocity);
+    if (speed >= REST_SPEED_SQUARED || this.velocity.lengthSq() >= REST_SPEED_SQUARED) {
+      piece.restSince = undefined;
+      return false;
+    }
+    if (piece.restSince === undefined || piece.restHeight - bottom >= REST_DROP) {
+      piece.restSince = this.time;
+      piece.restHeight = bottom;
+    }
+    piece.restHeight = Math.max(piece.restHeight, bottom);
+    return this.time - piece.restSince + 1e-9 >= REST_TIME;
+  }
+
+  private freeze(piece: Piece): void {
+    const { body, center, linear, angular } = piece;
+    body.worldCom(center);
+    body.setLinvel(linear.set(0, 0, 0), false);
+    body.setAngvel(angular.set(0, 0, 0), false);
+    this.setBodyDynamic(body, false);
+    this.dynamic.delete(piece);
+    this.frozen.set(piece, pieceBounds(piece));
+  }
+
+  private setBodyDynamic(body: RAPIER.RigidBody, dynamic: boolean): void {
+    const { ActiveEvents, RigidBodyType } = this.rapier;
+    body.setBodyType(dynamic ? RigidBodyType.Dynamic : RigidBodyType.Fixed, dynamic);
+    body.enableCcd(dynamic);
+    for (let i = 0; i < body.numColliders(); i++) {
+      body.collider(i).setActiveEvents(dynamic ? ActiveEvents.CONTACT_FORCE_EVENTS : ActiveEvents.NONE);
+    }
+  }
+
+  private wakeMatching(matches: (bounds: Box3) => boolean): void {
+    const pending = new Set<Piece>();
+    for (const [piece, bounds] of this.frozen) if (matches(bounds)) pending.add(piece);
+    this.thaw(pending);
+  }
+
+  private thaw(pending: Set<Piece>): void {
+    for (const piece of pending) {
+      const bounds = this.frozen.get(piece)!;
+      this.frozen.delete(piece);
+      this.setBodyDynamic(piece.body, true);
+      piece.restSince = undefined;
+      piece.crushLoadTime = 0;
+      this.dynamic.add(piece);
+      bounds.expandByScalar(PILE_MARGIN);
+      for (const [neighbour, box] of this.frozen) if (bounds.intersectsBox(box)) pending.add(neighbour);
+    }
   }
 
   private setWet(piece: Piece, wet: boolean): void {
     piece.wet = wet;
     piece.body.setLinearDamping(wet ? 3 : 0);
     piece.body.setAngularDamping(wet ? 4 : 0);
+  }
+
+  private belowWater({ mesh, waterPoints }: Piece, out: Vector3): boolean {
+    const m = mesh.matrix.elements;
+    for (const point of waterPoints) {
+      if (m[1] * point.x + m[5] * point.y + m[9] * point.z + m[13] >= LEVELS.water) continue;
+      out.copy(point).applyMatrix4(mesh.matrix);
+      return true;
+    }
+    return false;
   }
 
   private crushAt(
@@ -710,9 +847,9 @@ export function debrisHookPart(
     stats: () => ({
       ...(readStats ? readStats() : {
         destroyed: 0, bill: 0, voxels: mirror().count(), explosions: 0,
-        zoneDrawCalls: 0, backdropTiles: { loaded: 0, expected: 0 },
+        zoneDrawCalls: 0, backdropTiles: { loaded: 0, expected: 0 }, awake: debris.awakeCount(),
       }),
-      bodies: debris.count(), awake: debris.count(), impactCarves: debris.impactCarves(), // awake: C0 placeholder until T1
+      bodies: debris.count(), impactCarves: debris.impactCarves(),
     }),
   };
 }
