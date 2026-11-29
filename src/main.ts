@@ -20,6 +20,7 @@ import { Debris } from './sim/debris';
 import { SimClient } from './sim/client';
 import { StaticColliders } from './sim/static-colliders';
 import type { Footprint, GroundData, MeshBuffers, TextureStatus, Vec3 } from './types';
+import { createControlsPanel } from './ui/controls';
 import { createHud } from './ui/hud';
 import { createStartScreen } from './ui/start-screen';
 import type { BackdropMsg } from './world/backdrop';
@@ -162,6 +163,7 @@ async function main() {
 
   // ---- presentation ----
   const hud = createHud();
+  createControlsPanel();
   const particles = new Particles(kit.scene);
   // The AudioContext may only start inside the "Click to play" gesture, so audio is created there.
   let audio: Audio | undefined;

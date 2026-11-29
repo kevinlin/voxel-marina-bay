@@ -1,4 +1,5 @@
 import './styles.css';
+import { controlRows } from './controls';
 import { h } from './dom';
 
 export const REASON_REFUSED = 'Pointer lock was refused by the browser. Click to play to try again.';
@@ -7,19 +8,6 @@ export const REASON_LOST = 'Pointer lock was lost (Esc or switching windows), so
 const TITLE_ID = 'start-title';
 const CREDIT = '© OpenStreetMap contributors';
 const DISCLAIMER = 'Fan-made. Not affiliated with Marina Bay Sands.';
-
-const CONTROLS: [keys: string, action: string][] = [
-  ['W A S D', 'Move'],
-  ['Space', 'Jump'],
-  ['1', 'Rocket'],
-  ['2', 'Cutting charge'],
-  ['Left click', 'Use tool'],
-  ['G', 'Detonate'],
-  ['F', 'Fly'],
-  ['Shift', 'Fast'],
-  ['R', 'Rebuild'],
-  ['Esc', 'Menu'],
-];
 
 export interface StartScreenOptions {
   canvas: HTMLCanvasElement;
@@ -60,7 +48,7 @@ export function createStartScreen(opts: StartScreenOptions): StartScreen {
     doc,
     'ul',
     { class: 'start-controls', 'aria-label': 'Controls' },
-    ...CONTROLS.map(([keys, action]) => h(doc, 'li', {}, h(doc, 'kbd', {}, keys), action)),
+    ...controlRows(doc),
   );
   const credit = h(
     doc,

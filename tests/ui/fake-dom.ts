@@ -3,6 +3,12 @@ type Listener = (e: FakeEvent) => void;
 
 export class FakeEvent {
   defaultPrevented = false;
+  code = '';
+  repeat = false;
+  ctrlKey = false;
+  metaKey = false;
+  altKey = false;
+  shiftKey = false;
   constructor(public type: string) {}
   preventDefault(): void {
     this.defaultPrevented = true;
@@ -20,8 +26,8 @@ export class FakeNode {
     const list = this.listeners.get(type);
     if (list) this.listeners.set(type, list.filter((l) => l !== fn));
   }
-  dispatch(type: string): FakeEvent {
-    const e = new FakeEvent(type);
+  dispatch(type: string, init: Partial<FakeEvent> = {}): FakeEvent {
+    const e = Object.assign(new FakeEvent(type), init);
     for (const fn of this.listeners.get(type) ?? []) fn(e);
     return e;
   }
@@ -86,6 +92,13 @@ export class FakeDialog extends FakeElement {
   }
 }
 
+export class FakeDetails extends FakeElement {
+  open = false;
+  constructor() {
+    super('details');
+  }
+}
+
 export class FakeCanvas extends FakeElement {
   lockRequests = 0;
   constructor() {
@@ -101,6 +114,7 @@ export class FakeDocument extends FakeNode {
   pointerLockElement: FakeElement | null = null;
   createElement(tag: string): FakeElement {
     if (tag === 'dialog') return new FakeDialog();
+    if (tag === 'details') return new FakeDetails();
     return new FakeElement(tag);
   }
 }
