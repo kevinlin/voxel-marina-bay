@@ -338,7 +338,12 @@ describe('supertrees', () => {
 
   it('trunks are dark and canopies are green', () => {
     expect(g.count(isMat(M.Trunk))).toBeGreaterThan(500);
-    expect(g.count(isMat(M.Foliage))).toBeGreaterThan(3000);
+    expect(g.count(isMat(M.Foliage, M.Supertree))).toBeGreaterThan(3000);
+  });
+
+  it('plants the trunk skin as M.Supertree, leaving the canopy planting as M.Foliage', () => {
+    expect(g.count(isMat(M.Supertree))).toBeGreaterThan(1500);
+    expect(g.count(isMat(M.Foliage))).toBeGreaterThan(0);
   });
 });
 

@@ -3,7 +3,7 @@ import { Quaternion, Vector3, type Material, type Mesh, type Object3D } from 'th
 import { LEVELS } from '../config';
 import type { CarveShape, Island, MarinaTestHook, MeshBuffers, Tower, Vec2, Vec3 } from '../types';
 import { CHUNK, type SparseGrid } from '../voxel/grid';
-import { M, MATERIALS } from '../voxel/materials';
+import { MATERIALS } from '../voxel/materials';
 import { clipRingToRect, pointInRing, rectOf, ringArea } from '../world/ground';
 import { coarseBoxes, debrisBoxes, debrisMesh, LARGE_ISLAND, meshFracture, meshIsland, occupiedVoxels } from './debris-mesh';
 import { chunkSupport, DEBRIS_BOX_GROUPS, voxelCollider, worldBounds } from './static-colliders';
@@ -20,6 +20,7 @@ const CRUSH_INTERVAL = 0.25;
 const IMPACT_RETRY = 0.10;
 const DEBRIS_VOXEL_GROUPS = (1 << 16) | 1;
 const TOWERS: Tower[] = ['T1', 'T2', 'T3'];
+const SHATTER_IDS = MATERIALS.flatMap((m, id) => (m.shatters ? [id] : []));
 /** An island whose top reaches this height inside a tower's footprint carries that tower's roof. MBS roof: 195 m. */
 const ROOF_MIN_Y = 185;
 
@@ -394,7 +395,7 @@ export class Debris {
     const extent = coarse ? data.size.map((n) => n * data.voxelSize) as Vec3 : undefined;
     const mesh = debrisMesh(buffers ?? meshIsland(data), this.material, extent);
     const piece: Piece = {
-      ...data, body, mesh, tags, coarse, glass: coarse && data.data.includes(M.Glass),
+      ...data, body, mesh, tags, coarse, glass: coarse && SHATTER_IDS.some((id) => data.data.includes(id)),
       mass: 0, volume: 0, radius: 0, wet: false, waterVertex: 0, splashed,
       center: new Vector3(), linear: new Vector3(), angular: new Vector3(), crushLoadTime: 0, nextCrush: 0,
     };

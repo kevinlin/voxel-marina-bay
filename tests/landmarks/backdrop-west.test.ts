@@ -214,7 +214,7 @@ describe('Esplanade', () => {
 
   it('is a glass shell with a lot of sunshade spikes on it', () => {
     expect(countMaterial(g, M.Glass)).toBeGreaterThan(2000);
-    expect(countMaterial(g, M.Stone, (_x, y) => y > LAND + 14)).toBeGreaterThan(600);
+    expect(countMaterial(g, M.EspFin, (_x, y) => y > LAND + 14)).toBeGreaterThan(600);
   });
 
   it('covers every vertex of the OSM outlines it replaces', () => {

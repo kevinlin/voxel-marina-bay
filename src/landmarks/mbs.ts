@@ -168,7 +168,7 @@ function plateMat(plan: TowerPlan, xa: number, xb: number, ca: number, cb: numbe
   const side = x < xa + skin || x >= xb - skin;
   if (side || v < skin || v >= plan.len - skin) {
     if (k <= 1) return M.Frame; // slab edge + spandrel band
-    return (side ? v % 3 : (x - xa) % 3) < 0.5 ? M.Frame : M.Glass; // mullions
+    return (side ? v % 3 : (x - xa) % 3) < 0.5 ? M.Frame : M.MbsGlass; // mullions
   }
   if (k === 0) return M.Concrete; // floor slab
   if ((x < xa + 2.5 || x >= xb - 2.5) && (v + 3) % 12 < 1.5) return M.Concrete; // perimeter columns
@@ -256,8 +256,8 @@ function buildSkyPark(w: VoxelWriter, northTip: number, poolZ0: number, poolZ1: 
     const a = xl[k] + inset, b = xr[k] - inset;
     if (p[0] < a || p[0] >= b) return 0;
     if (y >= DECK_TOP - VS) return M.Paving; // walking surface
-    if (y < DECK_BOTTOM + VS) return M.White; // bottom plate
-    if (p[0] < a + 1 || p[0] >= b - 1 || !valid(k - 3) || !valid(k + 3)) return M.White; // skin + end caps
+    if (y < DECK_BOTTOM + VS) return M.SkyPark; // bottom plate
+    if (p[0] < a + 1 || p[0] >= b - 1 || !valid(k - 3) || !valid(k + 3)) return M.SkyPark; // skin + end caps
     if ((p[2] - northTip) % 8 < 1) return M.Steel; // ribs
     if (Math.abs(p[0] - (a + b) / 2) < 0.75) return M.Steel; // keel
     return 0;

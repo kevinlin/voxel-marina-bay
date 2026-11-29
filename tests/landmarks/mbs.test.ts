@@ -296,7 +296,46 @@ describe('MBS landmark: towers', () => {
   });
 });
 
+describe('MBS landmark: tower facade material', () => {
+  it('glazes the tower facade with M.MbsGlass and no M.Glass (slices between podium and SkyPark)', () => {
+    for (const y of [40.25, 100.25, 150.25]) {
+      let facade = 0, plain = 0;
+      for (const k of ['T1', 'T2', 'T3'] as const) {
+        for (const t of towerBlobs(y)[k]) {
+          // one 3.5 m floor of layers starting at the slab (the slab layer itself has no glazing)
+          for (let iy = iyOf(y); iy < iyOf(y) + 7; iy++) {
+            for (const [ix, iz] of t.cells) {
+              const m = grid.get(ix, iy, iz);
+              if (m === M.MbsGlass) facade++;
+              else if (m === M.Glass) plain++;
+            }
+          }
+        }
+      }
+      expect(facade, `MbsGlass in the floor at ${y} m`).toBeGreaterThan(500);
+      expect(plain, `Glass in the floor at ${y} m`).toBe(0);
+    }
+  });
+});
+
 describe('MBS landmark: SkyPark', () => {
+  it('skins the hull in M.SkyPark (bottom plate and outer skin), not M.White', () => {
+    for (const y of [186.25, 189.25]) {
+      const iy = iyOf(y);
+      const [nx, , nz] = GRID_DIMS;
+      let skin = 0, white = 0;
+      for (let iz = 0; iz < nz; iz++) {
+        for (let ix = 0; ix < nx; ix++) {
+          const m = grid.get(ix, iy, iz);
+          if (m === M.SkyPark) skin++;
+          else if (m === M.White) white++;
+        }
+      }
+      expect(skin, `SkyPark at ${y} m`).toBeGreaterThan(500);
+      expect(white, `White at ${y} m`).toBe(0);
+    }
+  });
+
   // deck band: hull + walkway, below the pavilions and trees
   const deckVoxels = (): { x: number; z: number; iy: number }[] => {
     const out: { x: number; z: number; iy: number }[] = [];

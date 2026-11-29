@@ -82,7 +82,7 @@ function superTree(w: VoxelWriter, t: Tree, tallest: boolean): void {
       if (d > baseR - (baseR - rt) * k) return 0;
       // vertical garden on a steel frame: planting with a rib every 60 degrees (the real trunks are planted, not bare)
       const rib = Math.abs(((Math.atan2(p[2], p[0]) / (Math.PI / 3)) % 1 + 1) % 1 - 0.5) > 0.38;
-      return rib ? M.Trunk : M.Foliage;
+      return rib ? M.Trunk : M.Supertree;
     }
     // umbrella: a bowl whose radius opens with height; dark frame underneath, planting on the inside
     const s = (y - yc) / (t.h - yc);

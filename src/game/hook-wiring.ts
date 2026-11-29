@@ -8,7 +8,7 @@ import type { StaticColliders } from '../sim/static-colliders';
 import type { Hud } from '../ui/hud';
 import type { CarveShape, ChunkUpdate, Island, Landmark, MarinaTestHook, Vec3 } from '../types';
 import { SparseGrid } from '../voxel/grid';
-import { M } from '../voxel/materials';
+import { MATERIALS } from '../voxel/materials';
 import { VoxelWriter } from '../voxel/writer';
 import { createHook } from './hook';
 import type { GameLoop } from './loop';
@@ -214,7 +214,8 @@ export class Game {
     if (result.removed > 0) {
       this.sfx(result.removed >= SOUND.crumbleLargeVoxels ? 'crumble_large' : 'crumble_small', at);
     }
-    const glass = result.byMaterial[M.Glass] ?? 0;
+    let glass = 0;
+    for (const [id, n] of Object.entries(result.byMaterial)) if (MATERIALS[Number(id)]?.shatters) glass += n;
     if (glass > 0) {
       this.deps.particles.glass(at, Math.min(1, glass / 400));
       this.sfx('glass_shatter', at);

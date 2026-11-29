@@ -82,7 +82,7 @@ function dome(w: VoxelWriter, d: Dome): void {
       a = py;
       b = Math.atan2(pv / d.av, pu / d.au) * ((d.au + d.av) / 2);
     }
-    return mod(a, PITCH) < 1 && mod(b, PITCH) < 1 ? M.Stone : 0;
+    return mod(a, PITCH) < 1 && mod(b, PITCH) < 1 ? M.EspFin : 0;
   });
 }
 
