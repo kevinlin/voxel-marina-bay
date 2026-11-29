@@ -6,6 +6,7 @@ import { AudioListener } from 'three';
 import { createAudio, type Audio } from './audio/audio';
 import { LEVELS } from './config';
 import { Particles } from './fx/particles';
+import { Activator } from './game/activation';
 import { Game, createGameHook, createReadiness, landmarkBoxes, type AudioLike } from './game/hook-wiring';
 import { GameLoop } from './game/loop';
 import { Player } from './game/player';
@@ -149,6 +150,7 @@ async function main() {
 
   const game = new Game({
     client,
+    activator: new Activator({ client, tiles: backdropTiles, index: () => backdropIndex, footprints }),
     meshes,
     statics,
     debris,
