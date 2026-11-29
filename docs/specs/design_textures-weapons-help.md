@@ -55,7 +55,7 @@ Status: approved by user 2026-11-29 ("Look good. Proceed"). Extends [design_voxe
 ## Textures
 
 - **Material id reaches the GPU.** The mesher writes the material id per vertex (the colour attribute already gets a 4th byte when repacked in `src/render/chunks.ts`; use it). All mesh producers follow: zone chunks, backdrop worker, debris islands.
-- **One texture array per map, layer = material id.** Albedo, normal, roughness (pack as the builder sees fit). 1024 x 1024 per layer, mipmapped. KTX2 (Basis UASTC) via KTX-Software `ktx create`, loaded with three.js `KTX2Loader`. Outputs committed under `public/tex/`.
+- **One texture array per map, layer = material id.** Albedo, normal, roughness (pack as the builder sees fit). 1024 x 1024 per layer, GPU mipmaps. Shipped as one WebP per layer per map under `public/tex/`, decoded off the main thread (`createImageBitmap` + `OffscreenCanvas` in a worker) into two `DataArrayTexture`s. About 220 MB of GPU memory at 19 layers x 2 maps, fine on the target machine. (My call, 2026-11-29: KTX2 was the first choice, but KTX-Software has no Homebrew formula and needs a manually downloaded installer. Revisit if memory or download size becomes a problem.)
 - **Texture is detail, palette is tone.** Albedo layers are normalised to mean 1 and multiplied onto the vertex colour (material rgb x AO). Before textures load, detail = 1, so the game looks exactly like today. `MATERIALS[].rgb` stays the single source of tone (particles, debris, HUD use it too). (My call.)
 - **Mapping.** Faces are axis-aligned, so planar mapping on the two in-face axes, per-material tile size in metres. Coordinates are the voxel's original grid position (object space), so detail stays glued to debris: debris geometry is built in original world coordinates and moved by `bodyPose x spawnPose^-1`, or the builder's equivalent.
 - **Lighting.** Normal map in the face's tangent frame; roughness map x table roughness; metalness per material. Sky reflections: PMREM environment from the existing `Sky`, set once (sun is fixed).
@@ -98,6 +98,6 @@ Belt modelled on the reference: number keys pick, mouse wheel steps, Q swaps to 
 
 ## Left to the builder
 
-- Exact map packing, tile sizes, shader structure, KTX2 settings.
+- Exact map packing, tile sizes, shader structure, WebP quality settings.
 - Which CC0 assets; prompts for generated textures; how seams are fixed.
 - Tool numbers (radii, speeds, budgets), visuals of projectiles and bombs, belt styling, icons.

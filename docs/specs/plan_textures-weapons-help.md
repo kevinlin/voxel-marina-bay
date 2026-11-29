@@ -6,7 +6,7 @@
 
 **Architecture:** Material id rides in the 4th byte of the vertex colour; one shared voxel shader samples albedo/roughness and normal texture arrays (layer = material id) in object-space planar coordinates, so detail sticks to debris. New tools are carve-shape generators on the existing `Tools` → `carve` path. Belt and controls lists live in one module that HUD, start screen and help panel read.
 
-**Tech Stack:** TypeScript, three.js 0.187 (`KTX2Loader`, `PMREMGenerator`), Rapier, Vitest, Playwright; build-time `sharp` and KTX-Software `ktx` CLI; `baoyu-image-gen --provider codex-cli`; ElevenLabs via `scripts/gen-audio.mjs`.
+**Tech Stack:** TypeScript, three.js 0.187 (`DataArrayTexture`, `PMREMGenerator`), Rapier, Vitest, Playwright; build-time `sharp`; `baoyu-image-gen --provider codex-cli`; ElevenLabs via `scripts/gen-audio.mjs`.
 
 **Spec:** [design_textures-weapons-help.md](design_textures-weapons-help.md) (parent: [design_voxel-marina-bay.md](design_voxel-marina-bay.md)).
 
@@ -24,7 +24,7 @@
 
 ## Review Focus
 
-1. **Textures before load / load failure:** the game is playable and looks like today while the KTX2 files are in flight, and if they 404. → T4 test `renders with detail = 1 when textures are absent`.
+1. **Textures before load / load failure:** the game is playable and looks like today while the texture files are in flight, and if they 404. → T4 test `renders with detail = 1 when textures are absent`.
 2. **Debris carries its pattern:** a piece that breaks off and rotates keeps the same texture on the same voxels. → T4 test `island mesh object-space positions equal source voxel world positions`.
 3. **Fracture and rebuild (R):** pieces from `meshFracture` and a reset world still show textures; no leaked GPU textures after R. → T4 test on fracture output offset; T9 MB-07 still passes.
 4. **New tools during pause, reset and range miss:** satchels, bombs and meteors in flight are cleared by R; a mark pointed at the sky does nothing; G with only satchels live still fires them. → T6 tests `reset clears pending timed blasts`, `mark on sky returns false`, `detonate fires satchels`.
@@ -62,7 +62,7 @@ Routing proposal: T3, T6, T7, T8 → `fast_worker`; T4 → `deep_reasoner` (shad
 
 **Files:**
 - Create: `scripts/texture-sources.json`, `scripts/fetch-pbr.mjs`, `scripts/gen-textures.mjs`, `scripts/build-textures.ts`, `scripts/texture-math.ts`
-- Create (outputs, committed): `public/tex/voxel-albedo.ktx2`, `public/tex/voxel-normal.ktx2`, `public/tex/voxel-textures.json`
+- Create (outputs, committed): `public/tex/voxel/albedo-<i>.webp`, `public/tex/voxel/normal-<i>.webp` (i = material id, two digits), `public/tex/voxel-textures.json`
 - Modify: `package.json` (scripts `fetch-pbr`, `gen-textures`, `build-textures`; devDependency `sharp`), `CLAUDE.md` (commands section)
 - Test: `tests/scripts/texture-math.test.ts`
 
@@ -75,8 +75,8 @@ Routing proposal: T3, T6, T7, T8 → `fast_worker`; T4 → `deep_reasoner` (shad
 - [ ] **Step 2:** `npx vitest run tests/scripts/texture-math.test.ts` → FAIL (module missing).
 - [ ] **Step 3:** Implement `scripts/texture-math.ts`. Run → PASS.
 - [ ] **Step 4:** `fetch-pbr.mjs` downloads the CC0 sets from `texture-sources.json` into `data/tex-src/pbr/` (skip existing files). `gen-textures.mjs` calls `baoyu-image-gen --provider codex-cli --ref <photos>` per landmark surface with a prompt for a seamless, orthographic, evenly lit 1024² surface swatch, into `data/tex-src/gen/` (skip existing). Each generated swatch is looked at before use; regenerate bad ones (driver reviews in T5 too).
-- [ ] **Step 5:** `build-textures.ts` (tsx + sharp): per material id, load source maps (or derive normal from luminance and roughness from table for generated swatches), resize to 1024, tileable pass for generated ones, normalise, pack, write per-layer PNGs to `data/tex-src/packed/`, then `ktx create --format R8G8B8A8_UNORM --encode uastc --uastc-quality 2 --zstd 18 --generate-mipmap --layers N` into the two `.ktx2` files, and write `voxel-textures.json`. KTX-Software: `brew install ktx-software` (dev machine only).
-- [ ] **Step 6:** Run `npm run build-textures`; check `ls -la public/tex/` shows both files and their total is ≤ 12 MB; `voxel-textures.json` layers equal MATERIALS names (one-line node check).
+- [ ] **Step 5:** `build-textures.ts` (tsx + sharp): per material id, load source maps (or derive normal from luminance and roughness from table for generated swatches), resize to 1024, tileable pass for generated ones, normalise, pack, write each layer as WebP (albedo quality 88 with alpha; normal lossless) to `public/tex/voxel/`, and write `voxel-textures.json`.
+- [ ] **Step 6:** Run `npm run build-textures`; check `du -sh public/tex/voxel` is ≤ 15 MB and every layer file exists; `voxel-textures.json` layers equal MATERIALS names (one-line node check).
 - [ ] **Step 7:** Commit scripts, tests, outputs, package.json, CLAUDE.md.
 
 ### Task 3: Landmark material ids and PBR table fields
@@ -99,12 +99,12 @@ Routing proposal: T3, T6, T7, T8 → `fast_worker`; T4 → `deep_reasoner` (shad
 
 **Files:**
 - Modify: `src/voxel/mesher.ts` (colour stride 4, A = material id), `src/render/chunks.ts` (copy A instead of 255), `src/world/backdrop.worker.ts` and wherever backdrop tiles are added, `src/sim/debris-mesh.ts`, `src/sim/debris.ts` (mesh frame), `src/render/voxel-material.ts`, `src/render/scene.ts` (PMREM environment), `src/main.ts`, `src/types.ts` (MeshBuffers doc: colours RGBA, A = id)
-- Create: `src/render/voxel-textures.ts`; copy three's Basis transcoder (`three/examples/jsm/libs/basis/`) to `public/basis/`
+- Create: `src/render/voxel-textures.ts`, `src/render/texture-decode.worker.ts` (fetch + `createImageBitmap` + `OffscreenCanvas.getImageData`, transfers RGBA buffers)
 - Test: `tests/voxel/mesher.test.ts`, `tests/render/chunks.test.ts`, `tests/sim/debris.test.ts`, `tests/render/voxel-textures.test.ts` (new)
 
 **Interfaces:**
 - Consumes: T3 `MaterialDef.tile/roughness/metalness`; T2 manifest format (until T2 lands, a test-only manifest with flat layers).
-- Produces: `loadVoxelTextures(renderer: WebGLRenderer, base: string): Promise<VoxelTextures>`; `interface VoxelTextures { albedo: CompressedArrayTexture; normal: CompressedArrayTexture; layers: string[] }`; `setVoxelTextures(material: MeshStandardMaterial, tex: VoxelTextures | null): void` (null = detail 1, flat normal). `createVoxelMaterial(voxelSize)` keeps its signature. Hook: `stats().textures: boolean` (true once both arrays are bound).
+- Produces: `loadVoxelTextures(renderer: WebGLRenderer, base: string): Promise<VoxelTextures>`; `interface VoxelTextures { albedo: DataArrayTexture; normal: DataArrayTexture; layers: string[] }` (RGBA8, `generateMipmaps = true`, `LinearMipmapLinearFilter`, anisotropy = renderer max capped at 8; albedo array in sRGB colour space); `setVoxelTextures(material: MeshStandardMaterial, tex: VoxelTextures | null): void` (null = detail 1, flat normal). `createVoxelMaterial(voxelSize)` keeps its signature. Hook: `stats().textures: boolean` (true once both arrays are bound).
 - Shader requirements: id = `round(vColor.a * 255)`; output alpha forced to 1; planar coords from object-space position on the two in-face axes divided by `MATERIALS[id].tile` (uniform float array); albedo detail ×2 multiplied onto vertex colour; roughness = map A; metalness per id (uniform array); normal in the face's tangent frame; detail and normal fade to neutral as texels go sub-pixel (keep existing fwidth fades); existing per-voxel noise and edge darkening kept but halved where textured.
 - Debris frame: island geometry is built in original world coordinates and its mesh is offset so `objectPosition === original voxel world position`; the visible transform stays `bodyPose`. Fracture pieces inherit their parent's original frame.
 
