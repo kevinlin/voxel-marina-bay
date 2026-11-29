@@ -365,6 +365,7 @@ export class Game {
       destroyed: this.deps.hud.destroyed,
       bill: this.deps.hud.bill,
       bodies: this.debris.count(),
+      awake: this.debris.count(), // C0 placeholder: T1 replaces with Debris.awakeCount()
       voxels: this.counted.voxels,
       explosions: this.tools.explosions(),
       impactCarves: this.debris.impactCarves(),
@@ -436,6 +437,7 @@ export function createGameHook(readiness: Readiness, textures?: Pick<MarinaTestH
           gridHash: () => game.client.hash(),
           useTool: (tool, from, dir) => game.use(tool, from, dir),
           voxelAt: (p) => game.client.mirror.get(...game.client.mirror.toVoxel(p)),
+          activated: () => [], // C0 placeholder: T3c reports the Activator's set
         },
       );
       if (selected) parts.push({ tool: selected });

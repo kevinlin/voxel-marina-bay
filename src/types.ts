@@ -23,6 +23,8 @@ export interface CarveResult {
   removed: number;
   byMaterial: Record<number, number>;
   region: { min: Vec3; max: Vec3 };
+  /** World metres: direct cuts + crushed supports + released islands. Set on the worker's carved replies (wakes frozen debris). */
+  removedBounds?: { min: Vec3; max: Vec3 } | null;
 }
 
 export interface Island {
@@ -83,7 +85,23 @@ export type ToSim =
   | { t: 'init'; gen: number; zone: typeof ZONE }
   // One detonation / one frame of impacts = one batch: carve every shape, then run findFailures once over the union region.
   | { t: 'carve'; gen: number; id: number; shapes: CarveShape[]; cause: 'rocket' | 'charge' | 'impact' }
-  | { t: 'reset'; gen: number }; // gen = new generation number
+  | { t: 'reset'; gen: number } // gen = new generation number
+  // Build backdrop items into the zone grid (breakable on first hit). Queued like a carve, so a later carve sees them.
+  | { t: 'activate'; gen: number; id: number; items: ActivateItem[] };
+
+/** 'osm:<Footprint.osm>' (all polygons with that OSM id) | 'landmark:<Landmark.id>'. */
+export type BackdropItemId = string;
+export type ActivateItem =
+  | { id: BackdropItemId; kind: 'building'; footprints: Footprint[] } // every polygon of that OSM id
+  | { id: BackdropItemId; kind: 'landmark'; landmark: string }; // Landmark.id in BACKDROP_LANDMARKS
+/** One item's triangles inside one merged backdrop tile mesh, and the bounds of those triangles (metres). */
+export interface BackdropItemRange {
+  id: BackdropItemId;
+  start: number; // into the tile mesh's indices
+  count: number;
+  min: Vec3;
+  max: Vec3;
+}
 
 export interface ChunkUpdate {
   key: number;
@@ -94,7 +112,8 @@ export interface ChunkUpdate {
 export type FromSim =
   | { t: 'ready'; gen: number; chunks: ChunkUpdate[]; voxels: number; hash: number }
   | { t: 'carved'; gen: number; id: number; result: CarveResult; chunks: ChunkUpdate[]; islands: Island[] }
-  | { t: 'reset-done'; gen: number; chunks: ChunkUpdate[]; voxels: number; hash: number };
+  | { t: 'reset-done'; gen: number; chunks: ChunkUpdate[]; voxels: number; hash: number }
+  | { t: 'activated'; gen: number; id: number; ids: BackdropItemId[]; chunks: ChunkUpdate[] };
 
 // --- test hook (T7 owns src/game/hook.ts; e2e uses it) ---
 export type Tower = 'T1' | 'T2' | 'T3';
@@ -114,7 +133,7 @@ export interface TextureStatus {
 export interface MarinaTestHook {
   ready: Promise<void>; // resolves when zone meshes + all backdrop tiles are uploaded AND input is enabled
   readyAt: number; // ms since navigation start when ready resolved
-  placeCharge(p: Vec3, n: Vec3): void;
+  placeCharge(p: Vec3, n: Vec3): boolean; // false when the charge was not accepted (24 live, bad arguments)
   detonate(): void;
   fireRocket(from: Vec3, dir: Vec3): void;
   advance(seconds: number): Promise<void>; // fixed 1/60 steps, waits for worker replies; correctness only, not timing
@@ -125,11 +144,12 @@ export interface MarinaTestHook {
   towerVoxels(tower: Tower): number; // grid voxels inside the tower's original footprint
   deckVoxelsAbove(tower: Tower): number; // grid voxels at SkyPark deck height above that tower's footprint
   gridHash(): number; // hash of the mirror grid (same function as the worker)
-  lastHit(): { backdrop: boolean; p: Vec3 } | null;
+  lastHit(): { backdrop: boolean; p: Vec3; item?: BackdropItemId } | null; // item: the backdrop item hit
   stats(): {
     destroyed: number;
     bill: number;
     bodies: number;
+    awake: number; // dynamic debris bodies that are not sleeping
     voxels: number;
     explosions: number;
     impactCarves: number;
@@ -142,6 +162,7 @@ export interface MarinaTestHook {
   tool(): ToolId; // the player's current selection
   voxelAt(p: Vec3): number; // material id in the mirror grid at world point p (0 = air)
   textures(): TextureStatus;
+  activated(): BackdropItemId[]; // backdrop items made breakable so far (sorted); empty after reset()
 }
 
 declare global {

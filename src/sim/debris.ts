@@ -712,7 +712,7 @@ export function debrisHookPart(
         destroyed: 0, bill: 0, voxels: mirror().count(), explosions: 0,
         zoneDrawCalls: 0, backdropTiles: { loaded: 0, expected: 0 },
       }),
-      bodies: debris.count(), impactCarves: debris.impactCarves(),
+      bodies: debris.count(), awake: debris.count(), impactCarves: debris.impactCarves(), // awake: C0 placeholder until T1
     }),
   };
 }

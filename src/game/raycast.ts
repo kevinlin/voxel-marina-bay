@@ -1,5 +1,5 @@
 import { LEVELS } from '../config';
-import type { Footprint, Vec2, Vec3 } from '../types';
+import type { BackdropItemId, Footprint, Vec2, Vec3 } from '../types';
 import type { SparseGrid } from '../voxel/grid';
 
 export interface VoxelHit {
@@ -14,6 +14,7 @@ export interface BackdropHit {
   point: Vec3;
   normal: Vec3;
   distance: number;
+  item: BackdropItemId; // the backdrop item hit ('' until items carry ids)
 }
 
 export type WorldHit = (VoxelHit & { backdrop: false }) | (BackdropHit & { backdrop: true });
@@ -249,7 +250,7 @@ export class BackdropIndex {
         const at = hi;
         const q = pt(at);
         const hitItem = solid(at) ?? it;
-        return { point: q, normal: this.faceNormal(hitItem, q), distance: at };
+        return { point: q, normal: this.faceNormal(hitItem, q), distance: at, item: '' };
       }
       if (t >= maxDist) return null;
       prev = t;

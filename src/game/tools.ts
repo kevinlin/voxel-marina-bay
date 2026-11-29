@@ -809,7 +809,7 @@ export type ToolsHookPart = Pick<MarinaTestHook, 'placeCharge' | 'detonate' | 'f
 export function toolsHookPart(tools: Tools | ToolsOptions): ToolsHookPart {
   const t = tools instanceof Tools ? tools : new Tools(tools);
   return {
-    placeCharge: (p, n) => { t.placeCharge(p, n); },
+    placeCharge: (p, n) => t.placeCharge(p, n),
     detonate: () => { void t.detonate(); },
     fireRocket: (from, dir) => { t.fireRocket(from, dir); },
     legRing: (tower, leg, count) => t.legRing(tower, leg, count),

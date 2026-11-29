@@ -19,3 +19,22 @@ export const ZONE: { voxel: 0.5; min: Vec3; max: Vec3 } = {
 };
 
 export const BACKDROP = { voxel: 1 } as const;
+
+// The world box projected (src/geo/project.ts cannot be imported here: it imports ORIGIN from this file; the flat
+// metres-per-degree below agree with its series within 1 m at this latitude), padded so every backdrop item fits: Riverside Point already reaches past the box's west edge (x -1899.6 vs -1858).
+const GRID_PAD = 120;
+const M_PER_DEG_LAT = 110574;
+const M_PER_DEG_LON = 111320 * Math.cos((ORIGIN.lat * Math.PI) / 180);
+/** Extent of the zone grid (sparse): the projected world box padded 120 m, y -8..300. ZONE stays the box built at load. */
+export const GRID: { min: Vec3; max: Vec3 } = {
+  min: [
+    Math.floor((WORLD_BOX.w - ORIGIN.lon) * M_PER_DEG_LON) - GRID_PAD,
+    -8,
+    Math.floor(-(WORLD_BOX.n - ORIGIN.lat) * M_PER_DEG_LAT) - GRID_PAD,
+  ],
+  max: [
+    Math.ceil((WORLD_BOX.e - ORIGIN.lon) * M_PER_DEG_LON) + GRID_PAD,
+    300,
+    Math.ceil(-(WORLD_BOX.s - ORIGIN.lat) * M_PER_DEG_LAT) + GRID_PAD,
+  ],
+};

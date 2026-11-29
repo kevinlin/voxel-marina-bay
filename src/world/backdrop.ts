@@ -1,6 +1,6 @@
 import { BACKDROP, LEVELS } from '../config';
 import { project } from '../geo/project';
-import type { Footprint, Landmark, MeshBuffers } from '../types';
+import type { BackdropItemRange, Footprint, Landmark, MeshBuffers } from '../types';
 import { SparseGrid } from '../voxel/grid';
 import { meshGrid } from '../voxel/mesher';
 import { VoxelWriter } from '../voxel/writer';
@@ -22,7 +22,7 @@ export interface BackdropPlan {
 /** Messages from the backdrop worker. */
 export type BackdropMsg =
   | { t: 'plan'; expected: number }
-  | { t: 'tile'; tile: [number, number]; mesh: MeshBuffers }
+  | { t: 'tile'; tile: [number, number]; mesh: MeshBuffers; items: BackdropItemRange[] }
   | { t: 'done' };
 
 export function tileKey(tile: [number, number]): string {
@@ -136,7 +136,7 @@ export function buildBackdrop(
     const meshes = items.map(buildItem).filter((m) => m.indices.length > 0);
     const [tx, tz] = key.split(',').map(Number) as [number, number];
     const mesh = mergeMeshes(meshes);
-    post({ t: 'tile', tile: [tx, tz], mesh }, [mesh.positions.buffer, mesh.normals.buffer, mesh.colors.buffer, mesh.indices.buffer] as ArrayBuffer[]);
+    post({ t: 'tile', tile: [tx, tz], mesh, items: [] }, [mesh.positions.buffer, mesh.normals.buffer, mesh.colors.buffer, mesh.indices.buffer] as ArrayBuffer[]);
   }
   post({ t: 'done' });
   return { tiles: plan.tiles.size, buildings: plan.footprints.length, landmarks: plan.landmarks.length };

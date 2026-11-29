@@ -140,6 +140,7 @@ export class SimClient {
       this.pump();
       return;
     }
+    if (msg.t === 'activated') return; // C0 placeholder: T3b adds SimClient.activate
     const req = this.inflight;
     if (!req || req.id !== msg.id) return;
     this.apply(msg.chunks);

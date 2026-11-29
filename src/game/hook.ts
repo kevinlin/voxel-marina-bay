@@ -13,6 +13,7 @@ const METHODS = [
   'deckVoxelsAbove',
   'gridHash',
   'lastHit',
+  'activated',
   'stats',
   'frameTimes',
   'reset',

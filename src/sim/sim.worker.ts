@@ -136,9 +136,13 @@ export function createSimCore({ build, post }: SimCoreOptions): SimCore {
         return;
       }
       if (!grid || msg.gen !== gen) return;
+      if (msg.t === 'activate') {
+        post({ t: 'activated', gen, id: msg.id, ids: [], chunks: [] }); // C0 placeholder: T3b builds the items
+        return;
+      }
       const shapes: CarveShape[] = msg.shapes;
       const resist = msg.cause === 'rocket';
-      const result: CarveResult = { removed: 0, byMaterial: {}, region: { min: [0, 0, 0], max: [-1, -1, -1] } };
+      const result: CarveResult = { removed: 0, byMaterial: {}, region: { min: [0, 0, 0], max: [-1, -1, -1] }, removedBounds: null }; // C0: T1 fills removedBounds
       let region: Region | undefined;
       grid.takeDirty();
       for (const shape of shapes) {
