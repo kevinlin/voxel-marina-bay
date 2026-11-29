@@ -3,7 +3,7 @@ import type { RigidBody } from '@dimforge/rapier3d-compat';
 import { Mesh, MeshBasicMaterial, Scene, Vector3 } from 'three';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZONE } from '../../src/config';
-import { Debris, debrisHookPart } from '../../src/sim/debris';
+import { BODY_LIMIT, Debris, debrisHookPart } from '../../src/sim/debris';
 import { meshIsland } from '../../src/sim/debris-mesh';
 import { createSimCore } from '../../src/sim/sim.worker';
 import { StaticColliders } from '../../src/sim/static-colliders';
@@ -193,7 +193,7 @@ describe('Debris', () => {
     const [base, middle, top] = bodies().sort((a, b) => a.translation().y - b.translation().y);
     expect([base, middle, top].every((body) => body.isFixed())).toBe(true);
     expect(top.worldCom().y).toBeCloseTo(5.25, 1);
-    for (let i = 0; i < 298; i++) debris.spawn(cube([10_000 + i * 4, 20, 0], [6, 3, 6]));
+    for (let i = 0; i < BODY_LIMIT - 2; i++) debris.spawn(cube([10_000 + i * 4, 20, 0], [6, 3, 6]));
     expect(base.isValid()).toBe(false);
     expect(middle.isDynamic()).toBe(true);
     expect(top.isDynamic()).toBe(true);
@@ -289,10 +289,10 @@ describe('Debris', () => {
     const smallest = bodies()[0];
     for (let i = 1; i < 400; i++) debris.spawn(cube([i * 2, 20, 0], [2, 2, 2], M.Foliage));
     expect(smallest.isValid()).toBe(false);
-    expect(debris.count()).toBe(300);
-    expect(bodies()).toHaveLength(300);
-    expect(scene.children).toHaveLength(300);
-    expect(shatters).toBe(100);
+    expect(debris.count()).toBe(BODY_LIMIT);
+    expect(bodies()).toHaveLength(BODY_LIMIT);
+    expect(scene.children).toHaveLength(BODY_LIMIT);
+    expect(shatters).toBe(400 - BODY_LIMIT);
   });
 
   it.each(['NaN velocity', 'outside WORLD_BOX', 'below −50 m'])('removes a body with %s in one step', (problem) => {
