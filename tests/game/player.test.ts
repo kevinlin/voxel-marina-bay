@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { Player, WHEEL_STEP } from '../../src/game/player';
-import type { ToolId, Vec3 } from '../../src/types';
+import { Player, stepPlayer, SUBSTEP, WHEEL_STEP, type PlayerInput, type PlayerState } from '../../src/game/player';
+import { BackdropIndex } from '../../src/game/raycast';
+import type { Footprint, ToolId, Vec3 } from '../../src/types';
 import { SparseGrid } from '../../src/voxel/grid';
+import { M } from '../../src/voxel/materials';
 import { FakeCanvas, FakeDocument, FakeNode } from '../ui/fake-dom';
 
 /** Delivers an event with fields to the listeners a node registered. */
@@ -111,5 +113,88 @@ describe('belt input', () => {
     expect(r.used).toEqual(['cannon']);
     r.key('KeyG');
     expect(r.detonated()).toBe(1);
+  });
+});
+
+describe('stepPlayer (floor, lift and sub-steps)', () => {
+  const none: PlayerInput = { forward: false, back: false, left: false, right: false, jump: false, down: false, fast: false };
+  const stand = (x: number, y: number, z: number, fly = false): PlayerState => ({ pos: [x, y, z], vel: [0, 0, 0], yaw: 0, pitch: 0, fly, onGround: false });
+  // voxel (0,0,0) starts at (-10, 0, -10), so a voxel index is (metres + 10) * 2 on x and z, metres * 2 on y
+  const mk = (dimY = 80) => new SparseGrid(0.5, [-10, 0, -10], [80, dimY, 80]);
+  const fillBox = (g: SparseGrid, a: Vec3, b: Vec3, m: number) => {
+    for (let z = a[2]; z <= b[2]; z++) for (let y = a[1]; y <= b[1]; y++) for (let x = a[0]; x <= b[0]; x++) g.set(x, y, z, m);
+  };
+  const water = () => 0;
+
+  it('sub-steps are at most 0.25 m, under the 0.35 m radius', () => {
+    expect(SUBSTEP).toBe(0.25);
+  });
+
+  it('fly down over water stops at the surface', () => {
+    const s = stand(0, 20, 0, true);
+    for (let i = 0; i < 3 * 60; i++) stepPlayer(s, { ...none, down: true, fast: true }, 1 / 60, { grid: mk(), groundY: water });
+    expect(s.pos[1]).toBeCloseTo(0, 3);
+  });
+
+  it('fast fly does not cross a 0.5 m wall', () => {
+    const g = mk();
+    fillBox(g, [0, 0, 10], [79, 79, 10], M.Concrete); // one voxel thick: z -5..-4.5
+    for (let k = 0; k < 10; k++) { // different phases of the 2 m steps against the wall
+      const s = stand(0, 5, 20 + k * 0.19, true); // yaw 0 flies towards -z
+      s.vel[2] = -120;
+      for (let i = 0; i < 60; i++) stepPlayer(s, { ...none, forward: true, fast: true }, 1 / 60, { grid: g, groundY: water });
+      expect(s.pos[2]).toBeGreaterThanOrEqual(-4.5 + 0.35 - 1e-3);
+      expect(s.pos[2]).toBeLessThan(-3); // it did reach the wall
+    }
+  });
+
+  it('starting inside solid lifts straight up', () => {
+    const g = mk();
+    fillBox(g, [0, 0, 0], [79, 2, 79], M.Concrete); // block up to y = 1.5
+    fillBox(g, [0, 7, 0], [79, 8, 79], M.Concrete); // ceiling from y = 3.5, leaving a 2 m gap
+    const s = stand(1.25, 0.25, -2.5);
+    stepPlayer(s, { ...none, forward: true, right: true }, 1 / 60, { grid: g, groundY: water });
+    expect(s.pos[0]).toBe(1.25);
+    expect(s.pos[2]).toBe(-2.5);
+    expect(s.pos[1]).toBeCloseTo(1.5, 4);
+  });
+
+  it('below the floor lifts to the floor', () => {
+    const s = stand(3, -3, 4);
+    stepPlayer(s, none, 1 / 60, { grid: mk(), groundY: water });
+    expect(s.pos[1]).toBeCloseTo(0, 4);
+    expect(s.pos[0]).toBe(3);
+    expect(s.pos[2]).toBe(4);
+  });
+
+  it('buried in a tall column lifts to its top', () => {
+    const g = mk(500);
+    fillBox(g, [18, 0, 18], [21, 399, 21], M.Concrete); // x, z -1..1, y 0..200
+    const s = stand(0, 100, 0, true);
+    stepPlayer(s, none, 1 / 60, { grid: g, groundY: water });
+    expect(s.pos[1]).toBeCloseTo(200, 4);
+  });
+
+  it('lifts onto a backdrop roof when buried in an item', () => {
+    const outer: [number, number][] = [[-10, -10], [10, -10], [10, 10], [-10, 10]];
+    const f: Footprint = { osm: 'way/1', outer, holes: [], height: 30, minHeight: 0, kind: 'office', seed: 1 };
+    const backdrop = new BackdropIndex([f]); // land +2, so the roof is at 32
+    const s = stand(0, 10, 0);
+    stepPlayer(s, none, 1 / 60, { grid: mk(), backdrop, groundY: () => 2 });
+    expect(s.pos[1]).toBeCloseTo(32, 4);
+  });
+
+  it('overlapping does not grant free movement', () => {
+    const g = mk();
+    fillBox(g, [0, 0, 0], [79, 9, 79], M.Concrete); // wide slab up to y = 5
+    const s = stand(0, 2, 0);
+    stepPlayer(s, { ...none, forward: true, fast: true }, 1 / 60, { grid: g, groundY: water });
+    expect(s.pos[0]).toBe(0);
+    expect(s.pos[2]).toBe(0);
+    expect(s.pos[1]).toBeCloseTo(5, 4);
+    // input resumes on the next step, on top of the slab
+    stepPlayer(s, { ...none, forward: true }, 1 / 60, { grid: g, groundY: water });
+    expect(s.pos[2]).toBeLessThan(0);
+    expect(s.pos[1]).toBeCloseTo(5, 3);
   });
 });

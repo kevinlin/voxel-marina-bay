@@ -211,3 +211,25 @@ describe('stepPlayer (collision)', () => {
     expect(roof.pos[1]).toBeCloseTo(32, 1);
   });
 });
+
+describe('BackdropIndex.topsAt', () => {
+  const idx = new BackdropIndex(
+    [footprint('way/1', square(100, 100, 10), 30), footprint('way/2', square(200, 100, 20), 40, [square(200, 100, 8)])],
+    { boxes: [{ min: [300, 0, 300], max: [310, 55, 310] }] },
+  );
+
+  it('returns the y1 of the items overlapping the x-z box', () => {
+    expect(idx.topsAt([95, 0, 95], [96, 5, 96])).toEqual([32]); // land +2 plus 30 m
+    expect(idx.topsAt([302, 0, 302], [303, 5, 303])).toEqual([55]);
+  });
+
+  it('is empty in open ground, inside a courtyard hole and above no item', () => {
+    expect(idx.topsAt([0, 0, 0], [1, 5, 1])).toEqual([]);
+    expect(idx.topsAt([199, 0, 99], [201, 5, 101])).toEqual([]);
+  });
+
+  it('lists every item the box touches', () => {
+    const two = new BackdropIndex([footprint('way/1', square(0, 0, 10), 30), footprint('way/2', square(15, 0, 10), 50)]);
+    expect([...two.topsAt([4, 0, -1], [6, 5, 1])].sort((a, b) => a - b)).toEqual([32, 52]);
+  });
+});

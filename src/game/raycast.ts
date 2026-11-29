@@ -234,6 +234,32 @@ export class BackdropIndex {
     return false;
   }
 
+  /** The `y1` (top, metres) of each backdrop item whose footprint overlaps the box's x-z extent, whatever the height. Same footprint sampling as `blocks`. */
+  topsAt(min: Vec3, max: Vec3): number[] {
+    const c = this.cell;
+    const seen = new Set<number>();
+    const tops: number[] = [];
+    for (let cz = Math.floor(min[2] / c); cz <= Math.floor(max[2] / c); cz++) {
+      for (let cx = Math.floor(min[0] / c); cx <= Math.floor(max[0] / c); cx++) {
+        for (const id of this.cells.get(this.key(cx, cz)) ?? []) {
+          if (seen.has(id)) continue;
+          seen.add(id);
+          const it = this.items[id];
+          if (max[0] < it.x0 || min[0] > it.x1 || max[2] < it.z0 || min[2] > it.z1) continue;
+          let over = !it.outer;
+          for (let a = 0; !over && a <= 2; a++) {
+            for (let b = 0; !over && b <= 2; b++) {
+              const x = min[0] + ((max[0] - min[0]) * a) / 2, z = min[2] + ((max[2] - min[2]) * b) / 2;
+              over = inRing(it.outer!, x, z) && !(it.holes ?? []).some((h) => inRing(h, x, z));
+            }
+          }
+          if (over) tops.push(it.y1);
+        }
+      }
+    }
+    return tops;
+  }
+
   /** First backdrop solid along the ray within maxDist metres (marched at 0.5 m, then bisected to the surface). */
   raycast(origin: Vec3, dir: Vec3, maxDist: number): BackdropHit | null {
     const d = norm(dir);
