@@ -21,6 +21,8 @@ const CRUSH_INTERVAL = 0.25;
 const REST_TIME = 2;
 const REST_SPEED_SQUARED = 0.3 ** 2;
 const REST_DROP = 0.25;
+const JITTER_REST_TIME = 4;
+const REST_CENTER_TRAVEL_SQUARED = 0.10 ** 2;
 const PILE_MARGIN = 0.5;
 const IMPACT_RETRY = 0.10;
 const DEBRIS_VOXEL_GROUPS = (1 << 16) | 1;
@@ -56,6 +58,9 @@ interface Piece extends PieceData {
   nextCrush: number;
   restSince?: number;
   restHeight: number;
+  positionSince?: number;
+  restCenter: Vector3;
+  positionHeight: number;
 }
 
 interface Impact {
@@ -204,6 +209,7 @@ export class Debris {
   private readonly frozen = new Map<Piece, Box3>();
   private readonly point = new Vector3();
   private readonly velocity = new Vector3();
+  private readonly postCenter = new Vector3();
   private readonly roofs = new Map<Tower, Roof>();
   private readonly byCollider = new Map<number, Piece>();
   private readonly listeners = new Set<(event: DebrisEvent) => void>();
@@ -255,8 +261,8 @@ export class Debris {
 
     const settling = new Set<Piece>();
     for (const piece of this.dynamic) {
-      const center = piece.body.worldCom();
-      if (!inWorld(center) || !this.syncMesh(piece)) {
+      piece.body.worldCom(this.postCenter);
+      if (!inWorld(this.postCenter) || !this.syncMesh(piece)) {
         this.remove(piece);
         continue;
       }
@@ -269,7 +275,9 @@ export class Debris {
         const vy = piece.linear.y + piece.angular.z * (point.x - piece.center.x) - piece.angular.x * (point.z - piece.center.z);
         events.push({ kind: 'splash', p: [point.x, LEVELS.water, point.z], energy: 0.5 * piece.mass * vy ** 2 });
       }
-      if (this.isResting(piece, bottom)) settling.add(piece);
+      const steadyFor = this.steadyPositionTime(piece, this.postCenter, bottom);
+      const resting = this.isResting(piece, bottom);
+      if (steadyFor + 1e-9 >= JITTER_REST_TIME || (resting && steadyFor + 1e-9 >= REST_TIME)) settling.add(piece);
     }
 
     const strongest = new Map<Piece, Impact>();
@@ -284,6 +292,9 @@ export class Debris {
       const piece = this.byCollider.get(handle);
       if (!piece) return;
       const other = this.byCollider.get(otherHandle);
+      // Contact impulses between bodies with no measured progress cannot keep them awake.
+      if ((!this.dynamic.has(piece) || settling.has(piece))
+        && (!other || !this.dynamic.has(other) || settling.has(other))) return;
       const target = this.world.getCollider(otherHandle);
       if (!target) return;
       const collider = this.world.getCollider(handle);
@@ -347,6 +358,7 @@ export class Debris {
     for (const [piece, impact] of strongest) {
       if (this.frozen.has(piece)) this.thaw(new Set([piece]));
       piece.restSince = undefined;
+      settling.delete(piece);
       if (impact.p) events.push({ kind: 'impact', p: impact.p, energy: impact.energy });
       if (impact.energy < FRACTURE_ENERGY) continue;
       if (piece.glass && impact.p) events.push({ kind: 'shatter', p: impact.p, energy: impact.energy });
@@ -357,7 +369,7 @@ export class Debris {
     this.enforceLimit(events);
     for (const roof of this.roofs.values()) this.roofY(roof);
     for (const piece of settling) {
-      if (piece.restSince !== undefined && this.dynamic.has(piece) && !this.fractures.has(piece)) this.freeze(piece);
+      if (this.dynamic.has(piece) && !this.fractures.has(piece)) this.freeze(piece);
     }
     this.emit(events);
     return carves;
@@ -488,6 +500,7 @@ export class Debris {
       ...data, body, mesh, texOrigin, tags, coarse, glass: coarse && SHATTER_IDS.some((id) => data.data.includes(id)),
       mass: 0, volume: 0, radius: 0, wet: false, splashed,
       center: new Vector3(), linear: new Vector3(), angular: new Vector3(), crushLoadTime: 0, nextCrush: 0, restHeight: 0,
+      restCenter: new Vector3(), positionHeight: 0,
     };
     const attach = (collider: RAPIER.ColliderDesc) => {
       const attached = this.world.createCollider(collider.setFriction(0.8).setRestitution(0.05)
@@ -584,6 +597,17 @@ export class Debris {
     return this.time - piece.restSince + 1e-9 >= REST_TIME;
   }
 
+  private steadyPositionTime(piece: Piece, center: Vector3, bottom: number): number {
+    if (piece.positionSince === undefined || center.distanceToSquared(piece.restCenter) >= REST_CENTER_TRAVEL_SQUARED
+      || piece.positionHeight - bottom >= REST_DROP) {
+      piece.positionSince = this.time;
+      piece.restCenter.copy(center);
+      piece.positionHeight = bottom;
+    }
+    piece.positionHeight = Math.max(piece.positionHeight, bottom);
+    return this.time - piece.positionSince;
+  }
+
   private freeze(piece: Piece): void {
     const { body, center, linear, angular } = piece;
     body.worldCom(center);
@@ -615,6 +639,7 @@ export class Debris {
       this.frozen.delete(piece);
       this.setBodyDynamic(piece.body, true);
       piece.restSince = undefined;
+      piece.positionSince = undefined;
       piece.crushLoadTime = 0;
       this.dynamic.add(piece);
       bounds.expandByScalar(PILE_MARGIN);
