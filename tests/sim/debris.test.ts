@@ -123,6 +123,30 @@ describe('Debris', () => {
     for (let i = 0; i < body.numColliders(); i++) expect(body.collider(i).activeEvents()).toBe(0);
   });
 
+  it('freezes contact jitter bounded to the same place even when reported speeds stay high', () => {
+    debris.spawn(cube([-30, 2.01, 0]));
+    const [body] = bodies();
+    for (let i = 0; i < 600 && body.isDynamic(); i++) {
+      body.setLinvel({ x: i % 2 ? -0.6 : 0.6, y: 0, z: 0 }, true);
+      debris.step(dt);
+    }
+    expect(body.translation().x).toBeCloseTo(-30, 1);
+    expect(body.isFixed()).toBe(true);
+  });
+
+  it.each([{ x: 0.1, y: 0, z: 0 }, { x: 0, y: -0.1, z: 0 }])('keeps resolving slow travel at %j', (velocity) => {
+    debris.spawn(cube([-30, 10, 0]));
+    const [body] = bodies();
+    body.setGravityScale(0, true);
+    for (let i = 0; i < 480; i++) {
+      body.setLinvel(velocity, true);
+      debris.step(dt);
+    }
+    const p = body.translation();
+    expect(Math.hypot(p.x + 30, p.y - 10)).toBeGreaterThan(0.75);
+    expect(body.isDynamic()).toBe(true);
+  });
+
   it('lets 200 voxels of rubble rest on concrete for ten seconds without crushing it', () => {
     concreteSlab();
     debris.spawn(cube([-43.5, 2.51, 4.5], [5, 8, 5]));

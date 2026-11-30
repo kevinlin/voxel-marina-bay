@@ -21,6 +21,7 @@ export async function makeTowerFallFixture() {
   const debris = new Debris(RAPIER, world, new Scene(), material, towers);
   return {
     debris,
+    world,
     build: (zone: typeof ZONE) => buildZone(footprints, zone),
     applyChunks(mirror: SparseGrid, updates: ChunkUpdate[], colliderOffset = 0) {
       for (const { key, data } of updates) mirror.setChunk(...mirror.unkey(key), data);
