@@ -14,162 +14,450 @@
       "name": "Anchor",
       "colour": "detail",
       "mean": [
-        92,
-        88,
-        82
+        100,
+        96,
+        92
       ]
     },
     {
       "name": "Concrete",
       "colour": "detail",
       "mean": [
-        178,
-        170,
-        158
+        97,
+        93,
+        89
       ]
     },
     {
       "name": "Steel",
       "colour": "detail",
       "mean": [
-        96,
-        102,
-        110
+        81,
+        86,
+        92
       ]
     },
     {
       "name": "Glass",
       "colour": "detail",
       "mean": [
-        120,
-        148,
-        168
+        36,
+        64,
+        79
       ]
     },
     {
       "name": "Frame",
       "colour": "detail",
       "mean": [
-        44,
-        48,
-        54
+        29,
+        33,
+        32
       ]
     },
     {
       "name": "Stone",
       "colour": "detail",
       "mean": [
-        150,
-        146,
-        140
+        181,
+        177,
+        173
       ]
     },
     {
       "name": "White",
       "colour": "detail",
       "mean": [
-        236,
-        236,
-        232
+        215,
+        211,
+        208
       ]
     },
     {
       "name": "Foliage",
       "colour": "detail",
       "mean": [
-        72,
-        130,
-        60
+        96,
+        109,
+        48
       ]
     },
     {
       "name": "Paving",
       "colour": "detail",
       "mean": [
-        190,
-        190,
-        186
+        160,
+        155,
+        142
       ]
     },
     {
       "name": "Roof",
       "colour": "detail",
       "mean": [
-        118,
-        112,
-        108
+        107,
+        108,
+        104
       ]
     },
     {
       "name": "Trunk",
       "colour": "detail",
       "mean": [
-        64,
-        52,
-        44
+        121,
+        102,
+        80
       ]
     },
     {
       "name": "Soil",
       "colour": "detail",
       "mean": [
-        110,
-        90,
-        70
+        123,
+        105,
+        81
       ]
     },
     {
       "name": "MbsGlass",
       "colour": "detail",
       "mean": [
-        120,
-        148,
-        168
+        92,
+        129,
+        143
       ]
     },
     {
       "name": "SkyPark",
       "colour": "detail",
       "mean": [
-        236,
-        236,
-        232
+        176,
+        179,
+        183
       ]
     },
     {
       "name": "ArtSkin",
       "colour": "detail",
       "mean": [
-        236,
-        236,
-        232
+        198,
+        198,
+        186
       ]
     },
     {
       "name": "EspFin",
       "colour": "detail",
       "mean": [
-        150,
-        146,
-        140
+        90,
+        93,
+        90
       ]
     },
     {
       "name": "HelixSteel",
       "colour": "detail",
       "mean": [
-        96,
-        102,
-        110
+        171,
+        169,
+        167
       ]
     },
     {
       "name": "Supertree",
       "colour": "detail",
       "mean": [
-        72,
+        78,
+        80,
+        42
+      ]
+    },
+    {
+      "name": "CurtainBlue",
+      "colour": "detail",
+      "mean": [
+        47,
+        117,
+        197
+      ]
+    },
+    {
+      "name": "CurtainGrey",
+      "colour": "detail",
+      "mean": [
+        25,
+        43,
+        61
+      ]
+    },
+    {
+      "name": "CurtainSilver",
+      "colour": "detail",
+      "mean": [
+        152,
+        171,
+        190
+      ]
+    },
+    {
+      "name": "Residential",
+      "colour": "detail",
+      "mean": [
+        161,
+        173,
+        188
+      ]
+    },
+    {
+      "name": "Shophouse",
+      "colour": "detail",
+      "mean": [
+        147,
+        145,
+        115
+      ]
+    },
+    {
+      "name": "Masonry",
+      "colour": "detail",
+      "mean": [
+        137,
+        125,
+        115
+      ]
+    },
+    {
+      "name": "StoneClad",
+      "colour": "detail",
+      "mean": [
+        173,
+        175,
+        176
+      ]
+    },
+    {
+      "name": "Precast",
+      "colour": "detail",
+      "mean": [
+        162,
+        168,
+        173
+      ]
+    },
+    {
+      "name": "mbfc-curtain-wall",
+      "colour": "absolute",
+      "mean": [
+        66,
+        131,
+        195
+      ]
+    },
+    {
+      "name": "mbfc-residential-glass",
+      "colour": "absolute",
+      "mean": [
+        116,
+        133,
+        149
+      ]
+    },
+    {
+      "name": "sail-residential-glass",
+      "colour": "absolute",
+      "mean": [
+        139,
+        162,
+        181
+      ]
+    },
+    {
+      "name": "raffles-vertical-glass",
+      "colour": "absolute",
+      "mean": [
+        70,
+        101,
+        107
+      ]
+    },
+    {
+      "name": "oue-dark-glass",
+      "colour": "absolute",
+      "mean": [
+        47,
+        62,
+        75
+      ]
+    },
+    {
+      "name": "ofc-aqua-glass",
+      "colour": "absolute",
+      "mean": [
+        156,
+        203,
+        208
+      ]
+    },
+    {
+      "name": "pier-red-roof",
+      "colour": "absolute",
+      "mean": [
+        182,
+        86,
+        53
+      ]
+    },
+    {
+      "name": "16cq-white-grid",
+      "colour": "absolute",
+      "mean": [
+        141,
+        164,
+        175
+      ]
+    },
+    {
+      "name": "maybank-stripes",
+      "colour": "absolute",
+      "mean": [
+        61,
+        105,
+        139
+      ]
+    },
+    {
+      "name": "orp-silver",
+      "colour": "absolute",
+      "mean": [
+        172,
+        179,
+        186
+      ]
+    },
+    {
+      "name": "orp-blue-glass",
+      "colour": "absolute",
+      "mean": [
+        60,
+        86,
+        111
+      ]
+    },
+    {
+      "name": "uob-granite",
+      "colour": "absolute",
+      "mean": [
+        136,
+        147,
+        158
+      ]
+    },
+    {
+      "name": "ocbc-window-strips",
+      "colour": "absolute",
+      "mean": [
+        141,
+        142,
+        140
+      ]
+    },
+    {
+      "name": "capitaspring-fins",
+      "colour": "absolute",
+      "mean": [
+        66,
+        61,
+        62
+      ]
+    },
+    {
+      "name": "mo-white-bands",
+      "colour": "absolute",
+      "mean": [
         130,
-        60
+        142,
+        148
+      ]
+    },
+    {
+      "name": "mo-mint-green",
+      "colour": "absolute",
+      "mean": [
+        116,
+        146,
+        140
+      ]
+    },
+    {
+      "name": "pan-pacific-pilaster",
+      "colour": "absolute",
+      "mean": [
+        172,
+        176,
+        175
+      ]
+    },
+    {
+      "name": "ritz-window-grid",
+      "colour": "absolute",
+      "mean": [
+        164,
+        156,
+        150
+      ]
+    },
+    {
+      "name": "millenia-stone",
+      "colour": "absolute",
+      "mean": [
+        127,
+        120,
+        114
+      ]
+    },
+    {
+      "name": "raffles-city-hotel",
+      "colour": "absolute",
+      "mean": [
+        136,
+        147,
+        153
+      ]
+    },
+    {
+      "name": "raffles-city-tower-glass",
+      "colour": "absolute",
+      "mean": [
+        63,
+        85,
+        105
+      ]
+    },
+    {
+      "name": "south-beach-glass",
+      "colour": "absolute",
+      "mean": [
+        68,
+        85,
+        100
+      ]
+    },
+    {
+      "name": "dome-glass",
+      "colour": "detail",
+      "mean": [
+        129,
+        146,
+        147
+      ]
+    },
+    {
+      "name": "fullerton-granite",
+      "colour": "absolute",
+      "mean": [
+        218,
+        209,
+        197
       ]
     }
   ],
@@ -177,6 +465,151 @@
     "width": 2048,
     "height": 512,
     "pad": 8,
-    "layers": []
+    "layers": [
+      {
+        "name": "logo-hsbc",
+        "aspect": 3.7176470588235295,
+        "mean": [
+          235,
+          116,
+          125
+        ]
+      },
+      {
+        "name": "logo-dbs",
+        "aspect": 3.346820809248555,
+        "mean": [
+          255,
+          164,
+          164
+        ]
+      },
+      {
+        "name": "logo-standard-chartered",
+        "aspect": 2.5454545454545454,
+        "mean": [
+          124,
+          198,
+          187
+        ]
+      },
+      {
+        "name": "logo-deutsche-bank",
+        "aspect": 4.8076923076923075,
+        "mean": [
+          255,
+          255,
+          255
+        ]
+      },
+      {
+        "name": "logo-oue",
+        "aspect": 2.2222222222222223,
+        "mean": [
+          255,
+          255,
+          255
+        ]
+      },
+      {
+        "name": "logo-keppel",
+        "aspect": 2.9927007299270074,
+        "mean": [
+          252,
+          242,
+          244
+        ]
+      },
+      {
+        "name": "logo-revolut",
+        "aspect": 4.53125,
+        "mean": [
+          255,
+          255,
+          255
+        ]
+      },
+      {
+        "name": "logo-onerafflesplace",
+        "aspect": 6.5,
+        "mean": [
+          166,
+          206,
+          57
+        ]
+      },
+      {
+        "name": "logo-uob",
+        "aspect": 3.566666666666667,
+        "mean": [
+          252,
+          188,
+          192
+        ]
+      },
+      {
+        "name": "logo-maybank",
+        "aspect": 4.24,
+        "mean": [
+          206,
+          166,
+          13
+        ]
+      },
+      {
+        "name": "logo-ocbc",
+        "aspect": 3.7,
+        "mean": [
+          237,
+          28,
+          36
+        ]
+      },
+      {
+        "name": "logo-jp-morgan",
+        "aspect": 4.666666666666667,
+        "mean": [
+          255,
+          255,
+          255
+        ]
+      },
+      {
+        "name": "logo-mandarin-oriental",
+        "aspect": 14.833333333333334,
+        "mean": [
+          47,
+          93,
+          74
+        ]
+      },
+      {
+        "name": "logo-mandarin-oriental-fan",
+        "aspect": 1.9775280898876404,
+        "mean": [
+          255,
+          255,
+          255
+        ]
+      },
+      {
+        "name": "logo-pan-pacific",
+        "aspect": 4.875,
+        "mean": [
+          82,
+          67,
+          37
+        ]
+      },
+      {
+        "name": "logo-fullerton-hotel",
+        "aspect": 11.842105263157896,
+        "mean": [
+          201,
+          161,
+          74
+        ]
+      }
+    ]
   }
 }

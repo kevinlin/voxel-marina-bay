@@ -6,7 +6,7 @@ import { logoOnWall } from './towers/geometry';
 // the outside (+x) on the left, so the artwork reads left to right as seen from the bay. The line is about 20 m long
 // (artwork aspect 11.83, so 1.7 m high), centred on the frieze.
 const SUBSTRATE = 'FullertonGranite';
-const SUBSTRATE_RGB: Surface['rgb'] = [214, 198, 168]; // keep equal to the FullertonGranite row (checked by the test)
+const SUBSTRATE_RGB: Surface['rgb'] = [218, 209, 197]; // keep equal to the FullertonGranite row (checked by the test)
 
 // logoOnWall only knows the base substrates, so it is asked for Stone (FullertonGranite's base) and the row is
 // then re-pointed at FullertonGranite, the material that is actually under the ink.

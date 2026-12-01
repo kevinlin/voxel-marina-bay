@@ -26,11 +26,11 @@ function chamfered(a: number, b: number, cut: number, angle: number): Polygon {
 }
 
 export const FAMILIES: FacadeFamily[] = [
-  { name: 'orp-silver', layer: 'orp-silver', base: 'Concrete', rgb: [198, 201, 201], tile: 12, roughness: 0.65, metalness: 0.15 },
-  { name: 'orp-blue-glass', layer: 'orp-blue-glass', base: 'Glass', rgb: [66, 85, 107], tile: 12, roughness: 0.26, metalness: 0.1 },
-  { name: 'uob-granite', layer: 'uob-granite', base: 'Concrete', rgb: [182, 185, 186], tile: 12, roughness: 0.72, metalness: 0.05 },
-  { name: 'ocbc-window-strips', layer: 'ocbc-window-strips', base: 'Concrete', rgb: [112, 125, 133], tile: 12, roughness: 0.72, metalness: 0 },
-  { name: 'capitaspring-fins', layer: 'capitaspring-fins', base: 'Glass', rgb: [51, 58, 65], tile: 12, roughness: 0.35, metalness: 0.12 },
+  { name: 'orp-silver', layer: 'orp-silver', base: 'Concrete', rgb: [172, 179, 186], tile: 12, roughness: 0.65, metalness: 0.15 },
+  { name: 'orp-blue-glass', layer: 'orp-blue-glass', base: 'Glass', rgb: [60, 86, 111], tile: 12, roughness: 0.26, metalness: 0.1 },
+  { name: 'uob-granite', layer: 'uob-granite', base: 'Concrete', rgb: [136, 147, 158], tile: 12, roughness: 0.72, metalness: 0.05 },
+  { name: 'ocbc-window-strips', layer: 'ocbc-window-strips', base: 'Concrete', rgb: [141, 142, 140], tile: 12, roughness: 0.72, metalness: 0 },
+  { name: 'capitaspring-fins', layer: 'capitaspring-fins', base: 'Glass', rgb: [66, 61, 62], tile: 12, roughness: 0.35, metalness: 0.12 },
 ];
 
 const orpOne = originAt(-1074, -121);

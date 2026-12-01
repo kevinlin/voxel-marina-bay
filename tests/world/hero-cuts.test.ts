@@ -100,7 +100,7 @@ it('an OSM footprint under a hero leaves the hero\'s cells empty', () => {
 });
 
 it('footprints away from heroes are unchanged', () => {
-  const ids = ['way/44414591', 'way/172915373', 'way/335167786'];
+  const ids = ['way/44414591', 'way/172915373', 'way/75435748']; // way/335167786 became part of the uob-plaza heroes (H3)
   const samples = backdropFootprints(footprints).filter((f) => ids.includes(f.osm));
   expect(samples).toHaveLength(ids.length);
   for (const f of samples) {

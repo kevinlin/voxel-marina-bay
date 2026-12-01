@@ -38,15 +38,15 @@ function part(origin: TowerConfig['origin'], p: Polygon, base: number, top: numb
 
 export const FAMILIES: FacadeFamily[] = [
   // White tower with dark horizontal window bands: Mandarin Oriental and Parkroyal.
-  { name: 'mo-white-bands', base: 'Concrete', layer: 'mo-white-bands', rgb: [206, 208, 204], tile: 13.2, roughness: 0.7, metalness: 0 },
+  { name: 'mo-white-bands', base: 'Concrete', layer: 'mo-white-bands', rgb: [130, 142, 148], tile: 13.2, roughness: 0.7, metalness: 0 },
   // The pale mint top band and the full-height green corner stripe of Mandarin Oriental.
-  { name: 'mo-mint-green', base: 'Concrete', layer: 'mo-mint-green', rgb: [143, 199, 176], tile: 12, roughness: 0.6, metalness: 0 },
+  { name: 'mo-mint-green', base: 'Concrete', layer: 'mo-mint-green', rgb: [116, 146, 140], tile: 12, roughness: 0.6, metalness: 0 },
   // Pan Pacific: white concrete with tight vertical pilasters.
-  { name: 'pan-pacific-pilaster', base: 'Concrete', layer: 'pan-pacific-pilaster', rgb: [224, 222, 214], tile: 12, roughness: 0.75, metalness: 0 },
+  { name: 'pan-pacific-pilaster', base: 'Concrete', layer: 'pan-pacific-pilaster', rgb: [172, 176, 175], tile: 12, roughness: 0.75, metalness: 0 },
   // The Ritz-Carlton slab: a regular grid of small deep windows in off-white.
-  { name: 'ritz-window-grid', base: 'Concrete', layer: 'ritz-window-grid', rgb: [212, 198, 192], tile: 12, roughness: 0.8, metalness: 0 },
+  { name: 'ritz-window-grid', base: 'Concrete', layer: 'ritz-window-grid', rgb: [164, 156, 150], tile: 12, roughness: 0.8, metalness: 0 },
   // Conrad and Millenia Tower: stone slabs with punched square windows.
-  { name: 'millenia-stone', base: 'Stone', layer: 'millenia-stone', rgb: [170, 156, 146], tile: 12, roughness: 0.8, metalness: 0 },
+  { name: 'millenia-stone', base: 'Stone', layer: 'millenia-stone', rgb: [127, 120, 114], tile: 12, roughness: 0.8, metalness: 0 },
 ];
 
 // ---------------------------------------------------------------- Mandarin Oriental

@@ -43,12 +43,12 @@ const centroid = (ring: Vec2[]): Vec2 => [
 
 export const FAMILIES: FacadeFamily[] = [
   // Near-black glass; the slab edges read as pale bands.
-  { name: 'oue-dark-glass', base: 'Glass', layer: 'oue-dark-glass', rgb: [38, 46, 58], tile: 12, roughness: 0.12, metalness: 0.1 },
-  { name: 'ofc-aqua-glass', base: 'Glass', layer: 'ofc-aqua-glass', rgb: [104, 154, 160], tile: 12, roughness: 0.15, metalness: 0.1 },
-  { name: '16cq-white-grid', base: 'Glass', layer: '16cq-white-grid', rgb: [170, 186, 208], tile: 12, roughness: 0.3, metalness: 0.05 },
-  { name: 'maybank-stripes', base: 'Glass', layer: 'maybank-stripes', rgb: [92, 112, 138], tile: 12, roughness: 0.2, metalness: 0.1 },
+  { name: 'oue-dark-glass', base: 'Glass', layer: 'oue-dark-glass', rgb: [47, 62, 75], tile: 12, roughness: 0.12, metalness: 0.1 },
+  { name: 'ofc-aqua-glass', base: 'Glass', layer: 'ofc-aqua-glass', rgb: [156, 203, 208], tile: 12, roughness: 0.15, metalness: 0.1 },
+  { name: '16cq-white-grid', base: 'Glass', layer: '16cq-white-grid', rgb: [141, 164, 175], tile: 12, roughness: 0.3, metalness: 0.05 },
+  { name: 'maybank-stripes', base: 'Glass', layer: 'maybank-stripes', rgb: [61, 105, 139], tile: 12, roughness: 0.2, metalness: 0.1 },
   // Clifford Pier's red tiled roof.
-  { name: 'pier-red-roof', base: 'Stone', layer: 'pier-red-roof', rgb: [152, 64, 48], tile: 6, roughness: 0.75, metalness: 0 },
+  { name: 'pier-red-roof', base: 'Stone', layer: 'pier-red-roof', rgb: [182, 86, 53], tile: 6, roughness: 0.75, metalness: 0 },
 ];
 
 // ---------------------------------------------------------------- OUE Bayfront, OUE Link

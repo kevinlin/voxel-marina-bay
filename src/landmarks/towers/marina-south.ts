@@ -74,10 +74,10 @@ const suitesBase = outline(suitesPodium, suitesOrigin);
 const asiaPlaza = outline(asiaPodium, asiaPodiumOrigin);
 
 export const FAMILIES: FacadeFamily[] = [
-  { name: 'mbfc-curtain-wall', base: 'Glass', layer: 'mbfc-curtain-wall', rgb: [59, 92, 138], tile: 12, roughness: 0.25, metalness: 0.1 },
-  { name: 'mbfc-residential-glass', base: 'Glass', layer: 'mbfc-residential-glass', rgb: [79, 105, 132], tile: 12, roughness: 0.35, metalness: 0.1 },
-  { name: 'sail-residential-glass', base: 'Glass', layer: 'sail-residential-glass', rgb: [121, 146, 164], tile: 12, roughness: 0.32, metalness: 0.1 },
-  { name: 'raffles-vertical-glass', base: 'Glass', layer: 'raffles-vertical-glass', rgb: [59, 90, 102], tile: 12, roughness: 0.28, metalness: 0.1 },
+  { name: 'mbfc-curtain-wall', base: 'Glass', layer: 'mbfc-curtain-wall', rgb: [66, 131, 195], tile: 12, roughness: 0.25, metalness: 0.1 },
+  { name: 'mbfc-residential-glass', base: 'Glass', layer: 'mbfc-residential-glass', rgb: [116, 133, 149], tile: 12, roughness: 0.35, metalness: 0.1 },
+  { name: 'sail-residential-glass', base: 'Glass', layer: 'sail-residential-glass', rgb: [139, 162, 181], tile: 12, roughness: 0.32, metalness: 0.1 },
+  { name: 'raffles-vertical-glass', base: 'Glass', layer: 'raffles-vertical-glass', rgb: [70, 101, 107], tile: 12, roughness: 0.28, metalness: 0.1 },
 ];
 
 export const TOWERS: TowerConfig[] = [

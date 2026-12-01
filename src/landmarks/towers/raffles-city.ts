@@ -29,10 +29,10 @@ const southOrigin: Origin = { lat: 1.2942216, lon: 103.8559518 };
 
 export const FAMILIES: FacadeFamily[] = [
   // Off-white concrete with recessed window bays, the Swissôtel and Fairmont skin (OSM colour #c8ccd4).
-  { name: 'raffles-city-hotel', base: 'Concrete', layer: 'raffles-city-hotel', rgb: [196, 198, 202], tile: 12, roughness: 0.85, metalness: 0 },
-  { name: 'raffles-city-tower-glass', base: 'Glass', layer: 'raffles-city-tower-glass', rgb: [74, 84, 96], tile: 12, roughness: 0.25, metalness: 0.1 },
+  { name: 'raffles-city-hotel', base: 'Concrete', layer: 'raffles-city-hotel', rgb: [136, 147, 153], tile: 12, roughness: 0.85, metalness: 0 },
+  { name: 'raffles-city-tower-glass', base: 'Glass', layer: 'raffles-city-tower-glass', rgb: [63, 85, 105], tile: 12, roughness: 0.25, metalness: 0.1 },
   // Dark grey-blue glass behind silver diagonal sun-shading, the South Beach zebra stripes.
-  { name: 'south-beach-glass', base: 'Glass', layer: 'south-beach-glass', rgb: [56, 68, 86], tile: 12, roughness: 0.2, metalness: 0.15 },
+  { name: 'south-beach-glass', base: 'Glass', layer: 'south-beach-glass', rgb: [68, 85, 100], tile: 12, roughness: 0.2, metalness: 0.15 },
 ];
 
 /** Distance from the origin to the ring along `angle`; the ring must be star-shaped about the origin. */
