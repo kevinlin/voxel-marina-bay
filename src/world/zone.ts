@@ -5,7 +5,7 @@ import type { Footprint, Vec3 } from '../types';
 import { CHUNK, SparseGrid } from '../voxel/grid';
 import { VoxelWriter } from '../voxel/writer';
 import { ZONE_LANDMARKS, zoneFootprints } from './registry';
-import { buildStructure, footprintColumns } from './structure';
+import { buildStructure, extrusionShape, footprintColumns } from './structure';
 
 /**
  * Solid prism of `f` between world heights y0 and y1 (m), sampled at voxel-centre columns. The top voxel layer uses
@@ -17,7 +17,7 @@ export function extrudeFootprint(grid: SparseGrid, f: Footprint, y0: number, y1:
   const iy0 = Math.max(0, Math.floor((y0 - oy) / vs + 0.5));
   const iy1 = Math.min(grid.dims[1], Math.floor((y1 - oy) / vs + 0.5)); // exclusive
   if (iy1 <= iy0) return;
-  for (const [ix, iz] of footprintColumns(grid, f)) {
+  for (const [ix, iz] of footprintColumns(grid, extrusionShape(f))) {
     for (let iy = iy0; iy < iy1 - 1; iy++) grid.set(ix, iy, iz, wall);
     grid.set(ix, iy1 - 1, iz, iy1 - 1 === iy0 ? wall : roof);
   }
@@ -29,7 +29,9 @@ export function buildZone(footprints: Footprint[], zone: typeof ZONE = ZONE, bou
   // the GRID-sized grid. GRID.min is a whole number of chunks below ZONE.min, so no voxel is touched, chunk order is kept,
   // and the landmark builders' hot loops stay on one SparseGrid class (an overriding subclass cost ~0.5 s of load).
   const local = new SparseGrid(zone.voxel, zone.min, gridDims(zone, zone.voxel));
-  for (const f of zoneFootprints(footprints, zone).sort((a, b) => a.minHeight - b.minHeight)) buildStructure(local, f);
+  for (const f of zoneFootprints(footprints, zone).sort((a, b) => a.minHeight - b.minHeight)) {
+    buildStructure(local, f, undefined, extrusionShape(f));
+  }
   for (const l of ZONE_LANDMARKS) {
     const [x, z] = project(l.placement.lat, l.placement.lon);
     l.build(new VoxelWriter(local, [x, 0, z], l.placement.rotY));
