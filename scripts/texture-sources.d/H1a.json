@@ -1,0 +1,20 @@
+{
+  "generated": {
+    "mbfc-curtain-wall": {
+      "surface": "mbfc-curtain-wall",
+      "normalStrength": 1,
+      "description": "MBFC office curtain wall in mid to deep sky blue, with light grey mullions every 1.5 m and slim horizontal spandrels every 4 m. Flat reflective glazing with restrained pane-to-pane variation.",
+      "refs": "mbfc-tower-2",
+      "span": 12,
+      "colour": "absolute"
+    },
+    "mbfc-residential-glass": {
+      "surface": "mbfc-residential-glass",
+      "normalStrength": 2,
+      "description": "Marina Bay Residences grey-blue glazing behind recessed balcony strips. Pale grey slab edges repeat every 3 m, with slim dark railings and vertical window divisions behind them.",
+      "refs": "marina-bay-residences",
+      "span": 12,
+      "colour": "absolute"
+    }
+  }
+}
