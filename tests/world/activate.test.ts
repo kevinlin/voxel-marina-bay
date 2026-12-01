@@ -123,7 +123,7 @@ describe('activation', () => {
   );
 
   it('OSM samples', () => {
-    const samples = ['way/116905042', 'relation/16780066', 'way/335167805'];
+    const samples = ['way/46595418', 'relation/16780066', 'way/335167805']; // Singapore Land Tower, 190 m.
     expect(building('relation/16780066').footprints).toHaveLength(51);
     for (const osm of samples) {
       const request = building(osm);
