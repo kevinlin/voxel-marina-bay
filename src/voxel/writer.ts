@@ -23,6 +23,19 @@ export class VoxelWriter {
     this.sin = Math.sin(rotY);
   }
 
+  get voxelSize(): number {
+    return this.grid.voxelSize;
+  }
+
+  /** The same grid in world coordinates, for operations such as logo placement. */
+  inWorld(): VoxelWriter {
+    return new VoxelWriter(this.grid);
+  }
+
+  materialAt(p: Vec3): number {
+    return this.grid.get(...this.grid.toVoxel(this.toWorld(p)));
+  }
+
   /** Nested local frame: `offset` and `rotY` are relative to this writer's frame. */
   at(offset: Vec3, rotY = 0): VoxelWriter {
     return new VoxelWriter(this.grid, this.toWorld(offset), this.rotY + rotY);
@@ -95,6 +108,17 @@ export class VoxelWriter {
       p[2] = z;
       const m = inside(p);
       return m > 0 ? m : -1;
+    });
+  }
+
+  /** Visits cell centres like fill, with 0 to carve and -1 to keep the current material. */
+  paint(min: Vec3, max: Vec3, sample: (p: Vec3, current: number) => number): void {
+    const p: Vec3 = [0, 0, 0];
+    this.rasterWith(min, max, (x, y, z) => {
+      p[0] = x;
+      p[1] = y;
+      p[2] = z;
+      return sample(p, this.materialAt(p));
     });
   }
 

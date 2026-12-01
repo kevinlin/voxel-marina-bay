@@ -22,6 +22,7 @@ Data and asset scripts (rarely needed, outputs are committed):
 
 - `npm run fetch-osm`: pulls raw OSM from Overpass into `data/osm/raw.json` (network).
 - `npm run build-osm`: turns `raw.json` into `public/data/buildings.json` and `ground.json` (no network). `data/height-overrides.json` patches building heights.
+- `npx tsx scripts/hero-outlines.ts <group> <osm id>...` exports world-metre polygons from `public/data/buildings.json` to `src/landmarks/towers/<group>.outlines.ts`.
 - `npm run fetch-pbr`: downloads the CC0 ambientCG 1K sets listed in `scripts/texture-sources.json` into `data/tex-src/pbr/` (network, skips existing).
 - `npm run gen-textures`: generates landmark swatches `data/tex-src/gen/<surface>.png` via baoyu-image-gen (codex-cli) from `data/texture-refs/`; uses image-generation quota, don't run without asking.
 - `npm run build-textures`: turns the scanned sets and swatches into `public/tex/voxel/{albedo,normal}-XX.webp` and `public/tex/voxel-textures.json` (no network; missing swatches become neutral layers; fails over 30 MB).
@@ -47,6 +48,7 @@ Data and asset scripts (rarely needed, outputs are committed):
 - **Game loop:** `src/game/loop.ts` runs fixed `STEP = 1/60` sim steps then one render; `advance(seconds)` lets tests step deterministically. Collapse tests assert on simulation time, not wall-clock frames.
 - **Wiring:** `src/main.ts` creates the real parts; `src/game/hook-wiring.ts` (`Game` class, `window.__marina`) connects player, tools (`src/game/tools.ts`), raycast, debris, fx, audio, HUD. Interfaces like `AudioLike`/`ParticlesLike` exist so tests can substitute fakes.
 - **Landmarks:** one hand-built module per landmark in `src/landmarks/`, each writing voxels via `VoxelWriter`. Materials and strengths: `src/voxel/materials.ts` (`M`).
+- **Hero towers:** `src/landmarks/towers/` turns group configs into backdrop landmarks. The kit draws sections, crowns and custom parts on their own footing and paints logo materials last. Group configs use material names and import only types and pure geometry.
 - **Rendering:** `src/render/` (chunk meshes, ground, scene, auto quality / pixel ratio). Vertex attributes are repacked to 4-byte strides because 3-byte attributes are slow.
 
 ## Constraints from the spec

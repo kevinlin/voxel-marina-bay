@@ -109,3 +109,22 @@ describe('VoxelWriter', () => {
     expect(g.count()).toBe(64);
   });
 });
+
+describe('VoxelWriter paint', () => {
+  it.each([1, 0.5])('writer paint sees the current material at %s m', (size) => {
+    const g = new SparseGrid(size, [-4, 0, -4], [16, 8, 16]);
+    const w = new VoxelWriter(g).at([0, 0, 0], Math.PI / 2);
+    expect(w.voxelSize).toBe(size);
+    w.box([0, 0, 0], [size, size, size], M.Concrete);
+    w.box([size, 0, 0], [2 * size, size, size], M.Stone);
+    w.box([2 * size, 0, 0], [3 * size, size, size], M.Steel);
+    w.paint([0, 0, 0], [4 * size, size, size], (_, current) => {
+      if (current === M.Concrete) return M.Glass;
+      if (current === M.Stone) return M.Air;
+      return -1;
+    });
+    const at = (x: number) => g.get(...g.toVoxel([size / 2, size / 2, -(x + 0.5) * size]));
+    expect([at(0), at(1), at(2), at(3)]).toEqual([M.Glass, M.Air, M.Steel, M.Air]);
+    expect(g.count()).toBe(2);
+  });
+});
