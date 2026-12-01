@@ -62,7 +62,7 @@ describe('Marina Centre hotels', () => {
   it('every tower in the task is registered in HERO_LANDMARKS', () => {
     const ids = new Set(HERO_LANDMARKS.map((l) => l.id));
     for (const t of TOWERS) expect(ids.has(t.id), t.id).toBe(true);
-    for (const id of ['mandarin-oriental', 'parkroyal-marina-bay', 'marina-square', 'pan-pacific', 'ritz-carlton-millenia', 'conrad-marina-bay', 'millenia-tower']) {
+    for (const id of ['mandarin-oriental', 'parkroyal-marina-bay', 'pan-pacific', 'ritz-carlton-millenia', 'conrad-marina-bay', 'millenia-tower']) {
       expect(ids.has(id), id).toBe(true);
     }
   });

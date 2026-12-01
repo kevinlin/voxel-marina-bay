@@ -73,16 +73,6 @@ const moBay = 210;
 const parkroyalSteps: [number, number][] = [
   [742205661, 24.5], [742205662, 31.5], [742205659, 38.5], [742205663, 45.5], [742205658, 52.5], [742205664, 59.5], [742205657, 66.5], [742205665, 73.5],
 ];
-const parkroyalPolygons = [742205647, 742205648, 742205656, ...parkroyalSteps.map(([id]) => id)].map(outline);
-
-
-// Marina Square mall parts that lie under or beside a hotel are drawn by that hotel, as a shell cut around every
-// hotel footprint (grown by 0.4% so a cell centre exactly on a shared edge belongs to the hotel and not to the mall).
-const mallCutouts: Polygon[] = [...parkroyalPolygons, outline(393090482), outline(743776032), moWedge].map((c) => scaled(c, 1.004));
-const mallPart = (origin: TowerConfig['origin'], id: number, top: number): Section => {
-  const p = outline(id);
-  return part(origin, { outer: p.outer, holes: [...p.holes, ...mallCutouts.map((c) => c.outer)] }, 0, top, 'Concrete');
-};
 
 const mandarinOriental: TowerConfig = {
   id: 'mandarin-oriental',
@@ -127,23 +117,6 @@ const parkroyal: TowerConfig = {
 };
 
 
-// Marina Square: the low mall that joins the hotels. The mall parts wrap the hotel footprints, so each section is cut
-// around the hotels, which stand on their own footings.
-const mallOrigin = originAt([-390, -870]);
-const mallParts: [number, number][] = [
-  [742205655, 10.5], [742205649, 14], [742205650, 14], [742205651, 17.5], [742205652, 17.5], [742205654, 3.5],
-  [743776028, 14], [743776029, 14], [743776030, 10.5], [743776031, 14], [743776033, 17.5], [743776034, 17.5], [743776035, 17.5],
-  [393090491, 10.5],
-];
-
-const marinaSquare: TowerConfig = {
-  id: 'marina-square',
-  osm: [303311927, ...mallParts.map(([id]) => id)].map((n) => `way/${n}`),
-  origin: mallOrigin,
-  sections: mallParts.map(([id, top]) => mallPart(mallOrigin, id, top)),
-  crown: { kind: 'flat' },
-};
-
 // ---------------------------------------------------------------- Pan Pacific
 
 const ppOrigin = originAt([-226, -989]);
@@ -163,20 +136,6 @@ const panPacific: TowerConfig = {
   crown: { kind: 'disc', radius: 13, at: 141, thickness: 2.5, section: 3 },
   // The crest and wordmark sit in the 10 m band of the south face that shows above the stone block.
   logos: [{ layer: 'logo-pan-pacific', section: 3, facing: 166, centre: 134.5, width: 18, aspect: 4.827 }],
-};
-
-// The covered walkway that wraps the hotel (w393090492): its own config, cut around the hotel's drawn footprints.
-const panPacificWalkway: TowerConfig = {
-  id: 'pan-pacific-walkway',
-  osm: ['way/393090492'],
-  origin: ppOrigin,
-  sections: [
-    (() => {
-      const w = outline(393090492);
-      return part(ppOrigin, { outer: w.outer, holes: [...w.holes, outline(393090482).outer, outline(393090400).outer, ppSlab.outer] }, 0, 6, 'Concrete', { solid: true });
-    })(),
-  ],
-  crown: { kind: 'flat' },
 };
 
 // ---------------------------------------------------------------- Ritz-Carlton Millenia
@@ -244,4 +203,4 @@ const millenia: TowerConfig = {
   })),
 };
 
-export const TOWERS: TowerConfig[] = [mandarinOriental, parkroyal, marinaSquare, panPacific, panPacificWalkway, ritz, conrad, millenia];
+export const TOWERS: TowerConfig[] = [mandarinOriental, parkroyal, panPacific, ritz, conrad, millenia];
