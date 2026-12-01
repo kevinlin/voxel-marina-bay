@@ -93,3 +93,77 @@ describe('Marina South pilot towers', () => {
     expect(HERO_LANDMARKS.map((l) => l.id)).toEqual(expect.arrayContaining(heights.map(([id]) => id)));
   });
 });
+
+const frontageHeights = [
+  ['mbfc-t1', 192],
+  ['mbfc-t3', 239],
+  ['marina-bay-suites', 227],
+  ['the-sail-marina-bay', 245],
+  ['the-sail-central-park', 215],
+  ['asia-square-t1', 229],
+  ['asia-square-t2', 221],
+  ['one-raffles-quay-north', 245],
+  ['one-raffles-quay-south', 140],
+] as const;
+
+describe('Marina South frontage towers', () => {
+  it.each(frontageHeights)('%s reaches %d m above land', (id, height) => {
+    const grid = build(id, 1);
+    const top = grid.toMetres(grid.bounds()!.max)[1] + grid.voxelSize / 2;
+    expect(Math.abs(top - LEVELS.land - height)).toBeLessThanOrEqual(2);
+  });
+
+  it('MBFC Tower 1 crown is at least 4 m higher on the bay side', () => {
+    const grid = build('mbfc-t1', 1);
+    const [x, z] = centroidOf(footprints.find((f) => f.osm === 'way/116905040')!.outer);
+    // Compare interior points in the two halves along the centreline toward the bay.
+    const bay = roofY(grid, [x + 6, z - 12]);
+    const landward = roofY(grid, [x - 6, z + 12]);
+    expect(bay - landward).toBeGreaterThanOrEqual(4);
+  });
+
+  it.each([
+    { id: 'mbfc-t3', height: 239, within: 15, from: [-650, 529], toward: [-1, -0.13] },
+    { id: 'one-raffles-quay-north', height: 245, within: 12, from: [-914, 213], toward: [-0.85, 0.53] },
+  ])('$id has a recessed storey within $within m of the top', ({ id, height, within, from, toward }) => {
+    const grid = build(id, 0.5);
+    const depth = (at: number) => {
+      const hit = raycastGrid(grid, [from[0], LEVELS.land + at, from[1]], [toward[0], 0, toward[1]], 30);
+      expect(hit, `${id} bay wall at ${at} m`).not.toBeNull();
+      return hit!.distance;
+    };
+    const depths = Array.from({ length: within - 1 }, (_, i) => depth(height - within + 0.5 + i));
+    expect(depths.some((d, i) =>
+      i > 0 && i + 4 < depths.length
+      && depths.slice(i, i + 4).every((at) => at >= Math.max(depths[i - 1], depths[i + 4]) + 1),
+    )).toBe(true);
+  });
+
+  it.each([
+    ['the-sail-marina-bay', 245, 120],
+    ['the-sail-central-park', 215, 104],
+  ] as const)('%s top 10 m covers less than 35 percent of its mid-height area', (id, height, midFloor) => {
+    const grid = build(id, 0.5);
+    const { min, max } = grid.bounds()!;
+    const [, mid] = grid.toVoxel([0, LEVELS.land + midFloor, 0]);
+    const [, from] = grid.toVoxel([0, LEVELS.land + height - 10, 0]);
+    const [, end] = grid.toVoxel([0, LEVELS.land + height, 0]);
+    let midArea = 0, topArea = 0;
+    for (let z = min[2]; z <= max[2]; z++) {
+      for (let x = min[0]; x <= max[0]; x++) {
+        if (grid.get(x, mid, z) !== M.Air) midArea++;
+        for (let y = from; y < end; y++) {
+          if (grid.get(x, y, z) === M.Air) continue;
+          topArea++;
+          break;
+        }
+      }
+    }
+    expect(midArea).toBeGreaterThan(0);
+    expect(topArea).toBeLessThan(0.35 * midArea);
+  });
+
+  it('every tower in the task is registered in HERO_LANDMARKS', () => {
+    expect(HERO_LANDMARKS.map((l) => l.id)).toEqual(expect.arrayContaining(frontageHeights.map(([id]) => id)));
+  });
+});

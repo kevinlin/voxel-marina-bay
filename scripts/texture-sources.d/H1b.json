@@ -1,0 +1,20 @@
+{
+  "generated": {
+    "sail-residential-glass": {
+      "surface": "sail-residential-glass",
+      "normalStrength": 2,
+      "description": "The Sail's pale blue-grey residential glazing and narrow white slab edges, with alternating recessed balcony strips and slim grey vertical frames. Horizontal floor bands repeat every 3 m.",
+      "refs": "the-sail",
+      "span": 12,
+      "colour": "absolute"
+    },
+    "raffles-vertical-glass": {
+      "surface": "raffles-vertical-glass",
+      "normalStrength": 2,
+      "description": "Dark teal-blue office glazing shared by Asia Square and One Raffles Quay. Closely spaced silver-grey vertical fins and narrow mullions dominate, with subtle grey variation between panes and faint horizontal spandrels every 4 m.",
+      "refs": "one-raffles-quay",
+      "span": 12,
+      "colour": "absolute"
+    }
+  }
+}
