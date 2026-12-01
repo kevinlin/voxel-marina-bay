@@ -1,0 +1,44 @@
+{
+  "generated": {
+    "orp-silver": {
+      "surface": "orp-silver",
+      "normalStrength": 2,
+      "description": "One Raffles Place Tower 1 facade seen straight on. Light silver-grey aluminium panels with fine metal seams, a strict grid of small square punched windows recessed into dark grey-blue frames, and broad pale cladding between the windows. Keep the panel grid crisp and restrained.",
+      "refs": "one-raffles-place",
+      "span": 12,
+      "colour": "absolute"
+    },
+    "orp-blue-glass": {
+      "surface": "orp-blue-glass",
+      "normalStrength": 1,
+      "description": "One Raffles Place Tower 2 glazed wall seen straight on. Reflective smoky blue and charcoal rectangular panes, a narrow light-grey horizontal rail at each floor, and subdued dark vertical mullions. The dark glass covers most of the surface.",
+      "refs": "one-raffles-place",
+      "span": 12,
+      "colour": "absolute"
+    },
+    "uob-granite": {
+      "surface": "uob-granite",
+      "normalStrength": 2,
+      "description": "UOB Plaza One and Two silver-grey granite and aluminium facade seen straight on. Repeating square recessed smoky blue-grey windows, thick light grey granite grids, and very fine panel seams. Use a four-storey repeating rhythm with more stone than glass.",
+      "refs": "uob-plaza",
+      "span": 12,
+      "colour": "absolute"
+    },
+    "ocbc-window-strips": {
+      "surface": "ocbc-window-strips",
+      "normalStrength": 2,
+      "description": "OCBC Centre projecting window slab seen straight on. Continuous dark blue-grey horizontal window strips, thin vertical glazing dividers, and thick pale concrete horizontal lintels and projecting sill bands. The horizontal rows run unbroken across the swatch.",
+      "refs": "ocbc-centre",
+      "span": 12,
+      "colour": "absolute"
+    },
+    "capitaspring-fins": {
+      "surface": "capitaspring-fins",
+      "normalStrength": 2,
+      "description": "CapitaSpring office facade seen straight on. Closely spaced thin dark terracotta-brown metal fins from top to bottom over near-black grey glass, with quiet horizontal floor lines and subtle reflected sky. At distance the wall should read charcoal, with fine warm vertical lines.",
+      "refs": "capitaspring",
+      "span": 12,
+      "colour": "absolute"
+    }
+  }
+}
