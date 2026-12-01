@@ -48,6 +48,7 @@ window.__marina = gameHook.hook;
 
 async function main() {
   const kit = createScene(canvas);
+  if (import.meta.env.DEV) (window as unknown as { __marinaScene?: typeof kit }).__marinaScene = kit; // dev console: AO targets, look knobs
   const base = import.meta.env.BASE_URL;
   gpuTextures = () => kit.renderer.info.memory.textures;
   const backdropMaterial = createVoxelMaterial(1);
@@ -174,6 +175,7 @@ async function main() {
       scene: kit.scene,
     },
     backdropTiles: () => ({ ...tiles }),
+    ao: () => kit.quality.ao,
   });
 
   // The zone worker starts only now: the game's chunk listener has to be in place before the first reply.
@@ -239,7 +241,8 @@ async function main() {
     },
     render: (frameDt) => {
       particles.update(frameDt);
-      kit.update(frameDt);
+      // the quality scaler waits for the world and the textures: load hitches are not rendering load
+      kit.update(frameDt, readiness.readyAt > 0 && textureStatus.state !== 'loading');
       const alreadyBound = textureStatus.state === 'bound';
       kit.render();
       if (alreadyBound) textureStatus.framesSinceBound++;

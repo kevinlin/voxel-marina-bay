@@ -10,6 +10,8 @@ export interface QualityOptions {
   min?: number;
   /** Upper bound is min(devicePixelRatio, maxScale). */
   maxScale?: number;
+  /** Called when ambient occlusion should switch on or off. It starts on and is not called for that initial state. */
+  ao?: (on: boolean) => void;
 }
 
 const STEP = 0.05;
@@ -27,10 +29,12 @@ const quantise = (v: number) => Math.round(v / STEP) * STEP;
 /**
  * Adaptive render scale. Feed it the frame time (seconds) every frame with sample(dt).
  *
- * Down: when the average over a half-second window misses 55 fps, scale by sqrt(16 ms / average) (pixel count is
- * proportional to scale squared), in 0.05 steps. Up: one 0.05 step after the average has held 60 fps for `upDelay`
- * seconds since the last change. Every downgrade that follows an upgrade within 6 s doubles `upDelay` (up to 60 s), so
- * a GPU that sits right at the limit does not flip between two scales every few seconds.
+ * Down: when the average over a half-second window misses 55 fps, first switch ambient occlusion off (the cheapest
+ * thing to lose; the scale is untouched); if it is already off, scale by sqrt(16 ms / average) (pixel count is
+ * proportional to scale squared), in 0.05 steps. Up: one step after the average has held 60 fps for `upDelay`
+ * seconds since the last change: a 0.05 higher scale, or, once the scale is at its maximum, AO back on. Every downgrade
+ * that follows an upgrade within 6 s doubles `upDelay` (up to 60 s), so a GPU that sits right at the limit does not
+ * flip between two states every few seconds.
  * Nothing is allocated per frame.
  */
 export class Quality {
@@ -43,10 +47,11 @@ export class Quality {
   private sinceChange = 0;
   private sinceUp = Infinity;
   private upDelay = UP_DELAY_MIN_S;
+  private aoOn = true;
 
   constructor(
     private readonly renderer: PixelRatioTarget,
-    opts: QualityOptions = {},
+    private readonly opts: QualityOptions = {},
   ) {
     const dpr = opts.devicePixelRatio ?? (typeof window !== 'undefined' ? window.devicePixelRatio : 1) ?? 1;
     this.minRatio = opts.min ?? 0.6;
@@ -57,6 +62,11 @@ export class Quality {
 
   get pixelRatio(): number {
     return this.ratio;
+  }
+
+  /** Whether ambient occlusion should be drawn. */
+  get ao(): boolean {
+    return this.aoOn;
   }
 
   sample(dt: number): void {
@@ -74,11 +84,15 @@ export class Quality {
 
     if (avgMs > SLOW_MS) {
       if (this.sinceUp < FAILED_UPGRADE_S) this.upDelay = Math.min(this.upDelay * 2, UP_DELAY_MAX_S);
-      const scaled = this.ratio * Math.min(0.95, Math.max(0.7, Math.sqrt(16 / avgMs)));
-      this.set(Math.min(quantise(scaled), this.ratio - STEP));
+      if (this.aoOn) this.setAo(false);
+      else {
+        const scaled = this.ratio * Math.min(0.95, Math.max(0.7, Math.sqrt(16 / avgMs)));
+        this.set(Math.min(quantise(scaled), this.ratio - STEP));
+      }
       this.sinceUp = Infinity; // this upgrade (if any) has been judged; further drops are not new failures
-    } else if (avgMs <= FAST_MS && this.sinceChange >= this.upDelay && this.ratio < this.maxRatio) {
-      this.set(this.ratio + STEP);
+    } else if (avgMs <= FAST_MS && this.sinceChange >= this.upDelay && (this.ratio < this.maxRatio || !this.aoOn)) {
+      if (this.ratio < this.maxRatio) this.set(this.ratio + STEP);
+      else this.setAo(true);
       this.sinceUp = 0;
     }
     if (this.sinceUp >= PROVEN_UPGRADE_S && this.sinceUp - WINDOW_S < PROVEN_UPGRADE_S) {
@@ -88,6 +102,12 @@ export class Quality {
 
   private clamp(v: number): number {
     return Math.min(this.maxRatio, Math.max(this.minRatio, v));
+  }
+
+  private setAo(on: boolean): void {
+    this.sinceChange = 0;
+    this.aoOn = on;
+    this.opts.ao?.(on);
   }
 
   private set(v: number): void {

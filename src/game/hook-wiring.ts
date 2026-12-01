@@ -59,6 +59,8 @@ export interface GameDeps {
    */
   tools: Omit<ToolsOptions, 'sim' | 'activator' | 'track' | 'onExplosion' | 'onToolEvent' | 'onError'>;
   backdropTiles?(): { loaded: number; expected: number };
+  /** Whether ambient occlusion is on (`stats().ao`); false when the render has no AO. */
+  ao?(): boolean;
 }
 
 type CarveCause = Parameters<SimClientLike['carve']>[1];
@@ -388,6 +390,7 @@ export class Game {
       impactCarves: this.debris.impactCarves(),
       zoneDrawCalls: this.deps.meshes.drawCalls(),
       backdropTiles: this.deps.backdropTiles?.() ?? { loaded: 0, expected: 0 },
+      ao: this.deps.ao?.() ?? false,
     };
   };
 }

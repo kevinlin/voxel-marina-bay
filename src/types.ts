@@ -155,6 +155,7 @@ export interface MarinaTestHook {
     impactCarves: number;
     zoneDrawCalls: number;
     backdropTiles: { loaded: number; expected: number };
+    ao: boolean; // ambient occlusion is being drawn (the quality scaler drops it before it lowers the render scale)
   };
   frameTimes(): number[]; // last 1,200 real requestAnimationFrame deltas in ms
   reset(): Promise<void>; // resolves after 'reset-done' is applied
