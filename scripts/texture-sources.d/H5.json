@@ -1,0 +1,28 @@
+{
+  "generated": {
+    "raffles-city-hotel": {
+      "surface": "raffles-city-hotel",
+      "normalStrength": 2,
+      "description": "Swissôtel The Stamford and Fairmont off-white painted concrete seen straight on. A pale grey-white band of solid wall at each 4 m floor, and above it a row of deeply recessed window bays about 3 m wide, each bay dark inside with a thin blue-grey window frame and a low sill rail with small planters. Slim pale piers separate the bays, so the surface reads as scalloped.",
+      "refs": "raffles-city",
+      "span": 12,
+      "colour": "absolute"
+    },
+    "raffles-city-tower-glass": {
+      "surface": "raffles-city-tower-glass",
+      "normalStrength": 1,
+      "description": "Raffles City Tower dark grey glass curtain wall seen straight on. Panes a smoky blue-grey with a faint sky gradient, thin dark grey mullions every 1.5 m, and a slim darker spandrel band at each 4 m floor.",
+      "refs": "raffles-city",
+      "span": 12,
+      "colour": "absolute"
+    },
+    "south-beach-glass": {
+      "surface": "south-beach-glass",
+      "normalStrength": 2,
+      "description": "South Beach towers dark grey-blue glass seen straight on, behind silver steel sun-shading set in a diagonal pattern: slim diagonal fins about every 3 m that read as zebra stripes against nearly black panes, with a faint horizontal floor line every 4 m.",
+      "refs": "south-beach",
+      "span": 12,
+      "colour": "absolute"
+    }
+  }
+}
