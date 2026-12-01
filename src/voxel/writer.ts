@@ -1,7 +1,8 @@
 import type { Vec2, Vec3 } from '../types';
-import type { SparseGrid } from './grid';
+import { CHUNK, type SparseGrid } from './grid';
 
 type Inside = (x: number, y: number, z: number) => boolean;
+export type ColumnProfile = readonly { layer: number; material: number }[];
 
 /**
  * Generators draw in metres in a local frame (x east, y up, z south); the writer rasterises at the grid's voxel size.
@@ -111,6 +112,35 @@ export class VoxelWriter {
     });
   }
 
+  /** Samples each column once. The profile lists the indices of the local Y centres to fill in ascending order. */
+  fillColumns(
+    min: Vec3, max: Vec3, sample: (x: number, z: number, ys: readonly number[]) => ColumnProfile | undefined,
+  ): void {
+    const g = this.grid;
+    this.rasterColumns(min, max, (ix, iz, x, z, firstY, ys) => {
+      const profile = sample(x, z, ys);
+      if (!profile) return;
+      const cx = Math.floor(ix / CHUNK), cz = Math.floor(iz / CHUNK);
+      const column = ix % CHUNK + CHUNK * CHUNK * (iz % CHUNK);
+      for (let i = 0; i < profile.length;) {
+        const cy = Math.floor((firstY + profile[i].layer) / CHUNK);
+        const chunkStart = cy * CHUNK - firstY;
+        const chunkEnd = chunkStart + CHUNK;
+        const chunk = g.getChunk(cx, cy, cz) ?? new Uint8Array(CHUNK ** 3);
+        let changed = false;
+        do {
+          const { layer, material }: ColumnProfile[number] = profile[i++];
+          const index = column + CHUNK * (layer - chunkStart);
+          if (chunk[index] !== material) {
+            chunk[index] = material;
+            changed = true;
+          }
+        } while (i < profile.length && profile[i].layer < chunkEnd);
+        if (changed) g.setChunk(cx, cy, cz, chunk);
+      }
+    });
+  }
+
   /** Visits cell centres like fill, with 0 to carve and -1 to keep the current material. */
   paint(min: Vec3, max: Vec3, sample: (p: Vec3, current: number) => number): void {
     const p: Vec3 = [0, 0, 0];
@@ -137,6 +167,18 @@ export class VoxelWriter {
 
   /** `sample` returns the material to write (0 = Air carves a hole) or -1 to leave the cell alone. */
   private rasterWith(min: Vec3, max: Vec3, sample: (x: number, y: number, z: number) => number): void {
+    this.rasterColumns(min, max, (ix, iz, x, z, firstY, ys) => {
+      for (let layer = 0; layer < ys.length; layer++) {
+        const m = sample(x, ys[layer], z);
+        if (m >= 0) this.grid.set(ix, firstY + layer, iz, m);
+      }
+    });
+  }
+
+  private rasterColumns(
+    min: Vec3, max: Vec3,
+    visit: (ix: number, iz: number, x: number, z: number, firstY: number, ys: readonly number[]) => void,
+  ): void {
     const g = this.grid;
     const vs = g.voxelSize;
     // World AABB of the transformed local AABB.
@@ -158,6 +200,14 @@ export class VoxelWriter {
     const iz0 = Math.max(0, Math.floor((wz0 - oz) / vs)), iz1 = Math.min(dz - 1, Math.floor((wz1 - oz) / vs));
     const { cos, sin } = this;
     const [tx, ty, tz] = this.offset;
+    const ys: number[] = [];
+    let firstY = iy0;
+    for (let iy = iy0; iy <= iy1; iy++) {
+      const y = oy + (iy + 0.5) * vs - ty;
+      if (y < min[1]) firstY = iy + 1;
+      else if (y < max[1]) ys.push(y);
+    }
+    if (ys.length === 0) return;
     for (let iz = iz0; iz <= iz1; iz++) {
       const wz = oz + (iz + 0.5) * vs - tz;
       for (let ix = ix0; ix <= ix1; ix++) {
@@ -166,12 +216,7 @@ export class VoxelWriter {
         const lx = wx * cos - wz * sin;
         const lz = wx * sin + wz * cos;
         if (lx < min[0] || lx >= max[0] || lz < min[2] || lz >= max[2]) continue;
-        for (let iy = iy0; iy <= iy1; iy++) {
-          const ly = oy + (iy + 0.5) * vs - ty;
-          if (ly < min[1] || ly >= max[1]) continue;
-          const m = sample(lx, ly, lz);
-          if (m >= 0) g.set(ix, iy, iz, m);
-        }
+        visit(ix, iz, lx, lz, firstY, ys);
       }
     }
   }

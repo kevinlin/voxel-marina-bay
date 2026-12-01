@@ -1,6 +1,7 @@
 import { BACKDROP, GRID, LEVELS, ZONE } from '../config';
 import { project } from '../geo/project';
 import { findFailures } from '../sim/collapse';
+import { isEmptyChunk } from '../sim/hash';
 import type { ActivateItem, BackdropItemId, Footprint, Landmark, Vec3 } from '../types';
 import { CHUNK, SparseGrid } from '../voxel/grid';
 import { M } from '../voxel/materials';
@@ -28,6 +29,10 @@ export class RemovedMask {
   has(x: number, y: number, z: number): boolean {
     const row = this.chunks.get(this.key(x, y, z))?.[y % CHUNK + CHUNK * (z % CHUNK)] ?? 0;
     return (row & (1 << (x % CHUNK))) !== 0;
+  }
+
+  hasChunk(key: number): boolean {
+    return this.chunks.has(key);
   }
 
   clear(): void {
@@ -153,8 +158,6 @@ function groundLandmark(source: SparseGrid): void {
       }
     }
   }
-  // Discard disconnected raster fragments, such as loose Esplanade sunshade voxels, before publishing the model.
-  findFailures(source, { min: [0, 0, 0], max: source.dims.map((n) => n - 1) as Vec3 });
 }
 
 function merge(grid: SparseGrid, source: SparseGrid, removed: RemovedMask): void {
@@ -162,6 +165,11 @@ function merge(grid: SparseGrid, source: SparseGrid, removed: RemovedMask): void
   for (const key of keys) {
     const [cx, cy, cz] = source.unkey(key);
     const data = source.getChunk(cx, cy, cz)!;
+    // A chunk pruned after a carve can still have removals recorded.
+    if (!grid.getChunk(cx, cy, cz) && !removed.hasChunk(key)) {
+      if (!isEmptyChunk(data)) grid.setChunk(cx, cy, cz, data);
+      continue;
+    }
     for (let i = 0; i < data.length; i++) {
       const m = data[i];
       if (m === M.Air) continue;
@@ -196,6 +204,10 @@ export function activateItems(grid: SparseGrid, items: ActivateItem[], removed: 
       const source = scratch();
       buildLandmark(source, landmark);
       groundLandmark(source);
+      if (!landmark.selfSupporting) {
+        // Discard disconnected raster fragments, such as loose Esplanade sunshade voxels.
+        findFailures(source, { min: [0, 0, 0], max: source.dims.map((n) => n - 1) as Vec3 });
+      }
       merge(grid, source, removed);
     }
   }

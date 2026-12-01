@@ -3,7 +3,7 @@ import { project } from '../../geo/project';
 import type { Vec2, Vec3 } from '../../types';
 import { SparseGrid } from '../../voxel/grid';
 import type { LogoRect, Surface } from '../../voxel/materials';
-import { VoxelWriter } from '../../voxel/writer';
+import { VoxelWriter, type ColumnProfile } from '../../voxel/writer';
 import { pointInPolygon, rectOf, ringArea } from '../../world/ground';
 import { CONCRETE, shellCell } from '../../world/shell';
 import type { FacadeFamily, PartWriter, Polygon, Section, TowerConfig } from './types';
@@ -111,35 +111,40 @@ function drawShell(
   const y1 = Math.round((LEVELS.land + to) / size) * size;
   const bottom = Math.round((LEVELS.land + from) / size) * size;
   const top = Math.round((y1 - y0) / size) - 1;
-  if (y1 <= bottom) return;
+  if (y1 <= bottom || shape.x1 - shape.x0 <= inset * 2 || shape.z1 - shape.z0 <= inset * 2) return;
   const storey = Math.round(4 / size);
   // Keep the skin and slabs one metre thick when a hero swaps to the finer grid.
   const courses = Math.max(1, Math.round(BACKDROP.voxel / size));
   const roof = id('Roof');
   const walls = new Map(shape.edges.map((edge) => [edge, id(facadeName(section.facade, edge.bucket))]));
-  let lastX = NaN, lastZ = NaN;
-  let inside = false, skin = false, core = false, wall = 0;
+  const profiles = new Map<number, ColumnProfile>();
   const interior = (x: number, z: number, step: number) =>
     contains(shape, x - step, z, inset) && contains(shape, x + step, z, inset)
     && contains(shape, x, z - step, inset) && contains(shape, x, z + step, inset);
-  paintBand(w, shape, footing ? bottom - size : bottom, y1, inset, (x, y, z) => {
-    // VoxelWriter visits a whole vertical column consecutively.
-    if (lastX !== x || lastZ !== z) {
-      lastX = x;
-      lastZ = z;
-      inside = contains(shape, x, z, inset);
-      if (inside) {
-        skin = !interior(x, z, size) || (courses > 1 && !interior(x, z, courses * size));
-        core = (x - shape.centre[0]) ** 2 + (z - shape.centre[1]) ** 2 <= shape.coreRadius2;
-        wall = skin || section.solid ? walls.get(nearestEdge(shape.edges, x, z).edge)! : 0;
+  const min: Vec3 = [shape.x0 + inset, footing ? bottom - size : bottom, shape.z0 + inset];
+  const max: Vec3 = [shape.x1 - inset, y1, shape.z1 - inset];
+  w.fillColumns(min, max, (x, z, ys) => {
+    if (!contains(shape, x, z, inset)) return;
+    const edge = !!section.solid || !interior(x, z, size) || (courses > 1 && !interior(x, z, courses * size));
+    const core = (x - shape.centre[0]) ** 2 + (z - shape.centre[1]) ** 2 <= shape.coreRadius2;
+    const wall = edge ? walls.get(nearestEdge(shape.edges, x, z).edge)! : 0;
+    // Skin profiles depend on the facade material. Interior profiles depend on whether the column is in the core.
+    const key = edge ? wall : core ? -1 : -2;
+    let profile = profiles.get(key);
+    if (!profile) {
+      const layers = [];
+      for (let layer = 0; layer < ys.length; layer++) {
+        const y = ys[layer];
+        const level = Math.floor((y - y0) / size);
+        const remainder = level % storey;
+        const course = level > top - courses ? top : remainder < courses ? level - remainder : level;
+        const material = y < bottom ? ANCHOR : shellCell(course, top, storey, edge, core, wall, roof);
+        if (material > 0) layers.push({ layer, material });
       }
+      profile = layers;
+      profiles.set(key, profile);
     }
-    if (!inside) return -1;
-    if (y < bottom) return ANCHOR;
-    const level = Math.floor((y - y0) / size);
-    const slab = level % storey < courses;
-    const course = level > top - courses ? top : slab ? level - level % storey : level;
-    return shellCell(course, top, storey, skin || !!section.solid, core, wall, roof);
+    return profile;
   });
 }
 
