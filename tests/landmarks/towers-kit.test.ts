@@ -6,6 +6,7 @@ import { HERO_LANDMARKS } from '../../src/landmarks/towers/index';
 import { paintLogo, tower } from '../../src/landmarks/towers/kit';
 import { FAMILIES, TOWERS } from '../../src/landmarks/towers/marina-south';
 import type { TowerConfig } from '../../src/landmarks/towers/types';
+import * as collapse from '../../src/sim/collapse';
 import { carve, findFailures, trackRemovals } from '../../src/sim/collapse';
 import type { ActivateItem, Footprint, Landmark, Vec2, Vec3 } from '../../src/types';
 import { CHUNK, SparseGrid } from '../../src/voxel/grid';
@@ -357,6 +358,34 @@ describe('tower kit', () => {
     expect(findFailures(a, a.bounds()!)).toEqual([]);
     expect(findFailures(b, b.bounds()!)).toEqual([]);
     expectSameCells(a, b);
+  });
+
+  it('kit towers skip the scratch island pass but still never overwrite or refill', () => {
+    const grid = gridAt(0.5);
+    const removed = new RemovedMask();
+    trackRemovals(grid, removed);
+    const stone = grid.toVoxel([0.25, 2.75, 0.25]);
+    const craters: Vec3[] = [[0.25, 3.25, 0.25], [0.25, 34.25, 0.25]];
+    grid.set(...stone, M.Stone);
+    for (const c of craters) {
+      grid.set(...grid.toVoxel(c), M.Stone);
+      expect(carve(grid, { kind: 'sphere', c, r: 0.25 }).removed).toBe(1);
+    }
+    const [x, y, z] = grid.toVoxel(craters[1]);
+    // Simulate the worker pruning the chunk after its last solid is carved.
+    grid.setChunk(Math.floor(x / CHUNK), Math.floor(y / CHUNK), Math.floor(z / CHUNK), undefined);
+
+    const islandPass = vi.spyOn(collapse, 'findFailures');
+    try {
+      activate(tallLandmark, grid, removed);
+      expect(grid.get(...stone)).toBe(M.Stone);
+      for (const c of craters) expect(grid.get(...grid.toVoxel(c))).toBe(M.Air);
+      expect(grid.get(...grid.toVoxel([0.25, 34.75, 0.25]))).toBe(M.Concrete);
+      expect(grid.get(...grid.toVoxel([0.25, 1.75, 0.25]))).toBe(M.Anchor);
+      expect(islandPass).not.toHaveBeenCalled();
+    } finally {
+      islandPass.mockRestore();
+    }
   });
 
   it('every hero stands on its own footing', () => {

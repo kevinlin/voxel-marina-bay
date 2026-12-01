@@ -51,6 +51,8 @@ export interface Landmark {
   id: string;
   layer: 'zone' | 'backdrop';
   placement: Placement;
+  /** Tower-kit geometry is connected to its own footing. */
+  selfSupporting?: true;
   build(w: VoxelWriter): void;
 }
 
