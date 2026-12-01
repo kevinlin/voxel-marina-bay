@@ -1,0 +1,12 @@
+{
+  "generated": {
+    "fullerton-granite": {
+      "surface": "fullerton-granite",
+      "refs": "landmarks/fullerton",
+      "span": 8,
+      "colour": "absolute",
+      "normalStrength": 2,
+      "description": "Flat frontal view of warm cream-buff granite ashlar in large rectangular blocks about 1 m wide with fine recessed joints, even matt surface with subtle pale and honey-coloured mottling."
+    }
+  }
+}
