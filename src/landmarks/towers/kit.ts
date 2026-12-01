@@ -36,6 +36,7 @@ export function tower(c: TowerConfig): Landmark {
     id: c.id,
     layer: 'backdrop',
     placement: { ...c.origin, rotY: 0, replacesOsm: c.osm },
+    selfSupporting: true,
     build(w) {
       drawTower(c, w, materialId);
       if (c.logos?.length) {

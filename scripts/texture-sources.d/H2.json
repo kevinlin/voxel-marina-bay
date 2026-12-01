@@ -1,0 +1,44 @@
+{
+  "generated": {
+    "oue-dark-glass": {
+      "surface": "oue-dark-glass",
+      "normalStrength": 1,
+      "description": "OUE Bayfront near-black blue-grey curtain wall. Flat tinted glazing in a tight 1.5 m grid of thin dark mullions, with a pale grey slab edge band every 4 m. Very little pane-to-pane variation.",
+      "refs": "oue-bayfront",
+      "span": 12,
+      "colour": "absolute"
+    },
+    "ofc-aqua-glass": {
+      "surface": "ofc-aqua-glass",
+      "normalStrength": 1,
+      "description": "Ocean Financial Centre blue-green aqua curtain wall. Smooth reflective glazing with fine silver mullions every 1.5 m and slim horizontal spandrel bands every 4 m, slightly lighter near the horizontals.",
+      "refs": "ocean-financial-centre",
+      "span": 12,
+      "colour": "absolute"
+    },
+    "16cq-white-grid": {
+      "surface": "16cq-white-grid",
+      "normalStrength": 2,
+      "description": "16 Collyer Quay pale blue-grey glass framed by a white structural grid. Wide white horizontal bands every 4 m and white vertical fins every 3 m, with light reflective glazing in each cell.",
+      "refs": "16-collyer-quay",
+      "span": 12,
+      "colour": "absolute"
+    },
+    "maybank-stripes": {
+      "surface": "maybank-stripes",
+      "normalStrength": 1,
+      "description": "Maybank Tower steel-blue glazing with light grey horizontal stripes every 4 m and slim vertical mullions every 1.5 m. Cool, slightly reflective glass with a restrained, regular rhythm.",
+      "refs": "maybank-tower",
+      "span": 12,
+      "colour": "absolute"
+    },
+    "pier-red-roof": {
+      "surface": "pier-red-roof",
+      "normalStrength": 3,
+      "description": "Clifford Pier terracotta red-orange clay roof tiles in tight overlapping rows, weathered with darker streaks and a few paler tiles. Uniform, matte, flat lighting.",
+      "refs": "collyer-quay-waterfront",
+      "span": 6,
+      "colour": "absolute"
+    }
+  }
+}

@@ -16,9 +16,9 @@ export const pointAlong = (p: Vec3, dir: Vec3, s: number): Vec3 => [p[0] + dir[0
 // ---- MB-16: MBFC Tower 2 ---------------------------------------------------------------------------------------
 
 /** MBFC Tower 2, the tower the meteor hits (OSM way/116905042, 245 m). */
-export const TOWER_2 = { osm: 'way/116905042', item: 'osm:way/116905042' } as const;
+export const TOWER_2 = { osm: 'way/116905042', item: 'landmark:mbfc-t2' } as const;
 /** Marina Bay Residences, the neighbour about 150 m away that must stay untouched (OSM way/116905045). */
-export const RESIDENCES = { osm: 'way/116905045', item: 'osm:way/116905045' } as const;
+export const RESIDENCES = { osm: 'way/116905045', item: 'landmark:marina-bay-residences' } as const;
 
 /** The meteor starts this high above the sea (design: "from 400 m"), straight above the target. */
 export const METEOR_START_Y_M = 400;

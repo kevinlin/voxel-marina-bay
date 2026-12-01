@@ -12,13 +12,15 @@ import * as marinaSouth from '../../src/landmarks/towers/marina-south';
 import * as rafflesCity from '../../src/landmarks/towers/raffles-city';
 import * as rafflesPlace from '../../src/landmarks/towers/raffles-place';
 import { findFailures } from '../../src/sim/collapse';
-import type { Footprint, Landmark, Polygon, Vec2, Vec3 } from '../../src/types';
+import type { Footprint, Landmark, Vec2, Vec3 } from '../../src/types';
 import { CHUNK, SparseGrid } from '../../src/voxel/grid';
 import { M, MATERIALS } from '../../src/voxel/materials';
 import { VoxelWriter } from '../../src/voxel/writer';
 import { activateItems, RemovedMask } from '../../src/world/activate';
-import { pointInPolygon, polygonArea, rectOf, rectRing, unionPolygons } from '../../src/world/ground';
+import { buildItem } from '../../src/world/backdrop';
+import { pointInPolygon, rectOf } from '../../src/world/ground';
 import { extrudable } from '../../src/world/registry';
+import { backdropColumns } from '../world/backdrop-columns';
 
 const groups = [
   { file: 'marina-south', allowance: 40, ...marinaSouth },
@@ -113,20 +115,29 @@ describe('hero towers', () => {
     }
   });
 
-  it('no extruded footprint overlaps a hero', () => {
+  it('no extruded footprint overlaps a hero', { timeout: 120_000 }, () => {
     const candidates = extruded.map((f) => ({ f, rect: rectOf(f.outer) }));
+    const columns = new Map<Footprint, Set<string>>();
     for (const l of HERO_LANDMARKS) {
-      const owned = footprints.filter((f) => l.placement.replacesOsm.includes(f.osm));
-      if (!owned.length) continue;
-      const rect = rectOf(owned.flatMap((p) => p.outer));
-      const box = rectRing({ x0: rect.x0 - 1, z0: rect.z0 - 1, x1: rect.x1 + 1, z1: rect.z1 + 1 });
-      const union = unionPolygons(owned, box);
-      const area = (polys: Polygon[]) => polys.reduce((sum, p) => sum + polygonArea(p), 0);
+      const marked = new Set<string>();
+      let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+      for (const [x, z] of backdropColumns(buildItem({ kind: 'landmark', l }))) {
+        marked.add(`${x},${z}`);
+        x0 = Math.min(x0, x);
+        x1 = Math.max(x1, x + 1);
+        z0 = Math.min(z0, z);
+        z1 = Math.max(z1, z + 1);
+      }
       for (const { f, rect: other } of candidates) {
-        if (rect.x0 >= other.x1 || rect.x1 <= other.x0 || rect.z0 >= other.z1 || rect.z1 <= other.z0) continue;
-        const clipped = unionPolygons([f], box);
-        const shared = area(union) + area(clipped) - area(unionPolygons([...union, ...clipped], box));
-        expect(shared, `${l.id} and ${f.osm} share ${shared.toFixed(2)} m²`).toBeLessThanOrEqual(1 + 1e-6);
+        if (x0 >= other.x1 || x1 <= other.x0 || z0 >= other.z1 || z1 <= other.z0) continue;
+        let drawnFootprint = columns.get(f);
+        if (!drawnFootprint) {
+          drawnFootprint = new Set(Array.from(backdropColumns(buildItem({ kind: 'building', f })), ([x, z]) => `${x},${z}`));
+          columns.set(f, drawnFootprint);
+        }
+        let shared = 0;
+        for (const cell of drawnFootprint) if (marked.has(cell)) shared++;
+        expect(shared, `${l.id} and ${f.osm} share ${shared} m²`).toBeLessThanOrEqual(1);
       }
     }
   });

@@ -14,5 +14,5 @@ export const FACADES: Surface[] = [
   { name: 'Shophouse', rgb: [228, 210, 176], tile: 8, roughness: 0.88, metalness: 0, base: 'White' },
   { name: 'Masonry', rgb: [152, 134, 116], tile: 4, roughness: 0.88, metalness: 0, base: 'Stone' },
   { name: 'StoneClad', rgb: [172, 166, 156], tile: 6, roughness: 0.7, metalness: 0, base: 'Stone' },
-  { name: 'Precast', rgb: [184, 178, 168], tile: 6, roughness: 0.88, metalness: 0, base: 'Concrete' },
+  { name: 'Precast', rgb: [184, 178, 168], tile: 18, roughness: 0.88, metalness: 0, base: 'Concrete' },
 ];
