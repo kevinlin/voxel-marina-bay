@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
 
 const [baseline = 'http://127.0.0.1:4180/', current = 'http://127.0.0.1:4181/'] = process.argv.slice(2);
+const smoke = baseline === '--smoke';
 const headless = process.env.T4_HEADLESS === '1';
-const evidence = `.handoff/evidence/T4${headless ? '/headless' : ''}`;
+const evidence = `.handoff/evidence/${smoke ? 'T2' : 'T4'}${headless ? '/headless' : ''}`;
 const postcard = process.env.T4_CAMERA ?? '-260,30,-700,0,100,0';
 const viewport = headless ? { width: 960, height: 600 } : { width: 1600, height: 1000 };
 const deadline = 180_000;
@@ -96,6 +97,26 @@ try {
     }, [a, b]);
   }
 
+  if (smoke) {
+    const manifest = JSON.parse(await readFile(new URL('../../public/tex/voxel-textures.json', import.meta.url), 'utf8'));
+    const on = await open(current, { tex: 'on', cam: postcard }, 'bound');
+    assert.equal(on.first.layers, manifest.layers.length + manifest.logos.layers.length);
+    await shot('on-postcard');
+    const probe = await open(current, { tex: 'probe', cam: '0,126,8.5,0,126,2.5' }, 'bound');
+    await shot('probe-mbs');
+    await open(current, { tex: 'probe', cam: '-510,18,-589,-595,18,-655' }, 'bound');
+    await shot('probe-esplanade');
+    const values = { browser: browser.version(), on, probe, errors };
+    await writeFile(`${evidence}/smoke.json`, JSON.stringify(values, null, 2) + '\n');
+    console.log(JSON.stringify(values, null, 2));
+  } else {
+    await compareBaseline(page, open, shot, difference);
+  }
+} finally {
+  await browser.close();
+}
+
+async function compareBaseline(page, open, shot, difference) {
   await open(baseline, { cam: postcard, tex: 'off' });
   const before = await shot('29ccf52-off');
   const offStatus = await open(current, { cam: postcard, tex: 'off' }, 'off');
@@ -153,6 +174,4 @@ try {
   await writeFile(`${evidence}/numbers.json`, JSON.stringify({ ...values, debris }, null, 2) + '\n');
   assert(values.baselineVsOffByteMAD <= 2);
   assert(values.flatNeutralVsOffByteMAD <= 2);
-} finally {
-  await browser.close();
 }

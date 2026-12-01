@@ -25,7 +25,7 @@ Data and asset scripts (rarely needed, outputs are committed):
 - `npx tsx scripts/hero-outlines.ts <group> <osm id>...` exports world-metre polygons from `public/data/buildings.json` to `src/landmarks/towers/<group>.outlines.ts`.
 - `npm run fetch-pbr`: downloads the CC0 ambientCG 1K sets listed in `scripts/texture-sources.json` into `data/tex-src/pbr/` (network, skips existing).
 - `npm run gen-textures`: generates landmark swatches `data/tex-src/gen/<surface>.png` via baoyu-image-gen (codex-cli) from `data/texture-refs/`; uses image-generation quota, don't run without asking.
-- `npm run build-textures`: turns the scanned sets and swatches into `public/tex/voxel/{albedo,normal}-XX.webp` and `public/tex/voxel-textures.json` (no network; missing swatches become neutral layers; fails over 30 MB).
+- `npm run build-textures` merges `scripts/texture-sources.d/*.json` with the base sources and builds facade and logo layers in `public/tex/voxel/{albedo,normal,logo}-XX.webp` plus `public/tex/voxel-textures.json`. It runs offline, uses neutral layers for missing facade inputs, and fails over 70 MiB (all of `public/tex/`).
 - `npm run gen-audio`: generates SFX via ElevenLabs from `scripts/audio-prompts.json`; reads `.env.local`. Costs money, don't run without asking.
 
 ## Acceptance gate (e2e)
@@ -49,7 +49,7 @@ Data and asset scripts (rarely needed, outputs are committed):
 - **Wiring:** `src/main.ts` creates the real parts; `src/game/hook-wiring.ts` (`Game` class, `window.__marina`) connects player, tools (`src/game/tools.ts`), raycast, debris, fx, audio, HUD. Interfaces like `AudioLike`/`ParticlesLike` exist so tests can substitute fakes.
 - **Landmarks:** one hand-built module per landmark in `src/landmarks/`, each writing voxels via `VoxelWriter`. Materials and strengths: `src/voxel/materials.ts` (`M`).
 - **Hero towers:** `src/landmarks/towers/` turns group configs into backdrop landmarks. The kit draws sections, crowns and custom parts on their own footing and paints logo materials last. Group configs use material names and import only types and pure geometry.
-- **Rendering:** `src/render/` (chunk meshes, ground, scene, auto quality / pixel ratio). Vertex attributes are repacked to 4-byte strides because 3-byte attributes are slow.
+- **Rendering:** `src/render/` (chunk meshes, ground, scene, auto quality / pixel ratio). Vertex attributes are repacked to 4-byte strides because 3-byte attributes are slow. The v2 texture manifest indexes shared detail or absolute-colour facade layers and a separate padded logo array. The shader looks up surfaces by vertex material id and projects them in world metres, using original positions on debris. Missing layers use the vertex colour.
 
 ## Constraints from the spec
 

@@ -1,5 +1,57 @@
-// Pure maths for the voxel texture build (scripts/build-textures.ts). No I/O, no dependencies.
+// Shared helpers for the voxel texture build and swatch generation.
 // Layout: images are row-major, top row first, rgb interleaved (3 floats per texel) unless stated.
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+interface TextureSources {
+  scanned: Record<string, string>;
+  generated: Record<string, {
+    surface: string;
+    normalStrength: number;
+    description: string;
+    refs?: string;
+    span?: number;
+    colour?: 'absolute' | 'detail';
+  }>;
+  logos: Record<string, { src: string }>;
+}
+
+export function readTextureSources(root: string): TextureSources {
+  const fragments = resolve(root, 'scripts/texture-sources.d');
+  const files = [resolve(root, 'scripts/texture-sources.json')];
+  if (existsSync(fragments)) {
+    files.push(...readdirSync(fragments).filter((name) => name.endsWith('.json')).sort().map((name) => resolve(fragments, name)));
+  }
+  const sources: TextureSources = { scanned: Object.create(null), generated: Object.create(null), logos: Object.create(null) };
+  const seen = new Set<string>();
+  function merge<T>(target: Record<string, T>, entries: Record<string, T> = {}, file: string): void {
+    for (const [key, entry] of Object.entries(entries)) {
+      if (seen.has(key)) throw new Error(`Duplicate texture source "${key}" in ${file}`);
+      seen.add(key);
+      target[key] = entry;
+    }
+  }
+  for (const file of files) {
+    const fragment: Partial<TextureSources> = JSON.parse(readFileSync(file, 'utf8'));
+    merge(sources.scanned, fragment.scanned, file);
+    merge(sources.generated, fragment.generated, file);
+    merge(sources.logos, fragment.logos, file);
+  }
+  return sources;
+}
+
+/** Rounded mean in sRGB bytes. For RGBA artwork, transparent padding contributes no colour. */
+export function meanColour(rgb: Uint8Array, channels: 3 | 4): [number, number, number] {
+  let r = 0, g = 0, b = 0, weight = 0;
+  for (let i = 0; i < rgb.length; i += channels) {
+    const alpha = channels === 4 ? rgb[i + 3] : 1;
+    r += rgb[i] * alpha;
+    g += rgb[i + 1] * alpha;
+    b += rgb[i + 2] * alpha;
+    weight += alpha;
+  }
+  return weight > 0 ? [Math.round(r / weight), Math.round(g / weight), Math.round(b / weight)] : [0, 0, 0];
+}
 
 /**
  * Tangent-space normal XY per texel from a height map. Returns 2 floats per texel, in the order

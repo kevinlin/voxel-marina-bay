@@ -1,24 +1,182 @@
 {
   "size": 1024,
   "layers": [
-    "Air",
-    "Anchor",
-    "Concrete",
-    "Steel",
-    "Glass",
-    "Frame",
-    "Stone",
-    "White",
-    "Foliage",
-    "Paving",
-    "Roof",
-    "Trunk",
-    "Soil",
-    "MbsGlass",
-    "SkyPark",
-    "ArtSkin",
-    "EspFin",
-    "HelixSteel",
-    "Supertree"
-  ]
+    {
+      "name": "Air",
+      "colour": "detail",
+      "mean": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Anchor",
+      "colour": "detail",
+      "mean": [
+        92,
+        88,
+        82
+      ]
+    },
+    {
+      "name": "Concrete",
+      "colour": "detail",
+      "mean": [
+        178,
+        170,
+        158
+      ]
+    },
+    {
+      "name": "Steel",
+      "colour": "detail",
+      "mean": [
+        96,
+        102,
+        110
+      ]
+    },
+    {
+      "name": "Glass",
+      "colour": "detail",
+      "mean": [
+        120,
+        148,
+        168
+      ]
+    },
+    {
+      "name": "Frame",
+      "colour": "detail",
+      "mean": [
+        44,
+        48,
+        54
+      ]
+    },
+    {
+      "name": "Stone",
+      "colour": "detail",
+      "mean": [
+        150,
+        146,
+        140
+      ]
+    },
+    {
+      "name": "White",
+      "colour": "detail",
+      "mean": [
+        236,
+        236,
+        232
+      ]
+    },
+    {
+      "name": "Foliage",
+      "colour": "detail",
+      "mean": [
+        72,
+        130,
+        60
+      ]
+    },
+    {
+      "name": "Paving",
+      "colour": "detail",
+      "mean": [
+        190,
+        190,
+        186
+      ]
+    },
+    {
+      "name": "Roof",
+      "colour": "detail",
+      "mean": [
+        118,
+        112,
+        108
+      ]
+    },
+    {
+      "name": "Trunk",
+      "colour": "detail",
+      "mean": [
+        64,
+        52,
+        44
+      ]
+    },
+    {
+      "name": "Soil",
+      "colour": "detail",
+      "mean": [
+        110,
+        90,
+        70
+      ]
+    },
+    {
+      "name": "MbsGlass",
+      "colour": "detail",
+      "mean": [
+        120,
+        148,
+        168
+      ]
+    },
+    {
+      "name": "SkyPark",
+      "colour": "detail",
+      "mean": [
+        236,
+        236,
+        232
+      ]
+    },
+    {
+      "name": "ArtSkin",
+      "colour": "detail",
+      "mean": [
+        236,
+        236,
+        232
+      ]
+    },
+    {
+      "name": "EspFin",
+      "colour": "detail",
+      "mean": [
+        150,
+        146,
+        140
+      ]
+    },
+    {
+      "name": "HelixSteel",
+      "colour": "detail",
+      "mean": [
+        96,
+        102,
+        110
+      ]
+    },
+    {
+      "name": "Supertree",
+      "colour": "detail",
+      "mean": [
+        72,
+        130,
+        60
+      ]
+    }
+  ],
+  "logos": {
+    "width": 2048,
+    "height": 512,
+    "pad": 8,
+    "layers": []
+  }
 }

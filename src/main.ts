@@ -59,8 +59,16 @@ async function main() {
   if (textureMode !== 'off') {
     void loadVoxelTextures(base, textureMode).then((tex) => {
       try {
-        kit.renderer.initTexture(tex.albedo);
-        kit.renderer.initTexture(tex.normal);
+        const gl = kit.renderer.getContext();
+        // WebGL reports allocation errors through getError, even when initTexture returns normally.
+        while (gl.getError() !== gl.NO_ERROR && !gl.isContextLost()) { /* discard errors from earlier draws */ }
+        for (const texture of [tex.albedo, tex.normal, tex.logos, tex.surface]) {
+          kit.renderer.initTexture(texture);
+          const error = gl.getError();
+          if (error !== gl.NO_ERROR || gl.isContextLost()) {
+            throw new Error(`Voxel texture upload failed (WebGL 0x${error.toString(16)})`);
+          }
+        }
         const env = neutral ? null : kit.skyEnvironment();
         for (const material of voxelMaterials) {
           if (neutral) material.defines!.VOXEL_NEUTRAL = 1;

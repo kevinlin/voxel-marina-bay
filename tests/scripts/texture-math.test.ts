@@ -1,5 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, resolve } from 'node:path';
+import sharp from 'sharp';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { encodeDetail, makeTileable, normaliseMean, normalFromHeight } from '../../scripts/texture-math';
+import type { Manifest } from '../../src/render/voxel-textures';
 
 const W = 64;
 const H = 8;
@@ -114,4 +120,141 @@ describe('encodeDetail', () => {
     expect(encodeDetail(1.5)).toBe(192);
     expect(encodeDetail(9)).toBe(255);
   });
+});
+
+describe('build-textures on fixtures', () => {
+  let root: string;
+  let build: ReturnType<typeof run>;
+  const swatch = [24, 83, 151];
+  const run = (script = 'build-textures.ts') => spawnSync(process.execPath,
+    [...(script.endsWith('.ts') ? [resolve('node_modules/tsx/dist/cli.mjs')] : []), resolve(root, 'scripts', script)],
+    { cwd: root, encoding: 'utf8' });
+  const readManifest = (): Manifest => JSON.parse(readFileSync(resolve(root, 'public/tex/voxel-textures.json'), 'utf8'));
+  const imagePath = (stem: string, index: number) => resolve(root, 'public/tex/voxel',
+    `${stem}-${String(index).padStart(2, '0')}.webp`);
+
+  beforeAll(async () => {
+    root = mkdtempSync(resolve(tmpdir(), 'voxel-textures-'));
+    writeFileSync(resolve(root, 'package.json'), '{"type":"module"}');
+    symlinkSync(resolve('node_modules'), resolve(root, 'node_modules'), 'dir');
+    for (const file of ['scripts/build-textures.ts', 'scripts/texture-math.ts', 'scripts/gen-textures.mjs',
+      'src/render/voxel-textures.ts', 'src/voxel/materials.ts']) {
+      mkdirSync(resolve(root, dirname(file)), { recursive: true });
+      copyFileSync(resolve(file), resolve(root, file));
+    }
+    for (const dir of ['src/voxel/surfaces', 'scripts/texture-sources.d', 'data/tex-src/gen', 'data/texture-refs/logos']) {
+      mkdirSync(resolve(root, dir), { recursive: true });
+    }
+    writeFileSync(resolve(root, 'src/voxel/surfaces/index.ts'), `export const SURFACES = [
+      { name: 'UnbuiltGlass', base: 'Glass', colour: 'absolute', rgb: [9, 24, 42], tile: 3, roughness: 0.1, metalness: 0 },
+    ];`);
+    writeFileSync(resolve(root, 'scripts/texture-sources.json'), JSON.stringify({ scanned: { Stone: 'missing' }, generated: {} }));
+    writeFileSync(resolve(root, 'scripts/texture-sources.d/fixture.json'), JSON.stringify({
+      generated: { 'fixture-glass': {
+        surface: 'fixture', description: 'Glass', colour: 'absolute', span: 12, normalStrength: 2,
+      } },
+      logos: { 'logo-fixture': { src: 'logos/ink.png' } },
+    }));
+    await sharp({ create: { width: 16, height: 8, channels: 3,
+      background: { r: swatch[0], g: swatch[1], b: swatch[2] } } }).png().toFile(resolve(root, 'data/tex-src/gen/fixture.png'));
+    const ink = Buffer.alloc(16 * 8 * 4);
+    for (let i = 0; i < ink.length; i += 4) ink.set([240, 230, 220, (i / 4) % 16 < 8 ? 73 : 255], i);
+    await sharp(ink, { raw: { width: 16, height: 8, channels: 4 } }).png().toFile(resolve(root, 'data/texture-refs/logos/ink.png'));
+    build = run();
+  }, 60_000);
+
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it('an absolute swatch round-trips its colour within 3, and its mean is recorded', async () => {
+    expect(build.status, build.stderr).toBe(0);
+    const { layers } = readManifest();
+    const index = layers.findIndex((layer) => layer.name === 'fixture-glass');
+    expect(layers[index]).toEqual({ name: 'fixture-glass', colour: 'absolute', mean: swatch });
+    const file = imagePath('albedo', index);
+    expect(readFileSync(file).toString('ascii', 12, 16)).toBe('VP8 '); // Opaque lossy WebP image chunk.
+    const data = await sharp(file).raw().toBuffer();
+    for (const [channel, value] of swatch.entries()) expect(Math.abs(data[channel] - value)).toBeLessThanOrEqual(3);
+  });
+
+  it('a missing absolute swatch retains the zero-alpha marker', async () => {
+    expect(build.status, build.stderr).toBe(0);
+    const index = readManifest().layers.findIndex((layer) => layer.name === 'UnbuiltGlass');
+    const data = await sharp(imagePath('albedo', index)).ensureAlpha().raw().toBuffer();
+    expect(data.every((byte, i) => i % 4 !== 3 || byte === 0)).toBe(true);
+  });
+
+  it('a logo PNG\'s alpha equals its ink coverage, with padding, and its aspect is recorded', async () => {
+    expect(build.status, build.stderr).toBe(0);
+    const { logos } = readManifest();
+    expect(logos.layers).toEqual([{ name: 'logo-fixture', aspect: 2, mean: [240, 230, 220] }]);
+    const { data, info } = await sharp(imagePath('logo', 0)).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    expect([info.width, info.height, info.channels]).toEqual([logos.width, logos.height, 4]);
+    expect(logos.pad).toBeGreaterThanOrEqual(8);
+    const alpha = (x: number, y: number) => data[(y * info.width + x) * 4 + 3];
+    const y = info.height / 2;
+    expect(alpha(info.width / 2 - 300, y)).toBe(73);
+    expect(alpha(info.width / 2 + 300, y)).toBe(255);
+    expect(alpha(info.width / 2, logos.pad - 1)).toBe(0);
+    expect(alpha(logos.pad - 1, y)).toBe(0);
+    expect(alpha(info.width - logos.pad, y)).toBe(0);
+    expect(alpha(info.width / 2, info.height - logos.pad)).toBe(0);
+  });
+
+  it('a missing scanned input gives a neutral layer', async () => {
+    expect(build.status, build.stderr).toBe(0);
+    const { layers } = readManifest();
+    const index = layers.findIndex((layer) => layer.name === 'Stone');
+    for (const stem of ['albedo', 'normal']) {
+      const data = await sharp(imagePath(stem, index)).ensureAlpha().raw().toBuffer();
+      expect([...data.subarray(0, 4)]).toEqual([128, 128, 128, 255]);
+      expect(data.every((byte, i) => byte === (i % 4 === 3 ? 255 : 128))).toBe(true);
+    }
+  });
+
+  it('fragments merge, and a duplicate key fails', () => {
+    const gen = run('gen-textures.mjs');
+    expect(gen.status, gen.stderr).toBe(0);
+    expect(gen.stdout).toContain('skip fixture (present)');
+    expect(readManifest().layers.map((layer) => layer.name)).toContain('fixture-glass');
+    const duplicate = resolve(root, 'scripts/texture-sources.d/duplicate.json');
+    writeFileSync(duplicate, JSON.stringify({ generated: { Stone: {} } }));
+    try {
+      for (const script of ['build-textures.ts', 'gen-textures.mjs']) {
+        const result = run(script);
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toMatch(/duplicate.*Stone/i);
+      }
+    } finally {
+      rmSync(duplicate);
+    }
+  });
+
+  it('stale layer files are removed', () => {
+    expect(build.status, build.stderr).toBe(0);
+    const { layers, logos } = readManifest();
+    const stale = [imagePath('albedo', layers.length), imagePath('normal', layers.length), imagePath('logo', logos.layers.length)];
+    for (const file of stale) writeFileSync(file, '');
+    truncateSync(stale[0], 70 * 1024 ** 2);
+    const other = resolve(dirname(stale[0]), 'other.webp');
+    writeFileSync(other, 'keep');
+    const result = run();
+    expect(result.status, result.stderr).toBe(0);
+    expect(stale.every((file) => !existsSync(file))).toBe(true);
+    expect(existsSync(imagePath('albedo', layers.length - 1))).toBe(true);
+    expect(existsSync(imagePath('normal', layers.length - 1))).toBe(true);
+    expect(existsSync(imagePath('logo', logos.layers.length - 1))).toBe(true);
+    expect(readFileSync(other, 'utf8')).toBe('keep');
+  }, 60_000);
+
+  it('over 70 MiB in public/tex/ the run exits non-zero', () => {
+    expect(build.status, build.stderr).toBe(0);
+    const staleDir = resolve(root, 'public/tex/stale');
+    mkdirSync(staleDir);
+    const staleFile = resolve(staleDir, 'previous-build.webp');
+    writeFileSync(staleFile, '');
+    truncateSync(staleFile, 70 * 1024 ** 2);
+    const result = run();
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/70 MiB.*budget|budget.*70 MiB/);
+  }, 60_000);
 });
