@@ -293,10 +293,10 @@ Feature: Players knock down a breakable Marina Bay Sands inside a static Marina 
     And nothing is active
     And the targets are read from public/data/buildings.json: the centroid of way/116905042, its first outline vertex, and the neighbour way/116905045, at least 100 m from that centroid
     When a meteor is called in straight down onto the centroid of Tower 2 (way/116905042) from 400 m
-    And the simulation advances until lastHit().item is osm:way/116905042 and it is active (at most 15 s), then 2 s more
-    Then lastHit().item is osm:way/116905042
-    And activated() contains osm:way/116905042
+    And the simulation advances until lastHit().item is landmark:mbfc-t2 and it is active (at most 15 s), then 2 s more
+    Then lastHit().item is landmark:mbfc-t2
+    And activated() contains landmark:mbfc-t2
     And the voxel the re-cast hit, at lastHit().p + 0.25 x (0, -1, 0), is now 0
     And the control cell, the facade 30 m above land at Tower 2's first outline vertex stepped 0.25 m inside, is non-zero: the tower stands
-    And osm:way/116905045 (Marina Bay Residences, about 150 m away) is not activated
+    And landmark:marina-bay-residences (Marina Bay Residences, about 150 m away) is not activated
     And landmark:esplanade is not activated
