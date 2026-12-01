@@ -1,15 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import rawText from '../../data/osm/raw.json?raw';
-import { BACKDROP, LEVELS } from '../../src/config';
+import { BACKDROP, GRID, LEVELS } from '../../src/config';
 import { project } from '../../src/geo/project';
 import { esplanade } from '../../src/landmarks/esplanade';
 import { fullerton } from '../../src/landmarks/fullerton';
+import { FULLERTON_LETTERING } from '../../src/landmarks/fullerton-lettering';
 import { lauPaSat } from '../../src/landmarks/lau-pa-sat';
 import { merlion } from '../../src/landmarks/merlion';
 import { benjaminSheares, bridges, esplanadeBridge, jubileeBridge } from '../../src/landmarks/bridges';
 import type { Landmark, Vec2 } from '../../src/types';
 import { SparseGrid } from '../../src/voxel/grid';
-import { M } from '../../src/voxel/materials';
+import { M, MATERIALS, materialId } from '../../src/voxel/materials';
 import { VoxelWriter } from '../../src/voxel/writer';
 
 // ---- OSM access -------------------------------------------------------------------------------
@@ -291,10 +292,70 @@ describe('Fullerton Hotel', () => {
     expect(wx).toBeLessThan(93);
   });
 
-  it('is grey granite with dark window bands', () => {
-    const stone = countMaterial(g, M.Stone), frame = countMaterial(g, M.Frame);
+  // Fullerton surfaces are render variants: the gameplay base (Stone, Frame) is what this test keeps meaning.
+  const countBase = (base: number) => {
+    let n = 0;
+    for (const k of g.chunkKeys()) {
+      const [cx, cy, cz] = g.unkey(k);
+      for (const m of g.getChunk(cx, cy, cz)!) if (m && MATERIALS[m].base === base) n++;
+    }
+    return n;
+  };
+
+  it('is granite (base Stone) with dark window bands (base Frame)', () => {
+    const stone = countBase(M.Stone), frame = countBase(M.Frame);
     expect(stone).toBeGreaterThan(frame);
     expect(frame).toBeGreaterThan(500);
+  });
+
+  it('walls are Fullerton granite', () => {
+    const granite = materialId('FullertonGranite'), window = materialId('FullertonWindow');
+    // the outer front wall and the side wall above the colonnade: only granite and window bands
+    let granites = 0, windows = 0;
+    for (let y = LAND + 14.5; y < LAND + 34; y += VS) {
+      for (const [x, z] of [[40, 0], [40, 31], [0, 58], [-41, -20]]) {
+        const m = cell(g, x + 0.5, y, z + 0.5);
+        expect([granite, window]).toContain(m);
+        if (m === granite) granites++; else windows++;
+      }
+    }
+    expect(granites).toBeGreaterThan(windows);
+    expect(windows).toBeGreaterThan(0);
+    expect(cell(g, 46.5, LAND + 11.5, 13)).toBe(granite); // portico entablature, outside the lettered span
+    expect(cell(g, 40.5, LAND + 4.5, 0.5)).toBe(window); // the front recess below the colonnade entablature
+    expect(countMaterial(g, M.White)).toBe(0);
+  });
+
+  it.each([1, 0.5])('lettering on the portico frieze at %s m', (voxel) => {
+    const { lat, lon, rotY } = fullerton.placement;
+    const [px, pz] = project(lat, lon);
+    const grid = new SparseGrid(voxel, GRID.min, GRID.max.map((n, i) => (n - GRID.min[i]) / voxel) as [number, number, number]);
+    fullerton.build(new VoxelWriter(grid, [px, 0, pz], rotY));
+    const cos = Math.cos(rotY), sin = Math.sin(rotY);
+    let n = 0, sumY = 0, minZ = Infinity, maxZ = -Infinity;
+    for (const k of grid.chunkKeys()) {
+      const [cx, cy, cz] = grid.unkey(k);
+      const data = grid.getChunk(cx, cy, cz)!;
+      for (let i = 0; i < data.length; i++) {
+        if (!data[i] || !MATERIALS[data[i]].name.startsWith('fullerton-lettering@')) continue;
+        const [x, y, z] = grid.toMetres([cx * 32 + (i & 31), cy * 32 + ((i >> 5) & 31), cz * 32 + (i >> 10)]);
+        const dx = x + voxel / 2 - px, dz = z + voxel / 2 - pz;
+        const lx = dx * cos - dz * sin, lz = dx * sin + dz * cos; // back to the local frame (+x faces the bay)
+        expect(Math.abs(lx - (41.5 + 6.5))).toBeLessThanOrEqual(1.5); // the bay-facing face of the portico entablature
+        expect(Math.abs(lz)).toBeLessThanOrEqual(14); // within the entablature
+        n++;
+        sumY += y + voxel / 2;
+        minZ = Math.min(minZ, lz - voxel / 2);
+        maxZ = Math.max(maxZ, lz + voxel / 2);
+      }
+    }
+    expect(n).toBeGreaterThan(0);
+    const [row] = FULLERTON_LETTERING;
+    expect(row.logo!.wall).toBe('FullertonGranite');
+    expect(row.rgb).toEqual(MATERIALS[materialId('FullertonGranite')].rgb);
+    expect(row.base).toBe('Stone');
+    expect(Math.abs(sumY / n - (LAND + 11.5))).toBeLessThanOrEqual(1); // frieze centre
+    expect(Math.abs(maxZ - minZ - 20)).toBeLessThanOrEqual(2); // lettered span
   });
 
   it('has a two-storey colonnade of separate columns across the front', () => {
