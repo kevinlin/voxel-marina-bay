@@ -17,8 +17,10 @@ import { CHUNK, SparseGrid } from '../../src/voxel/grid';
 import { M, MATERIALS } from '../../src/voxel/materials';
 import { VoxelWriter } from '../../src/voxel/writer';
 import { activateItems, RemovedMask } from '../../src/world/activate';
+import { buildItem } from '../../src/world/backdrop';
 import { pointInPolygon, rectOf } from '../../src/world/ground';
 import { extrudable } from '../../src/world/registry';
+import { backdropColumns } from '../world/backdrop-columns';
 
 const groups = [
   { file: 'marina-south', allowance: 40, ...marinaSouth },
@@ -113,29 +115,28 @@ describe('hero towers', () => {
     }
   });
 
-  it('no extruded footprint overlaps a hero', () => {
+  it('no extruded footprint overlaps a hero', { timeout: 120_000 }, () => {
     const candidates = extruded.map((f) => ({ f, rect: rectOf(f.outer) }));
+    const columns = new Map<Footprint, Set<string>>();
     for (const l of HERO_LANDMARKS) {
-      const owned = footprints.filter((f) => l.placement.replacesOsm.includes(f.osm));
-      if (!owned.length) continue;
-      const rect = rectOf(owned.flatMap((p) => p.outer));
-      // Rasterise the owned polygons into 1 m cells (cell centres), so overlapping duplicate parts need no polygon union.
-      const x0 = Math.floor(rect.x0) - 1, z0 = Math.floor(rect.z0) - 1;
-      const w = Math.ceil(rect.x1) + 1 - x0, h = Math.ceil(rect.z1) + 1 - z0;
-      const marked = new Uint8Array(w * h);
-      for (let iz = 0; iz < h; iz++) {
-        for (let ix = 0; ix < w; ix++) {
-          if (owned.some((f) => pointInPolygon(f, x0 + ix + 0.5, z0 + iz + 0.5))) marked[iz * w + ix] = 1;
-        }
+      const marked = new Set<string>();
+      let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+      for (const [x, z] of backdropColumns(buildItem({ kind: 'landmark', l }))) {
+        marked.add(`${x},${z}`);
+        x0 = Math.min(x0, x);
+        x1 = Math.max(x1, x + 1);
+        z0 = Math.min(z0, z);
+        z1 = Math.max(z1, z + 1);
       }
       for (const { f, rect: other } of candidates) {
-        if (rect.x0 >= other.x1 || rect.x1 <= other.x0 || rect.z0 >= other.z1 || rect.z1 <= other.z0) continue;
-        let shared = 0;
-        for (let iz = Math.max(0, Math.floor(other.z0) - z0); iz < Math.min(h, Math.ceil(other.z1) - z0); iz++) {
-          for (let ix = Math.max(0, Math.floor(other.x0) - x0); ix < Math.min(w, Math.ceil(other.x1) - x0); ix++) {
-            if (marked[iz * w + ix] && pointInPolygon(f, x0 + ix + 0.5, z0 + iz + 0.5)) shared++;
-          }
+        if (x0 >= other.x1 || x1 <= other.x0 || z0 >= other.z1 || z1 <= other.z0) continue;
+        let drawnFootprint = columns.get(f);
+        if (!drawnFootprint) {
+          drawnFootprint = new Set(Array.from(backdropColumns(buildItem({ kind: 'building', f })), ([x, z]) => `${x},${z}`));
+          columns.set(f, drawnFootprint);
         }
+        let shared = 0;
+        for (const cell of drawnFootprint) if (marked.has(cell)) shared++;
         expect(shared, `${l.id} and ${f.osm} share ${shared} m²`).toBeLessThanOrEqual(1);
       }
     }

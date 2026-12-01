@@ -6,8 +6,8 @@ import type { ActivateItem, BackdropItemId, Footprint, Landmark, Vec3 } from '..
 import { CHUNK, SparseGrid } from '../voxel/grid';
 import { M } from '../voxel/materials';
 import { VoxelWriter } from '../voxel/writer';
-import { BACKDROP_LANDMARKS, backdropFootprints, inFootprint } from './registry';
-import { buildStructure, footprintBounds, footprintColumns, heightIndex, touchesBelow } from './structure';
+import { BACKDROP_LANDMARKS, backdropFootprints } from './registry';
+import { buildStructure, extrusionShape, footprintBounds, footprintColumns, heightIndex, touchesBelow, type FootprintShape } from './structure';
 
 /** One bit per removed cell, allocated only for chunks that have lost voxels this generation. */
 export class RemovedMask {
@@ -93,17 +93,19 @@ export function closure(items: ActivateItem[], all: {
 
   for (const part of elevated) {
     const s = ZONE.voxel;
-    const { min, max } = footprintBounds(part);
+    const shape = extrusionShape(part);
+    const { min, max } = shape;
     const bottom = Math.round((LEVELS.land + part.minHeight) / s) * s;
     const origin: Vec3 = [Math.floor(min[0] / s) * s, bottom - 1, Math.floor(min[1] / s) * s];
     const probe = new SparseGrid(s, origin, [Math.ceil((max[0] - origin[0]) / s), 1 / s, Math.ceil((max[1] - origin[2]) / s)]);
-    const columns = [...footprintColumns(probe, part)];
+    const columns = [...footprintColumns(probe, shape)];
     if (!columns.length) continue;
     for (const { f, min: lo, max: hi } of candidates) {
       const id = `osm:${f.osm}`;
       if (picked.has(id) || f.minHeight >= part.minHeight || f.height < part.minHeight - 1
         || lo[0] >= max[0] || hi[0] <= min[0] || lo[1] >= max[1] || hi[1] <= min[1]) continue;
-      if (!columns.some(([x, z]) => inFootprint(f, origin[0] + (x + 0.5) * s, origin[2] + (z + 0.5) * s))) continue;
+      const { contains } = extrusionShape(f);
+      if (!columns.some(([x, z]) => contains(origin[0] + (x + 0.5) * s, origin[2] + (z + 0.5) * s))) continue;
       const footprints = groups.get(f.osm)!;
       picked.set(id, { id, kind: 'building', footprints });
       elevated.push(...footprints.filter((p) => p.minHeight > 0));
@@ -128,9 +130,9 @@ export function closure(items: ActivateItem[], all: {
   return [...picked.values()].sort((a, b) => itemBase(a) - itemBase(b));
 }
 
-function removedBelow(grid: SparseGrid, f: Footprint, base: number, removed: RemovedMask): boolean {
+function removedBelow(grid: SparseGrid, shape: FootprintShape, base: number, removed: RemovedMask): boolean {
   const layer = heightIndex(grid, base);
-  for (const [x, z] of footprintColumns(grid, f)) {
+  for (const [x, z] of footprintColumns(grid, shape)) {
     for (let y = layer - 1; y >= 0 && layer - y <= 1 / grid.voxelSize; y--) {
       if (removed.has(x, y, z)) return true;
     }
@@ -182,11 +184,12 @@ function merge(grid: SparseGrid, source: SparseGrid, removed: RemovedMask): void
 }
 
 function hasBackdropColumns(f: Footprint): boolean {
-  const { min, max } = footprintBounds(f);
+  const shape = extrusionShape(f);
+  const { min, max } = shape;
   const s = BACKDROP.voxel;
   const origin: Vec3 = [Math.floor(min[0]), 0, Math.floor(min[1])];
   const probe = new SparseGrid(s, origin, [Math.ceil((max[0] - origin[0]) / s), 1, Math.ceil((max[1] - origin[2]) / s)]);
-  return !footprintColumns(probe, f)[Symbol.iterator]().next().done;
+  return !footprintColumns(probe, shape)[Symbol.iterator]().next().done;
 }
 
 /** Builds precisely this batch, with existing solids and removed cells taking precedence over every item. */
@@ -214,8 +217,9 @@ export function activateItems(grid: SparseGrid, items: ActivateItem[], removed: 
   for (const f of floors.sort((a, b) => a.minHeight - b.minHeight)) {
     const source = scratch();
     const drawn = LEVELS.land + f.minHeight;
-    const base = f.minHeight > 0 && (touchesBelow(grid, f, drawn) || removedBelow(grid, f, drawn, removed)) ? drawn : LEVELS.land;
-    buildStructure(source, f, base);
+    const shape = extrusionShape(f);
+    const base = f.minHeight > 0 && (touchesBelow(grid, shape, drawn) || removedBelow(grid, shape, drawn, removed)) ? drawn : LEVELS.land;
+    buildStructure(source, f, base, shape);
     merge(grid, source, removed);
   }
 }
