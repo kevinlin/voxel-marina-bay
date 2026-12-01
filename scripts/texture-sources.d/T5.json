@@ -1,0 +1,52 @@
+{
+  "logos": {
+    "logo-hsbc": {
+      "src": "logos/building/logo-hsbc.svg"
+    },
+    "logo-dbs": {
+      "src": "logos/building/logo-dbs.svg"
+    },
+    "logo-standard-chartered": {
+      "src": "logos/building/logo-standard-chartered.svg"
+    },
+    "logo-deutsche-bank": {
+      "src": "logos/building/logo-deutsche-bank.svg"
+    },
+    "logo-oue": {
+      "src": "logos/building/logo-oue.svg"
+    },
+    "logo-keppel": {
+      "src": "logos/building/logo-keppel.svg"
+    },
+    "logo-revolut": {
+      "src": "logos/building/logo-revolut.svg"
+    },
+    "logo-onerafflesplace": {
+      "src": "logos/building/logo-onerafflesplace.svg"
+    },
+    "logo-uob": {
+      "src": "logos/building/logo-uob.svg"
+    },
+    "logo-maybank": {
+      "src": "logos/building/logo-maybank.svg"
+    },
+    "logo-ocbc": {
+      "src": "logos/building/logo-ocbc.svg"
+    },
+    "logo-jp-morgan": {
+      "src": "logos/building/logo-jp-morgan.svg"
+    },
+    "logo-mandarin-oriental": {
+      "src": "logos/building/logo-mandarin-oriental.svg"
+    },
+    "logo-mandarin-oriental-fan": {
+      "src": "logos/building/logo-mandarin-oriental-fan.svg"
+    },
+    "logo-pan-pacific": {
+      "src": "logos/building/logo-pan-pacific.svg"
+    },
+    "logo-fullerton-hotel": {
+      "src": "logos/building/logo-fullerton-hotel.svg"
+    }
+  }
+}

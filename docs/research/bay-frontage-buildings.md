@@ -367,19 +367,32 @@ Banks of interest with no logo found on a hero tower: Mizuho (an OSM part of Asi
 
 Gaps: no recent close-up found for Asia Square, The Sail, Fairmont, Parkroyal or the MBFC residential towers. MBFC residential identity needs a map check. "Marina Bay Residences.jpg" (2026) on Commons shows only an anonymous glass top and was not used.
 
-## 6. Logo source files
+## 6. Logo inventory (v4 T5, 2026-12-01)
 
-Saved to `data/texture-refs/logos/` (gitignored). Files marked "en" are non-free logos hosted on English Wikipedia, not Commons.
+A logo goes on a face only where a photo dated 2025-26 shows it (design §3). The "as on the building" files are in `data/texture-refs/logos/building/<layer>.svg` (gitignored): the brand artwork recoloured to how it appears on the tower. Aspect is width / height of that file. Source pages were traced by matching each saved file's SHA-1 against Wikimedia; "not traced" means the lookup found no match before Wikimedia rate-limited it.
 
-The research run stopped (usage limit) before this table was written. Files saved: bank-of-china, citi, conrad, dbs, deutsche-bank, hsbc, jw-marriott, mandarin-oriental, marina-bay-sands (+ lockup .png), maybank, ocbc, pan-pacific, revolut, ritz-carlton, standard-chartered, swissotel (+ 2016 .png), uob (all .svg unless noted). Source URLs: [?], to be recorded by the builder together with the missing J.P. Morgan and Keppel files.
+| Layer | Config id | Face | Dated evidence | Source | Aspect |
+|---|---|---|---|---|---|
+| `logo-hsbc` | `mbfc-t2` | bay face (east), just below the arched top | 2025-09-03, `mbfc-tower-2/00.jpg` | [HSBC logo (2018).svg](https://commons.wikimedia.org/wiki/File:HSBC_logo_(2018).svg), letters white | 3.718 |
+| `logo-dbs` | `mbfc-t3` | bay face (east), right of centre, top floors | 2025-09-03, `mbfc-tower-3/00.jpg` | [DBS Bank Logo (alternative).svg](https://en.wikipedia.org/wiki/File:DBS_Bank_Logo_(alternative).svg) (en), letters white | 3.357 |
+| `logo-standard-chartered` | `mbfc-t1` | bay face of the slanted crown | 2025-09-03, `mbfc-tower-1/00.jpg` | not traced; letters white | 2.544 |
+| `logo-deutsche-bank` | `one-raffles-quay-north` | bay face (east), top floor | 2025-09-03, `one-raffles-quay/02.jpg` | [Deutsche Bank logo.svg](https://commons.wikimedia.org/wiki/File:Deutsche_Bank_logo.svg), white | 4.802 |
+| `logo-oue` | `oue-bayfront` | bay face, top loggia band | 2025-09-03 and 2026-11, `oue-bayfront/01.jpg` | redrawn: "OUE" in Futura, white | 2.221 |
+| `logo-keppel` | `ocean-financial-centre` | upper facet of the curved bay face | 2026-11, `ocean-financial-centre` via `uob-plaza/01.jpg` | [Keppel Ltd logo.svg](https://commons.wikimedia.org/wiki/File:Keppel_Ltd_logo.svg), letters white, red accent kept | 2.988 |
+| `logo-revolut` | `16-collyer-quay` | bay face top band | 2026-11, `16-collyer-quay/00.jpg` | [Revolut logo.svg](https://commons.wikimedia.org/wiki/File:Revolut_logo.svg), white | 4.541 |
+| `logo-onerafflesplace` | `one-raffles-place-t1` | east face top band | 2026-11, `one-raffles-place/02.jpg` | redrawn: "onerafflesplace" in Avenir Next, lime #a6ce39; leaf mark omitted | 6.508 |
+| `logo-uob` | `uob-plaza-one` (east, north), `uob-plaza-two` (east) | crown | 2025-09-03, `uob-plaza/00.jpg`; 2026-11, `uob-plaza/01.jpg` | not traced; red mark, letters white | 3.568 |
+| `logo-maybank` | `maybank-tower` | east face about 3 floors below the roof (a narrower panel on the north face) | 2025-09-03 and 2026-11 | [Maybank logo.svg](https://en.wikipedia.org/wiki/File:Maybank_logo.svg) (en), on a #ffc83d panel | 4.239 |
+| `logo-ocbc` | `ocbc-centre` | top of the rounded end | 2026-08-14 per Commons metadata, `ocbc-centre/00.jpg`. **Doubtful:** the photo looks much older. Kept for the user's call at sign-off. | [Logo-ocbc.svg](https://commons.wikimedia.org/wiki/File:Logo-ocbc.svg), red | 3.701 |
+| `logo-jp-morgan` | `capitaspring` | east face below the crown | 2025-09-03 and 2026-11, `capitaspring/01.jpg` | [J P Morgan Logo 2008 1.svg](https://commons.wikimedia.org/wiki/File:J_P_Morgan_Logo_2008_1.svg), white | 4.636 |
+| `logo-mandarin-oriental` | `mandarin-oriental` | top band, bay face (and south face) | 2026-11, `mandarin-oriental/01.jpg` | [Mandarin Oriental Hotel Group logo.svg](https://commons.wikimedia.org/wiki/File:Mandarin_Oriental_Hotel_Group_logo.svg), wordmark crop, dark green #2f5d4a | 14.578 |
+| `logo-mandarin-oriental-fan` | `mandarin-oriental` | top of the green corner stripe | 2026-11, `mandarin-oriental/01.jpg` (small) | same file, fan crop, white | 1.981 |
+| `logo-pan-pacific` | `pan-pacific` | south face top band (towards MBS) | 2026-09-13, `pan-pacific/00.jpg`; 2026-11, `pan-pacific/02.jpg` | [Pan Pacific Hotels and Resorts logo.svg](https://en.wikipedia.org/wiki/File:Pan_Pacific_Hotels_and_Resorts_logo.svg) (en), crest + "PAN PACIFIC" only | 4.827 |
+| `logo-fullerton-hotel` | `fullerton` (landmark) | bay-facing portico frieze | 2026, photo "Singapore (2026) - 155" (section 4) | set in Baskerville caps, gilt #c9a14a | 11.830 |
 
-Not found as a file:
+Dropped for lack of a 2025-26 photo of the face: **CONRAD** (newest photo 2023-08-17; the hotel was renamed in April 2025, so the sign may have changed), and the logos never seen on these towers (Citi, Westin, JW Marriott, Ritz-Carlton, Swissôtel, Parkroyal, Fairmont).
 
-- OUE, Parkroyal Collection and the "onerafflesplace" wordmark.
-- Keppel as it appears on OFC. The Keppel Ltd SVG is the closest match.
-- Fullerton. The hotel sign is plain gilt capitals, so set it in a serif font.
-
-The Maybank sign on the tower is the yellow-panel version. Put the SVG on a yellow rectangle (#ffc83d [~]).
+Other saved files and their sources: [Bank of China.svg](https://en.wikipedia.org/wiki/File:Bank_of_China.svg) (en), [Citi logo March 2023.svg](https://commons.wikimedia.org/wiki/File:Citi_logo_March_2023.svg), [ConradHotelsLogo.svg](https://commons.wikimedia.org/wiki/File:ConradHotelsLogo.svg), [Marina Bay Sands logo.svg](https://commons.wikimedia.org/wiki/File:Marina_Bay_Sands_logo.svg); jw-marriott, ritz-carlton, swissotel (+ 2016 png) and the MBS lockup png were not traced.
 
 ## 7. Open questions
 
