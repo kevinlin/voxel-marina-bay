@@ -214,12 +214,29 @@ function drawCrown(c: TowerConfig['crown'], section: Section, shape: Shape, w: V
       const spans = shape.outline.outer.map(([x, z]) => x * nz - z * nx);
       const back = Math.min(...depths), front = Math.max(...depths);
       const left = Math.min(...spans), right = Math.max(...spans);
-      paintBand(w, shape, base, base + c.rise, inset, (x, y, z) => {
-        if (!contains(shape, x, z, inset)) return 0;
+      const size = w.voxelSize;
+      const topAt = (x: number, z: number): number => {
+        if (x < shape.x0 + inset || x >= shape.x1 - inset || z < shape.z0 + inset || z >= shape.z1 - inset
+          || !contains(shape, x, z, inset)) return base;
         const depth = (x * nx + z * nz - back) / (front - back);
         const across = 2 * (x * nz - z * nx - left) / (right - left) - 1;
         const profile = c.kind === 'arc' ? depth * (1 - across ** 2) : depth;
-        return y < base + c.rise * profile ? roof : 0;
+        return base + c.rise * profile;
+      };
+      let lastX = NaN, lastZ = NaN;
+      let top = base, wallFrom = base, wall = roof;
+      paintBand(w, shape, base, base + c.rise, inset, (x, y, z) => {
+        if (lastX !== x || lastZ !== z) {
+          lastX = x;
+          lastZ = z;
+          top = topAt(x, z);
+          if (top > base) {
+            // The shortest lateral neighbour sets the first course with an exposed vertical face.
+            wallFrom = Math.min(topAt(x - size, z), topAt(x + size, z), topAt(x, z - size), topAt(x, z + size));
+            if (wallFrom < top) wall = id(facadeName(section.facade, nearestEdge(shape.edges, x, z).edge.bucket));
+          }
+        }
+        return y < top ? (y >= wallFrom ? wall : roof) : 0;
       });
       return;
     }

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { GRID, LEVELS } from '../../src/config';
 import { project } from '../../src/geo/project';
-import { logoOnWall, towerSurfaces, wallBucket } from '../../src/landmarks/towers/geometry';
+import { logoOnWall, nearestEdge, outlineEdges, towerSurfaces, wallBucket } from '../../src/landmarks/towers/geometry';
 import { HERO_LANDMARKS } from '../../src/landmarks/towers/index';
 import { paintLogo, tower } from '../../src/landmarks/towers/kit';
 import { FAMILIES, TOWERS } from '../../src/landmarks/towers/marina-south';
@@ -183,6 +183,40 @@ describe('tower kit', () => {
       expect(at([0, 24, 0])).toBe(M.Air);
     }
     expect(findFailures(grid, bounds)).toEqual([]);
+  });
+
+  it('arc and sloped crowns keep the facade on their walls', () => {
+    const section = { ...tall.sections[0], top: 20, setbacks: [{ from: 16, inset: 1.5 }] };
+    const edges = outlineEdges(section.outline);
+    const [ox, oz] = project(tall.origin.lat, tall.origin.lon);
+    for (const kind of ['arc', 'sloped'] as const) {
+      const landmark = tower({ ...tall, sections: [section], crown: { kind, bearing: 90, rise: 8 }, logos: [] });
+      for (const voxel of [1, 0.5]) {
+        const grid = build(landmark, voxel);
+        let walls = 0, tops = 0, infill = 0;
+        for (const [[x, y, z], m] of solids(grid)) {
+          const [mx, my, mz] = grid.toMetres([x + 0.5, y + 0.5, z + 0.5]);
+          if (my < LEVELS.land + section.top) continue;
+          const wall = !grid.get(x - 1, y, z) || !grid.get(x + 1, y, z)
+            || !grid.get(x, y, z - 1) || !grid.get(x, y, z + 1);
+          let expected = 'Roof';
+          if (wall) {
+            const { edge } = nearestEdge(edges, mx - ox, mz - oz);
+            expected = `${section.facade}@${edge.bucket}`;
+            walls++;
+          } else if (!grid.get(x, y + 1, z)) {
+            tops++;
+          } else {
+            infill++;
+          }
+          const actual = MATERIALS[m].name;
+          if (actual !== expected) throw new Error(`${kind} at ${voxel} m (${x}, ${y}, ${z}): expected ${expected}, got ${actual}`);
+        }
+        expect(walls).toBeGreaterThan(0);
+        expect(tops).toBeGreaterThan(0);
+        expect(infill).toBeGreaterThan(0);
+      }
+    }
   });
 
   it('applies absolute setbacks in height order and draws custom parts last', () => {
