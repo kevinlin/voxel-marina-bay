@@ -123,13 +123,13 @@ describe('activation', () => {
   );
 
   it('OSM samples', () => {
-    const samples = ['way/46595418', 'relation/16780066', 'way/335167805']; // Singapore Land Tower, 190 m.
+    const samples = ['way/46595418', 'relation/16780066', 'way/510804031']; // Singapore Land Tower, 190 m; an elevated part (84-123 m) with a two-step support chain.
     expect(building('relation/16780066').footprints).toHaveLength(51);
     for (const osm of samples) {
       const request = building(osm);
       const items = closure([request], all);
-      if (osm === 'way/335167805') {
-        expect(items.map((item) => item.id)).toEqual(['osm:way/1075244650', 'osm:way/335167795', request.id]);
+      if (osm === 'way/510804031') {
+        expect(items.map((item) => item.id)).toEqual(['osm:way/510804029', 'osm:way/510804763', request.id]);
       }
       const grid = emptyGrid();
       const removed = new RemovedMask();
