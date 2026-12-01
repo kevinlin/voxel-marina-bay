@@ -11,7 +11,7 @@ import { supertrees } from '../../src/landmarks/supertrees';
 import { findFailures } from '../../src/sim/collapse';
 import type { Landmark, Vec2, Vec3 } from '../../src/types';
 import { SparseGrid } from '../../src/voxel/grid';
-import { M } from '../../src/voxel/materials';
+import { M, MATERIALS, materialId } from '../../src/voxel/materials';
 import { VoxelWriter } from '../../src/voxel/writer';
 
 // ---- OSM access -------------------------------------------------------------------------------
@@ -431,7 +431,9 @@ function layerBlobsIn(g: SparseGrid, comp: [number, number, number][]): [number,
 // ---- Flower Dome and Cloud Forest -------------------------------------------------------------
 
 describe('domes', () => {
-  const shell = isMat(M.Glass, M.Frame);
+  // The shell uses render surfaces (DomeGlass, DomeRib), so match by gameplay base, not by id.
+  const isBase = (...bases: number[]) => (m: number) => bases.includes(MATERIALS[m].base);
+  const shell = isBase(M.Glass, M.Frame);
 
   it('Flower Dome: a long glass shell, hollow, about 35 m high (OSM roof:height)', () => {
     const g = build(flowerDome, [-100, -6, -60], [100, 45, 60]);
@@ -442,8 +444,8 @@ describe('domes', () => {
     expect(spanZ(g, shell)).toBeGreaterThan(88);
     expect(spanZ(g, shell)).toBeLessThan(104);
     expect(cell(g, 0.5, 12.5, 0.5)).toBe(0);
-    expect(g.count(isMat(M.Glass))).toBeGreaterThan(5000);
-    expect(g.count(isMat(M.Frame))).toBeGreaterThan(500);
+    expect(g.count(isBase(M.Glass))).toBeGreaterThan(5000);
+    expect(g.count(isBase(M.Frame))).toBeGreaterThan(500);
   });
 
   it('Cloud Forest: shell over a 42 m mountain', () => {
@@ -452,7 +454,18 @@ describe('domes', () => {
     expect(topY(g, isMat(M.Foliage, M.Stone, M.Soil, M.White))).toBeLessThanOrEqual(43);
     expect(topY(g, shell)).toBeGreaterThanOrEqual(47);
     expect(g.count(isMat(M.Foliage))).toBeGreaterThan(1500);
-    expect(g.count(isMat(M.Glass))).toBeGreaterThan(3000);
+    expect(g.count(isBase(M.Glass))).toBeGreaterThan(3000);
+  });
+
+  it('domes use their own surfaces', () => {
+    const glass = materialId('DomeGlass'), rib = materialId('DomeRib');
+    for (const [lm, min, max] of [[flowerDome, [-100, -6, -60], [100, 45, 60]], [cloudForest, [-70, -6, -55], [70, 62, 55]]] as [Landmark, Vec3, Vec3][]) {
+      const g = build(lm, min, max);
+      expect(g.count(isMat(glass)), lm.id).toBeGreaterThan(0);
+      expect(g.count(isMat(rib)), lm.id).toBeGreaterThan(0);
+      expect(g.count(isMat(M.Glass, M.Frame)), lm.id).toBe(0);
+      expect(g.count((m) => shell(m) && m !== glass && m !== rib), lm.id).toBe(0);
+    }
   });
 
   it('footprints sit on the OSM outlines and each replaces its own OSM building', () => {

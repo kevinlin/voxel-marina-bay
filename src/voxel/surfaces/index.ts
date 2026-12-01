@@ -6,6 +6,7 @@ import * as marinaSouth from '../../landmarks/towers/marina-south';
 import * as rafflesCity from '../../landmarks/towers/raffles-city';
 import * as rafflesPlace from '../../landmarks/towers/raffles-place';
 import type { Surface } from '../materials';
+import { DOME_SURFACES } from './landmark-domes';
 
 export const SURFACES: Surface[] = [
   ...towerSurfaces(marinaSouth.FAMILIES, marinaSouth.TOWERS),
@@ -13,4 +14,5 @@ export const SURFACES: Surface[] = [
   ...towerSurfaces(rafflesPlace.FAMILIES, rafflesPlace.TOWERS),
   ...towerSurfaces(marinaCentre.FAMILIES, marinaCentre.TOWERS),
   ...towerSurfaces(rafflesCity.FAMILIES, rafflesCity.TOWERS),
+  ...DOME_SURFACES,
 ];
