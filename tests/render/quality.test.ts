@@ -86,3 +86,86 @@ describe('Quality', () => {
     for (let i = 1; i < calls.length; i++) expect(calls[i]).not.toBe(calls[i - 1]);
   });
 });
+
+describe('Quality AO', () => {
+  function aoSetup(dpr = 2) {
+    const ratios: number[] = [];
+    const aoCalls: boolean[] = [];
+    const q = new Quality({ setPixelRatio: (v) => ratios.push(v) }, { devicePixelRatio: dpr, ao: (on) => aoCalls.push(on) });
+    // binary-exact frame times and whole frame counts, so a half-second window closes on exactly its last frame
+    const run = (seconds: number, dt: number) => {
+      for (let i = 0, n = Math.round(seconds / dt); i < n; i++) q.sample(dt);
+    };
+    return { q, ratios, aoCalls, run };
+  }
+  const SLOW = 1 / 32; // 31.25 ms
+  const FAST = 1 / 64; // 15.6 ms
+  const WINDOW = 0.5;
+
+  it('starts with AO on and does not call back for the initial state', () => {
+    const { q, aoCalls } = aoSetup();
+    expect(q.ao).toBe(true);
+    expect(aoCalls).toEqual([]);
+  });
+
+  it('a slow window turns AO off before the scale drops', () => {
+    const { q, aoCalls, run } = aoSetup();
+    const start = q.pixelRatio;
+    run(WINDOW, SLOW);
+    expect(q.ao).toBe(false);
+    expect(aoCalls).toEqual([false]);
+    expect(q.pixelRatio).toBe(start);
+    run(WINDOW, SLOW);
+    expect(q.pixelRatio).toBeLessThan(start);
+    expect(aoCalls).toEqual([false]);
+  });
+
+  it('AO returns only at full scale', () => {
+    const { q, aoCalls, run } = aoSetup(2);
+    run(WINDOW, SLOW); // AO off
+    run(WINDOW, SLOW); // scale down
+    expect(q.ao).toBe(false);
+    expect(q.pixelRatio).toBeLessThan(q.maxRatio);
+    let steps = 0;
+    while (!q.ao && steps++ < 1200) run(0.25, FAST);
+    expect(q.ao).toBe(true);
+    expect(q.pixelRatio).toBe(q.maxRatio); // the scale had already climbed all the way
+    expect(aoCalls).toEqual([false, true]);
+  });
+
+  it('AO does not return before upDelay has passed with fast frames', () => {
+    const { q, run } = aoSetup(1); // max scale 1, so AO is the only thing left to restore
+    run(WINDOW, SLOW);
+    expect(q.ao).toBe(false);
+    expect(q.pixelRatio).toBe(q.maxRatio);
+    run(2.5, FAST); // upDelay is 3 s
+    expect(q.ao).toBe(false);
+    run(1, FAST);
+    expect(q.ao).toBe(true);
+  });
+
+  it('AO does not flap', () => {
+    const { aoCalls, run } = aoSetup(1);
+    const seconds = 90;
+    for (let t = 0; t < seconds; t += 2 * WINDOW) {
+      run(WINDOW, SLOW);
+      run(WINDOW, FAST);
+    }
+    expect(aoCalls.length).toBeLessThanOrEqual(Math.ceil(seconds / 3)); // at most one toggle per (minimum) upDelay
+    for (let i = 1; i < aoCalls.length; i++) expect(aoCalls[i]).not.toBe(aoCalls[i - 1]);
+  });
+
+  it('backs off after AO comes back and fails: the next return waits longer', () => {
+    const { q, aoCalls, run } = aoSetup(1);
+    run(WINDOW, SLOW); // off
+    run(4, FAST); // back on after upDelay (3 s)
+    expect(q.ao).toBe(true);
+    run(WINDOW, SLOW); // the return did not hold: off again, upDelay doubles to 6 s
+    expect(q.ao).toBe(false);
+    run(5, FAST); // a plain 3 s upDelay would have brought it back
+    expect(q.ao).toBe(false);
+    run(2, FAST);
+    expect(q.ao).toBe(true);
+    expect(aoCalls).toEqual([false, true, false, true]);
+  });
+});

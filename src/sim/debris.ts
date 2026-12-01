@@ -885,7 +885,7 @@ export function debrisHookPart(
     stats: () => ({
       ...(readStats ? readStats() : {
         destroyed: 0, bill: 0, voxels: mirror().count(), explosions: 0,
-        zoneDrawCalls: 0, backdropTiles: { loaded: 0, expected: 0 }, awake: debris.awakeCount(),
+        zoneDrawCalls: 0, backdropTiles: { loaded: 0, expected: 0 }, ao: false, awake: debris.awakeCount(),
       }),
       bodies: debris.count(), impactCarves: debris.impactCarves(),
     }),
