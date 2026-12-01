@@ -15,7 +15,7 @@
 //  - the Skyway joins the two trees whose centres are 126 m apart (real OCBC Skyway is 128 m long, 22 m high); the
 //    real one links the two largest, OSM gives these two as 40 and 41 m.
 import { LEVELS } from '../config';
-import type { Landmark } from '../types';
+import type { Landmark, Vec3 } from '../types';
 import { M } from '../voxel/materials';
 import type { VoxelWriter } from '../voxel/writer';
 
@@ -64,6 +64,9 @@ const OSM_TREE_WAYS = [
   681695798, 681695799, 681695800, 681695801, 681695802, 681695804, 681695806, 681695808, 681695810,
 ];
 
+const ARM = 0.85; // arm and ring radius in metres: keeps a 1 m rasterisation of a sloped arm face-connected
+const SHAPE = 2.2; // canopy profile exponent: arms leave the trunk steeply and flatten out towards the rim
+
 function superTree(w: VoxelWriter, t: Tree, tallest: boolean): void {
   const base = LEVELS.land;
   const height = t.h - base;
@@ -71,30 +74,65 @@ function superTree(w: VoxelWriter, t: Tree, tallest: boolean): void {
   const yc = base + 0.6 * height; // canopy starts
   const rt = 0.62 * baseR; // trunk radius under the canopy
   const R = 0.3 * t.h; // canopy radius at the rim
-  const reach = Math.max(R, baseR) + 1;
+  const reach = baseR + 1;
   const at = w.at([t.x, 0, t.z]);
-  at.fill([-reach, base, -reach], [reach, t.h, reach], (p) => {
-    const y = p[1];
-    const d = Math.hypot(p[0], p[2]);
-    if (y < yc) {
-      // trunk: flared at the foot, narrowing towards the canopy
-      const k = (y - base) / (yc - base);
-      if (d > baseR - (baseR - rt) * k) return 0;
-      // vertical garden on a steel frame: planting with a rib every 60 degrees (the real trunks are planted, not bare)
-      const rib = Math.abs(((Math.atan2(p[2], p[0]) / (Math.PI / 3)) % 1 + 1) % 1 - 0.5) > 0.38;
-      return rib ? M.Trunk : M.Supertree;
-    }
-    // umbrella: a bowl whose radius opens with height; dark frame underneath, planting on the inside
-    const s = (y - yc) / (t.h - yc);
-    const r = rt + (R - rt) * Math.pow(s, 0.8);
-    if (d > r) return 0;
-    if (d > r - 1) return M.Steel;
-    if (d > r - 2) return M.Foliage;
-    return d <= rt ? M.Trunk : 0; // the trunk keeps going up inside the bowl
+  at.fill([-reach, base, -reach], [reach, yc, reach], (p) => {
+    // trunk: flared at the foot, narrowing towards the canopy
+    const k = (p[1] - base) / (yc - base);
+    if (Math.hypot(p[0], p[2]) > baseR - (baseR - rt) * k) return 0;
+    // vertical garden: dark trunk with planted panels in staggered vertical strips (the real trunks are green-dark, not bare)
+    const strip = Math.floor((Math.atan2(p[2], p[0]) / (Math.PI / 4) + 8) % 8);
+    const band = Math.floor((p[1] - base) / 5);
+    return (strip + band) % 3 === 0 ? M.Trunk : M.Supertree;
   });
+
+  // Canopy: an open dish of dark radial steel arms joined by rings, with sky between the arms. u runs 0 (trunk top)
+  // to 1 (rim); the profile rises steeply at first and then flattens, so the rim sits at the top of the tree.
+  const rimY = t.h - ARM - 0.05;
+  const rise = rimY - yc;
+  const pr = (u: number) => rt + (R - ARM - rt) * u; // the arms end inside R
+  const py = (u: number) => yc + rise * (1 - Math.pow(1 - u, SHAPE));
+  const twist = 0.5; // radians of spiral from trunk to rim
+  const n = R >= 12 ? 24 : 12; // arms at the rim; a quarter start at the trunk, the rest branch off rings
+  const RINGS = [0.2, 0.4, 0.6, 1]; // ring radii as u; none between 0.6 and the rim, so the arms stay separate there
+  const start = (i: number) => (i % 4 === 0 ? -0.06 : i % 4 === 2 ? RINGS[0] : RINGS[1]);
+  const pt = (u: number, a: number): Vec3 => {
+    const th = a + twist * u;
+    return [pr(u) * Math.cos(th), py(u), pr(u) * Math.sin(th)];
+  };
+  for (let i = 0; i < n; i++) {
+    const a = (2 * Math.PI * i) / n;
+    const u0 = start(i);
+    const steps = Math.max(2, Math.ceil(((1 - u0) * (R + rise)) / 1.5));
+    let prev = u0 < 0 ? ([(rt - 0.9) * Math.cos(a), yc - 1.2, (rt - 0.9) * Math.sin(a)] as Vec3) : pt(u0, a);
+    for (let s = 0; s <= steps; s++) {
+      const q = pt(Math.max(0, u0 + ((1 - u0) * s) / steps), a);
+      at.tube(prev, q, ARM, M.Frame);
+      prev = q;
+    }
+  }
+  for (const u of RINGS) {
+    const r = pr(u);
+    const steps = Math.ceil((2 * Math.PI * r) / 1.5);
+    let prev = pt(u, 0);
+    for (let s = 1; s <= steps; s++) {
+      const q = pt(u, (2 * Math.PI * s) / steps);
+      at.tube(prev, q, ARM, M.Frame);
+      prev = q;
+    }
+  }
+  // planted funnel inside the lower half of the dish, hugging the arms
+  const y0 = py(0.1), y1 = py(0.5);
+  at.fill([-R, y0, -R], [R, y1, R], (p) => {
+    const u = 1 - Math.pow(1 - (p[1] - yc) / rise, 1 / SHAPE);
+    const d = Math.hypot(p[0], p[2]);
+    return d <= pr(u) - 0.2 && d > pr(u) - 1.4 ? M.Foliage : 0;
+  });
+  // central mast (the trunk core carries on up through the canopy)
+  at.cylinder([0, yc - 1, 0], 1.3, t.h - yc + 1, M.Frame);
   if (tallest) {
     // observatory deck (OSM man_made=tower, 46 m) inside the canopy
-    at.cylinder([0, 43, 0], 9.2, 1, M.Steel);
+    at.cylinder([0, 43, 0], 5.5, 1, M.Frame);
   }
 }
 

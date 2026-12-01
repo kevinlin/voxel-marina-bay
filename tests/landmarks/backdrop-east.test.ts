@@ -347,6 +347,78 @@ describe('supertrees', () => {
     expect(g.count(isMat(M.Supertree))).toBeGreaterThan(1500);
     expect(g.count(isMat(M.Foliage))).toBeGreaterThan(0);
   });
+
+  // Each tree as measured from the built grid: trunk centre (from the y = 5 m blob), top (the mast keeps going to the
+  // top), canopy radius 0.3 x top (the module's own convention) and the height where the trunk ends and the canopy starts.
+  const grove = layerBlobs(g, 5.5).map((b) => {
+    const [cx, cz] = centroid(b.map(([x, z]): Vec2 => [x + g.origin[0] + 0.5, z + g.origin[2] + 0.5]));
+    let top = 5;
+    while (cell(g, cx, top + 0.5, cz)) top++;
+    return { cx, cz, top, R: 0.3 * top, yc: LEVELS.land + 0.6 * (top - LEVELS.land) };
+  });
+  const tallest = grove.reduce((a, b) => (b.top > a.top ? b : a));
+  /** Cell centres (x, z) of the layer at height y that lie within [r0, r1) of the tree's axis. */
+  const ring = (t: { cx: number; cz: number }, y: number, r0: number, r1: number) => {
+    const out: [number, number][] = [];
+    for (let x = Math.floor(t.cx - r1) - 1; x <= t.cx + r1 + 1; x++)
+      for (let z = Math.floor(t.cz - r1) - 1; z <= t.cz + r1 + 1; z++) {
+        const d = Math.hypot(x + 0.5 - t.cx, z + 0.5 - t.cz);
+        if (d >= r0 && d < r1) out.push([x, z]);
+      }
+    return out;
+  };
+
+  it('finds all 18 trees, 25-50 m tall', () => {
+    expect(grove.length).toBe(18);
+    expect(tallest.top).toBeGreaterThanOrEqual(48);
+    for (const t of grove) expect(t.top).toBeGreaterThanOrEqual(25);
+  });
+
+  it('canopies are open', () => {
+    for (const t of grove) {
+      let solid = 0, cells = 0;
+      for (let y = Math.ceil(0.7 * t.top); y < 0.9 * t.top; y++)
+        for (const [x, z] of ring(t, y + 0.5, 0, t.R)) {
+          cells++;
+          if (cell(g, x, y + 0.5, z)) solid++;
+        }
+      expect(solid / cells, `tree at ${t.cx},${t.cz} (${t.top} m)`).toBeLessThan(0.35);
+    }
+  });
+
+  it('canopies have radial arms', () => {
+    // the two layers whose top faces are 0 and 1 m below the top
+    for (const y of [tallest.top - 0.5, tallest.top - 1.5]) {
+      const open = ring(tallest, y, 0.6 * tallest.R, 0.9 * tallest.R).filter(([x, z]) => cell(g, x, y, z));
+      const left = new Set(open.map(([x, z]) => `${x},${z}`));
+      let blobs = 0;
+      for (const [x0, z0] of open) {
+        if (!left.delete(`${x0},${z0}`)) continue;
+        blobs++;
+        const stack = [[x0, z0]];
+        while (stack.length) {
+          const [x, z] = stack.pop()!;
+          for (let dx = -1; dx <= 1; dx++)
+            for (let dz = -1; dz <= 1; dz++) if (left.delete(`${x + dx},${z + dz}`)) stack.push([x + dx, z + dz]);
+        }
+      }
+      expect(blobs, `layer at ${y} m`).toBeGreaterThanOrEqual(12);
+    }
+  });
+
+  it('canopy frame is dark', () => {
+    let dark = 0, all = 0;
+    for (const t of grove)
+      for (let y = Math.ceil(t.yc); y < t.top; y++)
+        for (const [x, z] of ring(t, y + 0.5, 0, t.R + 1)) {
+          const m = cell(g, x, y + 0.5, z);
+          if (!m) continue;
+          all++;
+          if (m === M.Frame || m === M.Foliage) dark++;
+        }
+    expect(all).toBeGreaterThan(500);
+    expect(dark / all).toBeGreaterThanOrEqual(0.8);
+  });
 });
 
 /** Trunk blobs (at y = 5 m) that belong to a 3D component. */
