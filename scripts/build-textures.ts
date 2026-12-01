@@ -8,6 +8,12 @@
 // Sources: scanned ambientCG sets from `npm run fetch-pbr` (data/tex-src/pbr/<id>/), generated landmark
 // swatches from `npm run gen-textures` (data/tex-src/gen/<surface>.png). A missing swatch, and Air, get a
 // neutral layer. No network. Usage: npm run build-textures
+// v4 schema for scripts/texture-sources.json (contract frozen in plan_bay-frontage-realism.md C0; T2 implements it):
+//   generated.<layer>: { surface, normalStrength, description,
+//                        refs?: dir under data/texture-refs/ (default: surface),
+//                        span?: metres covered by the square swatch (= the materials' tile),
+//                        colour?: 'absolute' (default detail) }
+//   logos.<layer>:     { src: path under data/texture-refs/ (svg or png) }   layer names start with "logo-"
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';

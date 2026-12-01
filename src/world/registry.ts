@@ -15,6 +15,7 @@ import { mbs } from '../landmarks/mbs';
 import { merlion } from '../landmarks/merlion';
 import { nsSquare } from '../landmarks/ns-square';
 import { supertrees } from '../landmarks/supertrees';
+import { HERO_LANDMARKS } from '../landmarks/towers/index';
 import type { Footprint, Landmark, Vec2 } from '../types';
 import { M } from '../voxel/materials';
 
@@ -41,6 +42,7 @@ export const BACKDROP_LANDMARKS: Landmark[] = [
   barragePumpHouse,
   nsSquare,
   skywaters,
+  ...HERO_LANDMARKS,
 ];
 
 export const ALL_LANDMARKS: Landmark[] = [...ZONE_LANDMARKS, ...BACKDROP_LANDMARKS];

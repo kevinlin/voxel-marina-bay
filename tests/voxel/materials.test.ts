@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { M, MATERIALS } from '../../src/voxel/materials';
+import { M, MATERIALS, materialId } from '../../src/voxel/materials';
+
+// The base rows (ids 0-18). Surfaces from src/voxel/surfaces/ are appended after them (v4 C0).
+const BASE_ROWS = MATERIALS.slice(0, Object.keys(M).length);
 
 const NEW_IDS = { MbsGlass: 13, SkyPark: 14, ArtSkin: 15, EspFin: 16, HelixSteel: 17, Supertree: 18 } as const;
 const SOURCE: Record<keyof typeof NEW_IDS, number> = {
@@ -16,8 +19,9 @@ describe('material ids', () => {
     expect((M as Record<string, number>)[name]).toBe(id);
   });
 
-  it('has one MATERIALS entry per id, in id order', () => {
-    expect(MATERIALS).toHaveLength(Math.max(...Object.values(M)) + 1);
+  it('has one base MATERIALS entry per id, in id order', () => {
+    expect(BASE_ROWS).toHaveLength(Math.max(...Object.values(M)) + 1);
+    expect(Object.entries(M).every(([name, id]) => MATERIALS[id].name === name)).toBe(true);
     expect(MATERIALS[M.MbsGlass].name).toBe('MbsGlass');
     expect(MATERIALS[M.Supertree].name).toBe('Supertree');
   });
@@ -42,7 +46,7 @@ describe('PBR table fields', () => {
       Glass: 0.08, MbsGlass: 0.08, Steel: 0.5, HelixSteel: 0.35, Frame: 0.5, EspFin: 0.4, SkyPark: 0.5, ArtSkin: 0.55,
     };
     const metal: Record<string, number> = { Steel: 0.25, HelixSteel: 0.9, Frame: 0.3, EspFin: 0.8, SkyPark: 0.3 };
-    for (const m of MATERIALS) {
+    for (const m of BASE_ROWS) {
       expect(m.tile, `${m.name} tile`).toBe(tile[m.name]);
       expect(m.roughness, `${m.name} roughness`).toBe(rough[m.name] ?? 0.88);
       expect(m.metalness, `${m.name} metalness`).toBe(metal[m.name] ?? 0);
@@ -61,5 +65,30 @@ describe('new landmark materials copy their source for gameplay', () => {
     expect(a.shatters).toBe(b.shatters);
     expect(a.density).toBe(b.density);
     expect(a.price).toBe(b.price);
+  });
+});
+
+describe('materials contract (v4 C0)', () => {
+  it('ids under 256 (one byte per vertex)', () => {
+    expect(MATERIALS.length).toBeLessThan(256);
+  });
+
+  it('names are unique', () => {
+    expect(new Set(MATERIALS.map((m) => m.name)).size).toBe(MATERIALS.length);
+  });
+
+  it('every row keeps the gameplay numbers of its base row', () => {
+    for (const m of MATERIALS) {
+      const base = MATERIALS[m.base];
+      expect(MATERIALS[base.base], `${m.name}: base must be a base row`).toBe(base);
+      for (const k of ['strength', 'rocketResist', 'shatters', 'density', 'price'] as const) {
+        expect(m[k], `${m.name}.${k}`).toBe(base[k]);
+      }
+    }
+  });
+
+  it('materialId finds by name and throws on an unknown name', () => {
+    expect(materialId('Glass')).toBe(M.Glass);
+    expect(() => materialId('nope')).toThrow(/unknown material: nope/);
   });
 });

@@ -20,6 +20,9 @@ export const ZONE: { voxel: 0.5; min: Vec3; max: Vec3 } = {
 
 export const BACKDROP = { voxel: 1 } as const;
 
+/** y extent (metres) of a backdrop landmark's own 1 m grid: up to GRID's 300 m so the 280 m hero towers fit. */
+export const LANDMARK_Y: [number, number] = [-8, 300];
+
 // The world box projected (src/geo/project.ts cannot be imported here: it imports ORIGIN from this file; the flat
 // metres-per-degree below agree with its series within 1 m at this latitude), padded so every backdrop item fits:
 // Riverside Point already reaches past the box's west edge (x -1899.6 vs -1858). The minimum corner then moves down to a

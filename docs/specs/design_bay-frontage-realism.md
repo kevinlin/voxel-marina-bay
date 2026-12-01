@@ -1,6 +1,6 @@
 # Bay frontage realism, logos, lighting: design
 
-Status: draft, 2026-12-01. Scope picked by the user ("A, keep logos, it's a personal project"). The user said "Proceed" to the approaches below. After the builder check, the user picked a late-morning sun from the east, frozen zone landmark shapes, logos only where the 2025-26 photos show them, and merging `v3-perf-bay` into `main` first (done: `main` is at `efa24ae`). Parent specs: [design_voxel-marina-bay.md](design_voxel-marina-bay.md), [design_textures-weapons-help.md](design_textures-weapons-help.md), [design_perf-breakable-bay.md](design_perf-breakable-bay.md). Everything in them still holds unless this doc says otherwise. Research: [bay-frontage-buildings.md](../research/bay-frontage-buildings.md) (hero set, shapes, logos, photos), [texture-sources.md](../research/texture-sources.md).
+Status: approved by the user 2026-12-01; revised after spec review round 1 (all findings accepted). Scope picked by the user ("A, keep logos, it's a personal project"). The user said "Proceed" to the approaches below. After the builder check, the user picked a late-morning sun from the east, frozen zone landmark shapes, logos only where the 2025-26 photos show them, and merging `v3-perf-bay` into `main` first (done: `main` is at `efa24ae`). Parent specs: [design_voxel-marina-bay.md](design_voxel-marina-bay.md), [design_textures-weapons-help.md](design_textures-weapons-help.md), [design_perf-breakable-bay.md](design_perf-breakable-bay.md). Everything in them still holds unless this doc says otherwise. Research: [bay-frontage-buildings.md](../research/bay-frontage-buildings.md) (hero set, shapes, logos, photos), [texture-sources.md](../research/texture-sources.md).
 
 ## Intent
 
@@ -124,9 +124,9 @@ Location `src/landmarks/towers/` (my call).
 
 ### Landmark review
 
-- The driver renders each of the 16 landmarks next to a recent photo from a similar viewpoint.
+- The driver renders each landmark next to a recent photo from a similar viewpoint. The registry has 20 landmark ids (5 zone, 15 backdrop), and the three bridges share one sheet. NS Square is still being built, so it is compared with the architects' renders approved in the last round.
 - A backdrop landmark that falls short of the bar is rebuilt from photos in its own module, as ArtScience was. The verdict per landmark goes in the goal file.
-- The zone landmarks (MBS, Helix, LV Maison, IR2 site) keep their shapes (user). They can only get new facade textures, through new material ids whose gameplay numbers equal the ones they replace.
+- The zone landmarks (MBS, Helix, LV Maison, IR2 site, and ArtScience, the approved bar) keep their shapes (user). They can only get new facade textures, through new material ids whose gameplay numbers equal the ones they replace. Anchor, Stone, Paving, Soil and Glass are never replaced there, because game code compares those ids by value (collapse, support, charge placement, the MB-06 helper).
 - Some backdrop landmarks may only need facade textures too (the Flyer, for example).
 - The Fullerton Hotel gets its lettering (section 3) whether or not it is rebuilt.
 
@@ -139,7 +139,7 @@ Location `src/landmarks/towers/` (my call).
   - shophouse plaster;
   - older masonry.
 - `facadeMaterial()` picks by height, OSM building type and seed. Roofs work as today.
-- Each one is a new material id. Its gameplay numbers (strength, density, price, `shatters`) are copied from the material it replaces.
+- Each one is a new material id. Its gameplay numbers (strength, density, price, `shatters`) are copied from the material it replaces, and every building keeps the base it has today, so no building gets weaker or starts to shatter (spec review).
 
 ## 3. Facade and logo textures
 
@@ -159,22 +159,23 @@ Location `src/landmarks/towers/` (my call).
 The shader and `build-textures` change. The voxel and debris data contract stays as it is.
 
 - **Several materials can share a layer.** A logo on four faces of a crown is four material ids and one texture. Today layer = material id; this adds a material-to-layer table.
-- **Real colour.** Hero facade and logo layers carry their own colour. The existing detail-factor encoding cannot brighten more than 2x above the material colour, so white letters on dark glass would come out dim. These layers are flagged as absolute colour, and the shader uses their texel colour directly (my call, from the builder check). `MATERIALS[].rgb` is set to the layer's mean colour and stays the tone for particles, debris and the HUD.
+- **Real colour.** Hero facade and logo layers carry their own colour. The existing detail-factor encoding cannot brighten more than 2x above the material colour, so white letters on dark glass would come out dim. These layers are flagged as absolute colour, and the shader uses their texel colour directly (my call, from the builder check). For hero facades, `MATERIALS[].rgb` is set to the layer's mean colour and stays the tone for particles, debris and the HUD. A logo material takes its wall's colour instead, so a building without textures shows no ink-coloured patch (spec review).
 - **Projection along the real wall.** Hero facades and logos are projected in the building's own frame (its wall direction). Today's mapping uses the voxel face axes. The new one lets mullions and logos line up with walls that sit at an angle to the grid. A logo on a wall at 30° to the grid reads as one undistorted logo, not two sheared halves.
-- **Logos are an overlay.** The logo layer's alpha holds its ink coverage. Where there is no ink, a logo voxel shows its wall's facade, so no rectangle shows around the logo. The logo maps once over its rectangle, with no repeat.
+- **Logos are an overlay.** The logo layer's alpha holds its ink coverage. Where there is no ink, a logo voxel shows its wall's facade (colour, normal and roughness), so no rectangle shows around the logo. The logo maps once over its rectangle, with no repeat. A logo covers every outside voxel under its rectangle, slab bands included, and each keeps the gameplay numbers of what it replaced. Ink shows only on faces that point out of the wall.
 - **Placement.**
   - A logo is defined by its building, face, centre height and width.
-  - The kit writes logo material ids into the facade voxels under that rectangle: at 1 m in the backdrop, at 0.5 m once the building activates.
+  - The kit writes logo material ids into the outside voxels under that rectangle: at 1 m in the backdrop, at 0.5 m once the building activates.
+  - A logo goes on a face only if a photo dated 2025-26 shows it there (for example, CONRAD after the 2025 rename is unconfirmed).
   - Debris keeps the original position, so logos stay glued to falling pieces, as all textures do today.
 - **Distance.** Detail and normal fade as texels go sub-pixel (existing). Logo colour does not fade, so logos stay readable across the bay.
 - **Before textures load**, buildings show their material's mean colour, as today.
 
 ### Budgets (my calls)
 
-- Download: `public/tex/` at most 70 MB (up from 30 MB). Textures keep streaming in after play starts.
-- GPU memory for the texture arrays: the driver measures it. Over 800 MB, the arrays switch to compressed textures (KTX2/Basis) as their own reviewed change.
+- Download: `public/tex/` at most 70 MiB, every file counted (up from 30 MB). Textures keep streaming in after play starts.
+- GPU memory for the texture arrays: the driver measures it. Over 800 MiB, the arrays switch to compressed textures (KTX2/Basis) as their own reviewed change. At about 10.67 MiB per 1024² layer pair with mips, that allows about 55 pairs plus the logo array; the plan splits it into allowances per task.
 - Logos: at least 32 texels per metre of logo width. The widest logos are about 30 m, which is more than a 1024² layer holds at 64 texels per metre, so logos may use their own texture array size.
-- Material ids stay under 256 (the id is one byte per vertex).
+- Material ids stay under 256 (the id is one byte per vertex). The plan gives each task an allowance of rows.
 
 ## 4. Lighting
 
@@ -202,14 +203,14 @@ The shader and `build-textures` change. The voxel and debris data contract stays
   - the material-to-layer table covers every material;
   - the projection maps a rectangle on a wall at 30° to the grid to one unsheared rectangle. Tested on a TypeScript twin of the shader function, kept in sync the way `faceFrame` is today.
 - **Facades:** `facadeMaterial()` is deterministic and uses every generic facade at least once over the real OSM set.
-- **Frozen zone landmarks:** for MBS, Helix, LV Maison and the IR2 site, the set of solid cells and the gameplay numbers of each cell's material equal a baseline recorded from `efa24ae`.
+- **Frozen zone landmarks:** for MBS, Helix, LV Maison, the IR2 site and ArtScience, the set of solid cells, the gameplay numbers of each cell's material, and the exact ids of Anchor, Stone, Paving, Soil and Glass equal a baseline recorded from `efa24ae`.
 
 ### Acceptance gate (e2e)
 
 - MB-01 to MB-16 keep their thresholds and run with all the new content loaded, including the MB-08, MB-09 and MB-15 timing runs.
 - **MB-16.** MBFC Tower 2 (`way/116905042`) and Marina Bay Residences (`way/116905045`) become hero landmarks, so their item ids change from `osm:way/…` to `landmark:<id>`. Its control cell keeps the same rule, applied to the hero building's outline. Nothing else in MB-16 changes.
 - **MB-06.** Changes only if the Esplanade is rebuilt. Then its control cell is re-picked from the new geometry, by the same rule.
-- This run's gate also covers the previous run's open T8.
+- The previous run's gate passed on `efa24ae` (archived verdict). That is the baseline evidence; this run's gate needs its own pinned build, reviewed feature hash and raw results.
 
 ### Driver budgets
 
@@ -217,7 +218,8 @@ Same machine, median of 3 runs, `.handoff/perf-probe.mjs`:
 
 - ready ≤ 6.0 s (baseline 4.0 s);
 - idle p50 ≤ 12 ms at the probe's spawn view with AO on;
-- worst frame ≤ 100 ms within 2 s of a first hit on the hero MBFC Tower 2 (the perf design's first-hit budget);
+- worst frame ≤ 100 ms within 2 s of a first hit on the hero MBFC Tower 2, and hit-to-hidden ≤ 600 ms (the perf design's first-hit budgets);
+- MBFC Tower 2 is built first as a pilot, and these numbers are measured on it before the other heroes are built (spec review);
 - texture download and GPU memory within the budgets above.
 
 ### Visual sign-off

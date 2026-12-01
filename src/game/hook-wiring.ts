@@ -1,3 +1,4 @@
+import { LANDMARK_Y } from '../config';
 import type { Audio, SfxName } from '../audio/audio';
 import { project } from '../geo/project';
 import { Tools, toolsHookPart, type ExplosionEvent, type ToolEvent, type ToolSim, type ToolsOptions } from './tools';
@@ -464,7 +465,6 @@ export function createGameHook(readiness: Readiness, textures?: Pick<MarinaTestH
 // ---- backdrop landmark collision -------------------------------------------------------------------------------------
 
 const LANDMARK_HALF = 700; // as in world/backdrop.ts: a landmark grid only allocates the chunks it touches
-const LANDMARK_Y: [number, number] = [-8, 260];
 
 /**
  * Collision boxes for the backdrop's hand-built landmarks (rockets and the player cannot see their voxels: the backdrop

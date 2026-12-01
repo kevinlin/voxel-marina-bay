@@ -1,4 +1,4 @@
-import { BACKDROP, LEVELS } from '../config';
+import { BACKDROP, LANDMARK_Y, LEVELS } from '../config';
 import { project } from '../geo/project';
 import type { BackdropItemId, BackdropItemRange, Footprint, Landmark, MeshBuffers, Vec3 } from '../types';
 import { SparseGrid } from '../voxel/grid';
@@ -62,7 +62,6 @@ export function planBackdrop(all: Footprint[]): BackdropPlan {
 // A landmark's grid only allocates the chunks it touches, so a generous box costs nothing. Benjamin Sheares is the
 // widest (about +-510 m x, +-570 m z); skywaters the tallest (190 m).
 const LANDMARK_HALF = 700;
-const LANDMARK_Y: [number, number] = [-8, 260];
 
 function buildLandmark(l: Landmark): MeshBuffers {
   const vs = BACKDROP.voxel;
