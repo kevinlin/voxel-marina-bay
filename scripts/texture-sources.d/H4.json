@@ -1,0 +1,44 @@
+{
+  "generated": {
+    "mo-white-bands": {
+      "surface": "mo-white-bands",
+      "normalStrength": 1,
+      "description": "Mandarin Oriental and Parkroyal white hotel facade: off-white painted concrete with continuous dark grey-blue horizontal window bands every 3.3 m and thin white spandrels between them. Flat, clean, no balconies.",
+      "refs": "mandarin-oriental",
+      "span": 13.2,
+      "colour": "absolute"
+    },
+    "mo-mint-green": {
+      "surface": "mo-mint-green",
+      "normalStrength": 1,
+      "description": "Mandarin Oriental pale mint and green painted facade: soft mint green concrete with the same slim horizontal window bands every 3.3 m, a little deeper green at the sill lines. Flat and matte.",
+      "refs": "mandarin-oriental",
+      "span": 12,
+      "colour": "absolute"
+    },
+    "pan-pacific-pilaster": {
+      "surface": "pan-pacific-pilaster",
+      "normalStrength": 2,
+      "description": "Pan Pacific Singapore white concrete slab facade: tight vertical pilasters every 1.5 m with narrow dark window strips set between them, and thin horizontal floor lines every 3.5 m.",
+      "refs": "pan-pacific",
+      "span": 12,
+      "colour": "absolute"
+    },
+    "ritz-window-grid": {
+      "surface": "ritz-window-grid",
+      "normalStrength": 2,
+      "description": "Ritz-Carlton Millenia slab facade: warm off-white pink-grey stone with a regular grid of small deep square windows, one per 1.5 m bay and 3.3 m floor, dark glass in pale reveals.",
+      "refs": "ritz-carlton-millenia",
+      "span": 12,
+      "colour": "absolute"
+    },
+    "millenia-stone": {
+      "surface": "millenia-stone",
+      "normalStrength": 2,
+      "description": "Conrad and Millenia Tower brown-grey granite cladding: warm stone panels with punched square windows set in a regular grid, one per 1.5 m bay and 3.3 m floor, dark glazing in deep reveals.",
+      "refs": "millenia-tower",
+      "span": 12,
+      "colour": "absolute"
+    }
+  }
+}
