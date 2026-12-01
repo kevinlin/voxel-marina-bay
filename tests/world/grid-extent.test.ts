@@ -38,5 +38,5 @@ describe('GRID fits the backdrop', () => {
       if (!inside(min, max)) outside.push(`${l.id} ${min} .. ${max}`);
     }
     expect(outside).toEqual([]);
-  });
+  }, 120_000); // builds every backdrop landmark at 1 m, heroes included: well over the 5 s default under load
 });
