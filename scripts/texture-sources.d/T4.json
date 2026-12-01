@@ -1,0 +1,60 @@
+{
+  "generated": {
+    "CurtainBlue": {
+      "surface": "facade-curtain-blue",
+      "normalStrength": 2,
+      "refs": "the-sail",
+      "span": 6,
+      "description": "Bright mid-blue reflective curtain wall seen straight on, floor bands every 3 m as thin dark-blue spandrel strips, slim silver mullions every 1.5 m, panes a uniform saturated blue with faint sky gradient."
+    },
+    "CurtainGrey": {
+      "surface": "facade-curtain-grey",
+      "normalStrength": 2,
+      "refs": "cbd-glass",
+      "span": 6,
+      "description": "Dark charcoal blue-grey curtain wall seen straight on, floor bands every 3 m as slightly lighter grey spandrel strips, thin dark mullions every 1.5 m, panes nearly black with a faint blue tint."
+    },
+    "CurtainSilver": {
+      "surface": "facade-curtain-silver",
+      "normalStrength": 2,
+      "refs": "uob-plaza",
+      "span": 6,
+      "description": "Pale silver-grey and blue-green curtain wall seen straight on, floor bands every 3 m as pale aluminium strips, light mullions every 1.5 m, panes a soft grey-blue that reads almost white where lit."
+    },
+    "Residential": {
+      "surface": "facade-residential",
+      "normalStrength": 2,
+      "refs": "the-sail",
+      "span": 6,
+      "description": "White-painted apartment facade seen straight on, a horizontal white balcony slab every 3 m with a thin grey railing line, and between them a window bay about 3 m wide of blue-tinted glazing with a dark frame."
+    },
+    "Shophouse": {
+      "surface": "facade-shophouse",
+      "normalStrength": 2,
+      "refs": "uob-plaza",
+      "span": 8,
+      "description": "Low-rise shophouse plaster wall seen straight on, a cream-yellow painted surface with two storeys of 4 m each, tall narrow timber-shuttered windows in dark green about every 2 m, and a thin white cornice band between the floors."
+    },
+    "Masonry": {
+      "surface": "facade-masonry",
+      "normalStrength": 2,
+      "refs": "uob-plaza",
+      "span": 4,
+      "description": "Older masonry wall seen straight on, warm grey-brown rendered stone with a faint block pattern about 1 m wide, small square windows with dark frames every 2 m, one row per 3 m floor, and a slightly stained finish."
+    },
+    "StoneClad": {
+      "surface": "facade-stone-clad",
+      "normalStrength": 2,
+      "refs": "uob-plaza",
+      "span": 6,
+      "description": "Pale cream-grey stone-clad office facade seen straight on, a grid of 1.5 m wide panels with fine joints, one row of narrow dark punched windows per 3 m floor, and a lighter stone band at every floor line."
+    },
+    "Precast": {
+      "surface": "facade-precast",
+      "normalStrength": 2,
+      "refs": "uob-plaza",
+      "span": 6,
+      "description": "Light grey precast concrete facade seen straight on, large smooth panels 3 m wide by 3 m tall with thin recessed joints, a punched window about 1.5 m wide with a dark frame centred in each panel, and a faint weathering streak."
+    }
+  }
+}

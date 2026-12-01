@@ -85,9 +85,10 @@ function* solids(grid: SparseGrid): Iterable<[Vec3, number]> {
   }
 }
 
-function expectSameCells(actual: SparseGrid, expected: SparseGrid): void {
+function expectSameCells(actual: SparseGrid, expected: SparseGrid, expect_: (m: number) => number = (m) => m): void {
   expect(actual.count()).toBe(expected.count());
-  for (const [p, m] of solids(expected)) {
+  for (const [p, raw] of solids(expected)) {
+    const m = expect_(raw);
     if (actual.get(...p) !== m) throw new Error(`at ${actual.toMetres(p)} got ${actual.get(...p)}, expected ${m}`);
   }
 }
@@ -123,7 +124,8 @@ describe('tower kit', () => {
       sections: [{ outline: footprint, base: 0, top: footprint.height, facade: 'Concrete' }],
       crown: { kind: 'flat' },
     });
-    expectSameCells(build(plain, 1), expected);
+    // `buildStructure` draws this Concrete building as the Precast facade variant; the kit's 'Concrete' is its base.
+    expectSameCells(build(plain, 1), expected, (m) => MATERIALS[m].base);
   });
 
   it('constructs a backdrop landmark without running custom parts', () => {
