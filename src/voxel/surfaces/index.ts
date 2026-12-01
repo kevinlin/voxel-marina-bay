@@ -1,5 +1,16 @@
-// Render variants appended to MATERIALS after the base rows. Files here import only types and pure geometry,
-// never src/voxel/materials.ts at runtime, so materials.ts can import this module without a cycle.
+// Render variants appended to MATERIALS after the base rows. These imports stay independent of materials.ts.
+import * as collyerQuay from '../../landmarks/towers/collyer-quay';
+import { towerSurfaces } from '../../landmarks/towers/geometry';
+import * as marinaCentre from '../../landmarks/towers/marina-centre';
+import * as marinaSouth from '../../landmarks/towers/marina-south';
+import * as rafflesCity from '../../landmarks/towers/raffles-city';
+import * as rafflesPlace from '../../landmarks/towers/raffles-place';
 import type { Surface } from '../materials';
 
-export const SURFACES: Surface[] = [];
+export const SURFACES: Surface[] = [
+  ...towerSurfaces(marinaSouth.FAMILIES, marinaSouth.TOWERS),
+  ...towerSurfaces(collyerQuay.FAMILIES, collyerQuay.TOWERS),
+  ...towerSurfaces(rafflesPlace.FAMILIES, rafflesPlace.TOWERS),
+  ...towerSurfaces(marinaCentre.FAMILIES, marinaCentre.TOWERS),
+  ...towerSurfaces(rafflesCity.FAMILIES, rafflesCity.TOWERS),
+];

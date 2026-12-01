@@ -3,6 +3,7 @@ import type { Footprint, Vec2 } from '../types';
 import type { SparseGrid } from '../voxel/grid';
 import { M } from '../voxel/materials';
 import { centroidOf, facadeMaterial, inFootprint, roofMaterial } from './registry';
+import { shellCell } from './shell';
 
 export function footprintBounds(f: Footprint): { min: Vec2; max: Vec2 } {
   const min: Vec2 = [Infinity, Infinity];
@@ -86,10 +87,13 @@ export function buildStructure(grid: SparseGrid, f: Footprint, base?: number): v
     const facade = !inFootprint(f, wx - s, wz) || !inFootprint(f, wx + s, wz)
       || !inFootprint(f, wx, wz - s) || !inFootprint(f, wx, wz + s);
     const core = (wx - cx) ** 2 + (wz - cz) ** 2 <= coreRadius2;
-    for (let y = bottom; y < top; y += storey) grid.set(x, y, z, M.Concrete);
-    for (let y = bottom + 1; (facade || core) && y < top; y++) {
-      if ((y - bottom) % storey !== 0) grid.set(x, y, z, facade ? wall : M.Concrete);
+    const last = top - bottom;
+    for (let level = 0; level < last; level += storey) {
+      grid.set(x, bottom + level, z, shellCell(level, last, storey, facade, core, wall, roof));
     }
-    grid.set(x, top, z, roof);
+    for (let y = bottom + 1; (facade || core) && y < top; y++) {
+      if ((y - bottom) % storey !== 0) grid.set(x, y, z, shellCell(y - bottom, last, storey, facade, core, wall, roof));
+    }
+    grid.set(x, top, z, shellCell(last, last, storey, facade, core, wall, roof));
   }
 }
