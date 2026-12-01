@@ -2,4 +2,6 @@
 // never src/voxel/materials.ts at runtime, so materials.ts can import this module without a cycle.
 import type { Surface } from '../materials';
 
-export const SURFACES: Surface[] = [];
+import { DOME_SURFACES } from './landmark-domes';
+
+export const SURFACES: Surface[] = [...DOME_SURFACES];

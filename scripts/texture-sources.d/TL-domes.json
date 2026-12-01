@@ -1,0 +1,11 @@
+{
+  "generated": {
+    "dome-glass": {
+      "surface": "dome-glass",
+      "refs": "landmarks/cloud-forest",
+      "span": 12,
+      "normalStrength": 2,
+      "description": "Clear, slightly green-grey glass seen from outside, in a fine grid of rectangular panes about 2 m wide separated by thin light grey steel mullions, with no reflections or scenery."
+    }
+  }
+}

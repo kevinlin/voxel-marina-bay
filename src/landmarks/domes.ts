@@ -9,8 +9,11 @@
 // Cloud Forest top 50 m is a guess: OSM says 30 m, but the research doc has a 42 m mountain inside, which needs a taller shell.
 import { LEVELS } from '../config';
 import type { Landmark } from '../types';
-import { M } from '../voxel/materials';
+import { M, materialId } from '../voxel/materials';
 import type { VoxelWriter } from '../voxel/writer';
+
+const DOME_GLASS = materialId('DomeGlass');
+const DOME_RIB = materialId('DomeRib');
 
 const THICK = 1.6; // shell thickness: >1 m so a 1 m grid never leaves holes
 const RIB = 9; // metres between diagrid ribs
@@ -30,7 +33,7 @@ function glassShell(w: VoxelWriter, a: number, b: number, top: number): void {
     const u = Math.atan2(z / b, x / a) * arc;
     const v = Math.atan2(y / H, Math.hypot(x / a, z / b)) * lift;
     const rib = frac((u + v) / RIB) < 0.13 || frac((u - v) / RIB) < 0.13;
-    return rib ? M.Frame : M.Glass;
+    return rib ? DOME_RIB : DOME_GLASS;
   });
 }
 
