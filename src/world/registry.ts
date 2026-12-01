@@ -17,7 +17,8 @@ import { nsSquare } from '../landmarks/ns-square';
 import { supertrees } from '../landmarks/supertrees';
 import { HERO_LANDMARKS } from '../landmarks/towers/index';
 import type { Footprint, Landmark, Vec2 } from '../types';
-import { M } from '../voxel/materials';
+import { M, materialId } from '../voxel/materials';
+import { CURTAIN_WALLS } from '../voxel/surfaces/facades';
 
 /**
  * Breakable landmarks (0.5 m voxels, built into the zone grid in this order). MBS is last so that where landmarks
@@ -122,14 +123,30 @@ export function backdropFootprints(all: Footprint[], zone: typeof ZONE = ZONE): 
   return extrudable(all).filter((f) => !isZoneOwned(f, zone));
 }
 
-/** Wall material for an extruded OSM building: glass towers, otherwise a seeded mix of stone, white and concrete. */
-export function facadeMaterial(f: Footprint): number {
+/** The base material an extruded OSM building has always had: glass towers, otherwise a seeded mix of stone, white and concrete. */
+function legacyPick(f: Footprint): number {
   const pick = f.seed % 5;
   if (f.height >= 40) return pick === 0 ? M.White : pick === 1 ? M.Stone : M.Glass;
   return pick < 2 ? M.Concrete : pick < 4 ? M.White : M.Stone;
 }
 
-/** Roof layer material; tall glass towers keep their wall material to the top. */
+const CURTAIN_IDS = CURTAIN_WALLS.map(materialId);
+
+/** Wall material for an extruded OSM building: a facade variant of `legacyPick(f)`, so the gameplay numbers never change. */
+export function facadeMaterial(f: Footprint): number {
+  switch (legacyPick(f)) {
+    case M.Glass:
+      return CURTAIN_IDS[f.seed % 3];
+    case M.White:
+      return materialId(f.height < 12 ? 'Shophouse' : 'Residential');
+    case M.Stone:
+      return materialId(f.height >= 40 ? 'StoneClad' : 'Masonry');
+    default:
+      return materialId('Precast');
+  }
+}
+
+/** Roof layer material; tall curtain walls keep their wall material to the top. */
 export function roofMaterial(f: Footprint, wall: number): number {
-  return f.height >= 60 && wall === M.Glass ? wall : M.Roof;
+  return f.height >= 60 && CURTAIN_IDS.includes(wall) ? wall : M.Roof;
 }
