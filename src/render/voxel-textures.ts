@@ -1,6 +1,6 @@
 import {
-  ClampToEdgeWrapping, DataArrayTexture, DataTexture, FloatType, LinearFilter, LinearMipmapLinearFilter,
-  NoColorSpace, RepeatWrapping, RGBAFormat,
+  ClampToEdgeWrapping, DataArrayTexture, LinearFilter, LinearMipmapLinearFilter,
+  NoColorSpace, RepeatWrapping, Uniform, UniformsGroup,
 } from 'three';
 import type { Vec3 } from '../types';
 import { MATERIALS, type MaterialDef } from '../voxel/materials';
@@ -18,7 +18,7 @@ export interface VoxelTextures {
   albedo: DataArrayTexture;
   normal: DataArrayTexture;
   logos: DataArrayTexture;
-  surface: DataTexture;
+  surface: UniformsGroup[];
   layers: string[];
   dispose(): void;
 }
@@ -63,7 +63,7 @@ export function logoContentBox({ width, height, pad }: Manifest['logos'], aspect
 
 const SURFACE_TEXELS = 6;
 
-/** Six RGBA32F texels per material. Column order matches the texelFetch calls in voxel-material.ts. */
+/** Six vec4s per material in surface, projection, substrate, logo rect, facing, content box order. */
 export function surfaceTable(materials: MaterialDef[], manifest: Manifest, neutral: readonly boolean[]): Float32Array<ArrayBuffer> {
   const rows = new Map(materials.map((def) => [def.name, def]));
   const layers = new Map(manifest.layers.map(({ name }, index) => [name, index]));
@@ -91,6 +91,23 @@ export function surfaceTable(materials: MaterialDef[], manifest: Manifest, neutr
     }
   }
   return data;
+}
+
+function surfaceBlocks(table: Float32Array): UniformsGroup[] {
+  // Each std140 block uses at most 12 KiB for the 256 possible material ids.
+  const rowSize = SURFACE_TEXELS * 4, blockRowSize = rowSize / 2;
+  const surfaces = new Float32Array(table.length / 2);
+  const logos = new Float32Array(surfaces.length);
+  for (let src = 0, dst = 0; src < table.length; src += rowSize, dst += blockRowSize) {
+    surfaces.set(table.subarray(src, src + blockRowSize), dst);
+    logos.set(table.subarray(src + blockRowSize, src + rowSize), dst);
+    const brightness = Math.max(table[src + 8], table[src + 9], table[src + 10]);
+    surfaces[dst + 8] = brightness > 0 ? 1 / brightness ** 2.2 : 0;
+  }
+  return [
+    new UniformsGroup().setName('VoxelSurfaces').add(new Uniform(surfaces)),
+    new UniformsGroup().setName('VoxelArtwork').add(new Uniform(logos)),
+  ];
 }
 
 function makeArray(data: Uint8Array, width: number, height: number, depth: number, repeat: boolean): DataArrayTexture {
@@ -202,11 +219,14 @@ export async function loadVoxelTextures(base: string, mode: 'on' | 'flat' | 'pro
   // Keep array indices stable when an artwork file is missing.
   const usable = { ...manifest, logos: { ...art, layers: art.layers.map((layer, i) =>
     decoded.missingLogos[i] ? { ...layer, name: '' } : layer) } };
-  const surface = new DataTexture(surfaceTable(MATERIALS, usable, decoded.neutralLayers),
-    SURFACE_TEXELS, MATERIALS.length, RGBAFormat, FloatType);
-  surface.needsUpdate = true;
+  const surface = surfaceBlocks(surfaceTable(MATERIALS, usable, decoded.neutralLayers));
   return {
     albedo, normal, logos, surface, layers: [...layers, ...art.layers].map(({ name }) => name),
-    dispose() { albedo.dispose(); normal.dispose(); logos.dispose(); surface.dispose(); },
+    dispose() {
+      albedo.dispose();
+      normal.dispose();
+      logos.dispose();
+      for (const block of surface) block.dispose();
+    },
   };
 }
