@@ -2,7 +2,7 @@
 // physics, effects, audio, HUD and start screen into one fixed-step loop. All the wiring lives in game/hook-wiring.ts
 // (the Game class and window.__marina) and game/loop.ts (the loop); this file creates the real parts and connects them.
 import RAPIER from '@dimforge/rapier3d-compat';
-import { AudioListener } from 'three';
+import { AudioListener, BufferAttribute, BufferGeometry, Group, Mesh, WebGLRenderTarget } from 'three';
 import { createAudio, type Audio } from './audio/audio';
 import { LEVELS } from './config';
 import { Particles } from './fx/particles';
@@ -81,6 +81,18 @@ async function main() {
           setVoxelTextures(material, tex);
           material.envMap = env; // voxels only: ground and water keep their own lighting
         }
+        // Link the textured programs now: a material first drawn later (the zone, on a first hit) stalls that frame.
+        // The program key includes the chunk attribute layout and the composer's linear, untonemapped target.
+        const sample = new BufferGeometry()
+          .setAttribute('position', new BufferAttribute(new Float32Array(3), 3))
+          .setAttribute('normal', new BufferAttribute(new Int8Array(4), 4))
+          .setAttribute('color', new BufferAttribute(new Uint8Array(4), 4, true));
+        const warm = new Group().add(...voxelMaterials.map((material) => new Mesh(sample, material)));
+        const target = new WebGLRenderTarget(1, 1), previous = kit.renderer.getRenderTarget();
+        kit.renderer.setRenderTarget(target);
+        void kit.renderer.compileAsync(warm, kit.camera, kit.scene).then(() => sample.dispose());
+        kit.renderer.setRenderTarget(previous);
+        target.dispose();
       } catch (error) {
         tex.dispose();
         throw error;
