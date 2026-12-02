@@ -104,6 +104,37 @@ it('creates neutral linear RGBA array textures with wrapping and mipmaps', async
   tex.dispose();
 });
 
+it('binds surface and logo rows as shared uniform blocks and clears them on fallback', async () => {
+  const tex = await loadVoxelTextures('./', 'probe');
+  const material = createVoxelMaterial(0.5);
+  const debris = createVoxelMaterial(0.5, { texPos: true });
+  setVoxelTextures(material, tex);
+  setVoxelTextures(debris, tex);
+  expect(material).toHaveProperty('uniformsGroups', tex.surface);
+  expect(debris).toHaveProperty('uniformsGroups', tex.surface);
+  expect(tex.surface[0]).toHaveProperty('name', 'VoxelSurfaces');
+  expect(tex.surface[1]).toHaveProperty('name', 'VoxelArtwork');
+
+  const [surfaces, logos] = tex.surface.map((group) => (group.uniforms[0] as { value: Float32Array }).value);
+  expect(surfaces).toHaveLength(MATERIALS.length * 12);
+  expect(logos).toHaveLength(MATERIALS.length * 12);
+  expect([...surfaces.subarray(M.Glass * 12 + 1, M.Glass * 12 + 4)]).toEqual(
+    [MATERIALS[M.Glass].tile, MATERIALS[M.Glass].roughness, MATERIALS[M.Glass].metalness].map(Math.fround),
+  );
+  const glassBrightness = Math.fround(Math.max(...MATERIALS[M.Glass].rgb) / 255);
+  expect(surfaces[M.Glass * 12 + 8]).toBe(Math.fround(1 / glassBrightness ** 2.2));
+  const logo = MATERIALS.findIndex((def) => def.logo);
+  expect(surfaces[logo * 12 + 7]).toBeGreaterThanOrEqual(0);
+  expect([...logos.subarray(logo * 12, logo * 12 + 4)]).toEqual(
+    [...MATERIALS[logo].logo!.origin, 1 / MATERIALS[logo].logo!.width].map(Math.fround),
+  );
+  setVoxelTextures(material, null);
+  expect(material).toHaveProperty('uniformsGroups', []);
+  tex.dispose();
+  material.dispose();
+  debris.dispose();
+});
+
 it('returns a voxel material to fallback roughness, metalness and environment', async () => {
   const material = createVoxelMaterial(0.5);
   const tex = await loadVoxelTextures('./', 'flat');

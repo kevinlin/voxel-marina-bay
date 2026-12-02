@@ -58,12 +58,17 @@ async function main() {
   for (const material of voxelMaterials) kit.useShadows(material);
 
   if (textureMode !== 'off') {
+    const fallback = (error: unknown) => {
+      for (const material of voxelMaterials) setVoxelTextures(material, null);
+      textureStatus.state = 'failed';
+      console.warn('[marina] voxel textures unavailable', error);
+    };
     void loadVoxelTextures(base, textureMode).then((tex) => {
+      const gl = kit.renderer.getContext();
       try {
-        const gl = kit.renderer.getContext();
         // WebGL reports allocation errors through getError, even when initTexture returns normally.
         while (gl.getError() !== gl.NO_ERROR && !gl.isContextLost()) { /* discard errors from earlier draws */ }
-        for (const texture of [tex.albedo, tex.normal, tex.logos, tex.surface]) {
+        for (const texture of [tex.albedo, tex.normal, tex.logos]) {
           kit.renderer.initTexture(texture);
           const error = gl.getError();
           if (error !== gl.NO_ERROR || gl.isContextLost()) {
@@ -84,21 +89,25 @@ async function main() {
       // Wait for an actual voxel draw, even if the uploads finish before any worker has sent a mesh.
       const beforeRender = voxelMaterials.map((material) => material.onBeforeRender);
       for (const material of voxelMaterials) material.onBeforeRender = (_r, _s, _c, _g, mesh) => {
+        // Three allocates the surface uniform buffers on their first draw.
+        while (gl.getError() !== gl.NO_ERROR && !gl.isContextLost()) { /* discard errors from earlier draws */ }
         const afterRender = mesh.onAfterRender;
         mesh.onAfterRender = (...args) => {
           mesh.onAfterRender = afterRender;
-          afterRender.apply(mesh, args);
           voxelMaterials.forEach((m, i) => { m.onBeforeRender = beforeRender[i]; });
+          const error = gl.getError();
+          afterRender.apply(mesh, args);
+          if (error !== gl.NO_ERROR || gl.isContextLost()) {
+            fallback(new Error(`Voxel texture draw failed (WebGL 0x${error.toString(16)})`));
+            tex.dispose();
+            return;
+          }
           textureStatus.state = 'bound';
           textureStatus.layers = tex.layers.length;
           textureStatus.boundMaterials = voxelMaterials.length;
         };
       };
-    }).catch((error) => {
-      for (const material of voxelMaterials) setVoxelTextures(material, null);
-      textureStatus.state = 'failed';
-      console.warn('[marina] voxel textures unavailable', error);
-    });
+    }).catch(fallback);
   }
 
   // ---- data (Rapier's wasm initialises meanwhile) ----
