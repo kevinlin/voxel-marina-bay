@@ -1,0 +1,26 @@
+name: Deploy to Vercel
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: vercel-production
+  cancel-in-progress: true
+
+env:
+  # IDs from .vercel/project.json; not secrets
+  VERCEL_ORG_ID: team_hc6ID4tVeiBSViTSAUkIdCbo
+  VERCEL_PROJECT_ID: prj_XztjDCsdo0w2wi9ooRyKzKnK0wtw
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npx vercel@58.9.1 pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
+      - run: npx vercel@58.9.1 build --prod --token=${{ secrets.VERCEL_TOKEN }}
+      - run: npx vercel@58.9.1 deploy --prebuilt --prod --token=${{ secrets.VERCEL_TOKEN }}
