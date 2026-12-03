@@ -72,6 +72,11 @@ interface Impact {
   p: Vec3 | null;
 }
 
+interface FrozenPiece {
+  bounds: Box3;
+  supports: Set<Piece>;
+}
+
 interface Crush {
   p: Vec3;
   ratio: number;
@@ -208,7 +213,7 @@ function halfIsland(piece: PieceData, axis: number, start: number, end: number):
 export class Debris {
   private readonly pieces = new Set<Piece>();
   private readonly dynamic = new Set<Piece>();
-  private readonly frozen = new Map<Piece, Box3>();
+  private readonly frozen = new Map<Piece, FrozenPiece>();
   private readonly point = new Vector3();
   private readonly velocity = new Vector3();
   private readonly postCenter = new Vector3();
@@ -258,7 +263,7 @@ export class Debris {
     const events: DebrisEvent[] = [];
     this.advanceFracture(events);
     this.world.timestep = dt;
-    const predictiveContacts = this.stepWorld();
+    this.stepWorld();
     if (!this.dynamic.size && !events.length) return [];
 
     const settling = new Set<Piece>();
@@ -278,8 +283,11 @@ export class Debris {
         const vy = piece.linear.y + piece.angular.z * (point.x - piece.center.x) - piece.angular.x * (point.z - piece.center.z);
         events.push({ kind: 'splash', p: [point.x, LEVELS.water, point.z], energy: 0.5 * piece.mass * vy ** 2 });
       }
-      const steadyFor = this.steadyPositionTime(piece, this.postCenter, bottom);
-      const resting = this.isResting(piece, bottom);
+      // A rotated bounding-box corner can dip below a floor the actual hull is resting on.
+      const onFloor = piece.floorRest && this.time - piece.floorRest.lastContact <= SUPPORT_GAP;
+      const restHeight = onFloor ? this.postCenter.y : bottom;
+      const steadyFor = this.steadyPositionTime(piece, this.postCenter, restHeight);
+      const resting = this.isResting(piece, restHeight);
       if (steadyFor + 1e-9 >= JITTER_REST_TIME || (resting && steadyFor + 1e-9 >= REST_TIME)) {
         const stationary = this.postCenter.distanceToSquared(piece.restCenter) < REST_CENTER_TRAVEL_SQUARED;
         (stationary ? settling : settlingOnSupport).add(piece);
@@ -303,24 +311,27 @@ export class Debris {
         && (!other || !this.dynamic.has(other) || settling.has(other))) return;
       const target = this.world.getCollider(otherHandle);
       if (!target) return;
+      const collider = this.world.getCollider(handle);
+      const targetShape = target.shapeType();
       const supported = this.frozen.has(piece) ? other : !other || this.frozen.has(other) ? piece : undefined;
-      if (supported && !supported.coarse && this.dynamic.has(supported) && supported.lastSupport !== this.time) {
+      const floor = targetShape === this.rapier.ShapeType.HalfSpace
+        && collider.shapeType() === this.rapier.ShapeType.ConvexPolyhedron;
+      if (supported && !supported.coarse && this.dynamic.has(supported)
+        && (supported.lastSupport !== this.time || (floor && supported.floorRest?.lastContact !== this.time))) {
         const supportedHandle = supported === piece ? handle : otherHandle;
         const normalY = event.maxForceDirection().y * (supportedHandle === event.collider1() ? -1 : 1);
         if (normalY > 0.99) {
           supported.lastSupport = this.time;
           if (settlingOnSupport.has(supported)) settling.add(supported);
-          if (!predictiveContacts && target.shapeType() === this.rapier.ShapeType.HalfSpace
-            && this.world.getCollider(handle).shapeType() === this.rapier.ShapeType.ConvexPolyhedron) {
+          if (floor && supported.floorRest?.lastContact !== this.time) {
             this.resistFloorCreep(supported, target.friction() * event.totalForceMagnitude() * normalY * dt);
           }
         }
       }
-      const collider = this.world.getCollider(handle);
       const useOther = other && collider.shapeType() === this.rapier.ShapeType.Voxels;
       const impact = useOther ? this.impactAt(other, piece, target, collider, event, dt)
         : this.impactAt(piece, other, collider, target, event, dt);
-      const isChunk = !other && target.parent() === null && target.shapeType() === this.rapier.ShapeType.Voxels;
+      const isChunk = !other && targetShape === this.rapier.ShapeType.Voxels && target.parent() === null;
       if (isChunk && !settling.has(piece)) {
         // The contact carries the load of any debris supported above this body as well.
         const load = event.totalForceMagnitude();
@@ -394,7 +405,7 @@ export class Debris {
     return carves;
   }
 
-  private stepWorld(): boolean {
+  private stepWorld(): void {
     for (const piece of this.dynamic) {
       if (!piece.coarse) continue;
       // Sweeping a tower compound against the pile can dominate the step. Use Rapier's predictive contacts instead.
@@ -405,10 +416,9 @@ export class Debris {
       } finally {
         this.world.maxCcdSubsteps = substeps;
       }
-      return true;
+      return;
     }
     this.world.step(this.queue);
-    return false;
   }
 
   /** Current height (m) of the tower's roof once it has broken free, or undefined while it was never detached. */
@@ -472,7 +482,10 @@ export class Debris {
 
   awakeCount(): number {
     let awake = 0;
-    for (const { body } of this.dynamic) if (!body.isSleeping()) awake++;
+    for (const piece of this.dynamic) {
+      // A sleeping parent can still be replaced by moving children when its mesh work finishes.
+      if (!piece.body.isSleeping() || this.fractures.has(piece)) awake++;
+    }
     return awake;
   }
 
@@ -604,7 +617,7 @@ export class Debris {
   }
 
   private remove(piece: Piece, wakeNeighbours = true): void {
-    const frozenBounds = this.frozen.get(piece);
+    const frozenBounds = this.frozen.get(piece)?.bounds;
     this.frozen.delete(piece);
     this.dynamic.delete(piece);
     this.fractures.delete(piece);
@@ -612,8 +625,10 @@ export class Debris {
     this.world.removeRigidBody(piece.body);
     this.scene.remove(piece.mesh);
     if (wakeNeighbours && this.frozen.size) {
-      const box = (frozenBounds ?? pieceBounds(piece)).expandByScalar(PILE_MARGIN);
-      this.wakeMatching((bounds) => bounds.intersectsBox(box));
+      const pending = new Set<Piece>();
+      const rearranging = this.dynamic.size > this.frozen.size;
+      this.addNeighbours(piece, frozenBounds ?? pieceBounds(piece), pending, rearranging);
+      this.thaw(pending, rearranging);
     }
     piece.mesh.geometry.dispose();
     this.pieces.delete(piece);
@@ -678,12 +693,24 @@ export class Debris {
 
   private freeze(piece: Piece): void {
     const { body, center, linear, angular } = piece;
+    const supports = new Set<Piece>();
+    for (let i = 0; i < body.numColliders(); i++) {
+      const collider = body.collider(i);
+      this.world.contactPairsWith(collider, (target) => {
+        const other = this.byCollider.get(target.handle);
+        if (!other || supports.has(other)) return;
+        this.world.contactPair(collider, target, (manifold, flipped) => {
+          // Rapier clears solver contacts when a body sleeps, but keeps its geometric contacts.
+          if (manifold.numContacts() && manifold.normal().y * (flipped ? 1 : -1) > 0) supports.add(other);
+        });
+      });
+    }
     body.worldCom(center);
     body.setLinvel(linear.set(0, 0, 0), false);
     body.setAngvel(angular.set(0, 0, 0), false);
     this.setBodyDynamic(body, false);
     this.dynamic.delete(piece);
-    this.frozen.set(piece, pieceBounds(piece));
+    this.frozen.set(piece, { bounds: pieceBounds(piece), supports });
   }
 
   private setBodyDynamic(body: RAPIER.RigidBody, dynamic: boolean): void {
@@ -697,13 +724,20 @@ export class Debris {
 
   private wakeMatching(matches: (bounds: Box3) => boolean): void {
     const pending = new Set<Piece>();
-    for (const [piece, bounds] of this.frozen) if (matches(bounds)) pending.add(piece);
+    for (const [piece, { bounds }] of this.frozen) if (matches(bounds)) pending.add(piece);
     this.thaw(pending);
   }
 
-  private thaw(pending: Set<Piece>): void {
+  private addNeighbours(support: Piece, box: Box3, pending: Set<Piece>, rearranging: boolean): void {
+    box.expandByScalar(PILE_MARGIN);
+    for (const [piece, { bounds, supports }] of this.frozen) {
+      if (rearranging ? bounds.intersectsBox(box) : supports.has(support)) pending.add(piece);
+    }
+  }
+
+  private thaw(pending: Set<Piece>, rearranging = this.dynamic.size > this.frozen.size): void {
     for (const piece of pending) {
-      const bounds = this.frozen.get(piece)!;
+      const { bounds } = this.frozen.get(piece)!;
       this.frozen.delete(piece);
       this.setBodyDynamic(piece.body, true);
       piece.restSince = undefined;
@@ -712,8 +746,7 @@ export class Debris {
       piece.floorRest = undefined;
       piece.crushLoadTime = 0;
       this.dynamic.add(piece);
-      bounds.expandByScalar(PILE_MARGIN);
-      for (const [neighbour, box] of this.frozen) if (bounds.intersectsBox(box)) pending.add(neighbour);
+      this.addNeighbours(piece, bounds, pending, rearranging);
     }
   }
 
@@ -734,10 +767,17 @@ export class Debris {
     const v = this.velocity;
     piece.body.linvel(v);
     const slip = Math.hypot(v.x, v.z);
-    if (slip === 0 || slip > piece.voxelSize) return;
     // A rocking hull can trade load between isolated floor contacts and keep creeping.
-    const remaining = Math.max(0, slip - frictionImpulse / piece.mass) / slip;
-    piece.body.setLinvel(v.set(v.x * remaining, v.y, v.z * remaining), false);
+    const speedLoss = frictionImpulse / piece.mass;
+    if (slip > 0 && slip <= piece.voxelSize) {
+      const remaining = Math.max(0, 1 - speedLoss / slip);
+      piece.body.setLinvel(v.set(v.x * remaining, v.y, v.z * remaining), false);
+    }
+    piece.body.angvel(v);
+    const rollingSpeed = v.length() * piece.radius;
+    if (rollingSpeed > 0 && rollingSpeed <= piece.voxelSize) {
+      piece.body.setAngvel(v.multiplyScalar(Math.max(0, 1 - speedLoss / rollingSpeed)), false);
+    }
   }
 
   private belowWater(piece: Piece, out: Vector3): boolean {
