@@ -257,20 +257,17 @@ function findLeg(grid: SparseGrid, footprint: Vec2[], leg: 'west' | 'east', fram
   return { box: pick, y: yc, solidAt };
 }
 
-/**
- * Surface point and outward normal for the site `u0` metres along the leg's perimeter (rectangle `box` in the tower
- * row's frame). A ray that slips past a staircase corner is retried a little to either side.
- */
-function ringSite(frame: Frame, box: { x0: number; x1: number; z0: number; z1: number }, y: number, solidAt: (lx: number, lz: number) => boolean, u0: number): RingPoint | null {
-  const { x0, x1, z0, z1 } = box;
-  const W = x1 - x0, L = z1 - z0, P = 2 * (W + L);
+interface Perimeter {
+  length: number;
+  at(distance: number): { lx: number; lz: number; nx: number; nz: number };
+}
+
+/** March in along the outline normal. Retry beside a ray that slips past a voxel staircase. */
+function ringSite(frame: Frame, perimeter: Perimeter, y: number, solidAt: (lx: number, lz: number) => boolean, u0: number): RingPoint | null {
+  const P = perimeter.length;
   for (const nudge of [0, 0.25, -0.25, 0.5, -0.5, 1, -1]) {
     const u = (((u0 + nudge) % P) + P) % P;
-    let lx: number, lz: number, nx: number, nz: number;
-    if (u < W) { lx = x0 + u; lz = z0; nx = 0; nz = -1; }
-    else if (u < W + L) { lx = x1; lz = z0 + (u - W); nx = 1; nz = 0; }
-    else if (u < 2 * W + L) { lx = x1 - (u - W - L); lz = z1; nx = 0; nz = 1; }
-    else { lx = x0; lz = z1 - (u - 2 * W - L); nx = -1; nz = 0; }
+    const { lx, lz, nx, nz } = perimeter.at(u);
     // march in from outside along -n until the leg's own voxels, then bisect onto the surface
     const reach = MARGIN + 2.5; // rect edges can be ~1 m off when thin podium walls touch the leg
     let prev = 0, hit = -1;
@@ -359,27 +356,72 @@ function addLostAbove(grid: SparseGrid, site: RingPoint, charge: Readonly<Charge
 export function legRing(grid: SparseGrid, footprint: Vec2[], leg: 'west' | 'east', count: number, frame: Frame = mbsFrame(), charge: Readonly<ChargeSize> = CHARGE): RingPoint[] {
   const found = findLeg(grid, footprint, leg, frame);
   if (!found) throw new Error(`no ${leg} leg found in the grid inside this footprint`);
-  const { box, y, solidAt } = found;
-  const W = box.x1 - box.x0, L = box.z1 - box.z0, P = 2 * (W + L);
-  const spacing = P / count;
+  const { box: { x0, x1, z0, z1 }, y, solidAt } = found;
+  const W = x1 - x0, L = z1 - z0, P = 2 * (W + L);
+  const perimeter: Perimeter = {
+    length: P,
+    at(u) {
+      if (u < W) return { lx: x0 + u, lz: z0, nx: 0, nz: -1 };
+      if (u < W + L) return { lx: x1, lz: z0 + (u - W), nx: 1, nz: 0 };
+      if (u < 2 * W + L) return { lx: x1 - (u - W - L), lz: z1, nx: 0, nz: 1 };
+      return { lx: x0, lz: z1 - (u - 2 * W - L), nx: -1, nz: 0 };
+    },
+  };
   const corners = [0, W, W + L, 2 * W + L];
   const clearance = (u: number) => Math.min(...corners.map((c) => { const d = Math.abs(u - c) % P; return Math.min(d, P - d); }));
+  const best = bestRing(grid, perimeter, frame, y, solidAt, count, charge, (sites, pts) =>
+    Math.min(...sites.map(clearance)) < CORNER_CLEARANCE || pts.some((r) => onPlinth(grid, r)));
+  if (!best) throw new Error(`could not reach the ${leg} leg's surface from outside`);
+  return best;
+}
+
+/** Evenly spaced sites on a world-space polygon, starting above the base on the first elevated floor. */
+export function outlineRing(grid: SparseGrid, outline: Vec2[], count: number, charge: Readonly<ChargeSize> = CHARGE): RingPoint[] {
+  if (count === 0) return [];
+  let area = 0, length = 0;
+  const edges = outline.flatMap(([x, z], i) => {
+    const [bx, bz] = outline[(i + 1) % outline.length];
+    area += x * bz - bx * z;
+    const dx = bx - x, dz = bz - z, span = Math.hypot(dx, dz);
+    if (!span) return [];
+    const start = length;
+    length += span;
+    return [{ x, z, dx: dx / span, dz: dz / span, start, end: length }];
+  });
+  if (!area) throw new Error('charge outline must enclose an area');
+  const winding = Math.sign(area);
+  const perimeter: Perimeter = {
+    length,
+    at(u) {
+      const { x, z, dx, dz, start } = edges.find(({ end }) => u < end)!;
+      return { lx: x + dx * (u - start), lz: z + dz * (u - start), nx: winding * dz, nz: -winding * dx };
+    },
+  };
+  const y = LEVELS.land + 4 + grid.voxelSize / 2;
+  const solidAt = (x: number, z: number) => grid.get(...grid.toVoxel([x, y, z])) > M.Anchor;
+  const best = bestRing(grid, perimeter, { origin: [0, 0], rotY: 0 }, y, solidAt, count, charge);
+  if (!best) throw new Error('could not reach the outline surface from outside');
+  return best;
+}
+
+function bestRing(
+  grid: SparseGrid, perimeter: Perimeter, frame: Frame, y: number, solidAt: (x: number, z: number) => boolean,
+  count: number, charge: Readonly<ChargeSize>, penalize?: (sites: number[], points: RingPoint[]) => boolean,
+): RingPoint[] | null {
+  const spacing = perimeter.length / count;
   const phases = 24;
   let best: RingPoint[] | null = null, bestScore = -Infinity;
   for (let i = 0; i < phases; i++) {
     const phase = (i / phases) * spacing;
-    // keep sites off the corners: the ray there skims the staircase and the slot would cut air
     const sites = Array.from({ length: count }, (_, k) => phase + k * spacing);
-    const tooClose = Math.min(...sites.map(clearance)) < CORNER_CLEARANCE;
-    const ring = sites.map((u) => ringSite(frame, box, y, solidAt, u));
+    const ring = sites.map((u) => ringSite(frame, perimeter, y, solidAt, u));
     if (ring.some((r) => r === null)) continue;
     const pts = ring as RingPoint[];
     const seen = new Set<string>();
-    const score = pts.reduce((a, r) => a + addLostAbove(grid, r, charge, seen), 0) - (tooClose || pts.some((r) => onPlinth(grid, r)) ? 1e9 : 0);
+    const score = pts.reduce((a, r) => a + addLostAbove(grid, r, charge, seen), 0) - (penalize?.(sites, pts) ? 1e9 : 0);
     if (score > bestScore) { best = pts; bestScore = score; }
   }
-  if (!best) throw new Error(`could not reach the ${leg} leg's surface from outside`);
-  return best!;
+  return best;
 }
 
 /** Picks the three MBS tower outlines out of the OSM footprints. */

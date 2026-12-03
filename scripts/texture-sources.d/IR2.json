@@ -1,3 +1,40 @@
 {
-  "generated": {}
+  "generated": {
+    "ir2-wing": {
+      "surface": "ir2-wing",
+      "refs": "ir2/wing",
+      "span": 8,
+      "description": "Tileable straight-on blue-green hotel glazing with slim vertical silver mullions, faintly shaded behind balconies. Exclude balcony rails, floor slabs and reflections of scenery."
+    },
+    "ir2-spine": {
+      "surface": "ir2-spine",
+      "refs": "ir2/spine",
+      "span": 6,
+      "description": "Tileable flat warm-white precast cladding with subtle flush rectangular panel joints, no openings, plants or shadows."
+    },
+    "ir2-hull": {
+      "surface": "ir2-hull",
+      "refs": "ir2/skyloop",
+      "span": 5,
+      "description": "Tileable champagne-silver fish-scale metal cladding. The staggered overlapping scales have their rounded ends pointing down. Front elevation, even light, no reflections or scene."
+    },
+    "ir2-hull-lower": {
+      "surface": "ir2-hull-lower",
+      "refs": "ir2/skyloop",
+      "span": 5,
+      "description": "Tileable champagne-silver fish-scale metal cladding, matching the upper hull swatch with its orientation reversed. The staggered overlapping scales have their rounded ends pointing up. Front elevation, even light, no reflections or scene."
+    },
+    "ir2-glass": {
+      "surface": "ir2-glass",
+      "refs": "ir2/skyloop",
+      "span": 8,
+      "description": "Tileable floor-to-ceiling restaurant glazing in smoke-green glass with tall narrow panes and fine champagne mullions, straight on. Exclude interiors, reflections and light sources."
+    },
+    "ir2-pool": {
+      "surface": "ir2-pool",
+      "refs": "ir2/skyloop",
+      "span": 5,
+      "description": "Tileable overhead shallow turquoise infinity-pool water with fine low-contrast ripples. No people, railings, pool edges or reflected skyline."
+    }
+  }
 }
