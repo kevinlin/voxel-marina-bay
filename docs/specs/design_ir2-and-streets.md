@@ -111,7 +111,7 @@ From the renders listed in the research doc (section 1). The renders are the bar
 
 ### Frozen test
 
-- `tests/world/zone-landmarks-frozen.test.ts` drops the `ir2-site` entry. It gains an `ir2` entry, recorded once after the user signs off the IR2 sheets.
+- `tests/world/zone-landmarks-frozen.test.ts` drops the `ir2-site` entry. It gains an `ir2` entry. The entry is provisional while the build tasks change IR2. It is recorded once, after the user signs off the IR2 sheets, and is frozen from then on.
 - The other four entries do not change.
 
 ## 2. Street ground

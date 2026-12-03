@@ -7,7 +7,8 @@ export const ORIGIN: { lat: number; lon: number } = { lat: 1.283589, lon: 103.86
 
 export const WORLD_BOX = { s: 1.274, n: 1.295, w: 103.844, e: 103.873 } as const;
 
-export const LEVELS = { water: 0, land: 2, bayFloor: -6 } as const;
+// pavement: render only (raised kerb); physics, colliders and the player stay on `land`
+export const LEVELS = { water: 0, land: 2, bayFloor: -6, pavement: 2.15 } as const;
 
 // metres, final (T7). = union of the zone landmarks' voxel extents (MBS x -392.6..69.9 z -290.5..254.5; Helix z to -584.4;
 // IR2 site z to 442.4) and the full extents of the OSM buildings whose centroid falls inside, + 20 m margin (the OSM set

@@ -30,6 +30,8 @@ export interface OsmElement {
   tags?: Record<string, string>;
   geometry?: LatLon[];
   members?: OsmMember[];
+  /** node ids along a way (raw.json ways carry them; streets use them for junctions) */
+  nodes?: number[];
 }
 
 type Tags = Record<string, string>;
