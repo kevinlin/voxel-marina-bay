@@ -26,6 +26,13 @@ import type { StreetsData, StreetSign, StreetSurface, Vec2 } from '../types';
  * (plate, pole). Nothing here is raycast or collidable: the player and debris stay on LEVELS.land.
  */
 
+/**
+ * Render layer of the street meshes. The main camera enables it (scene.ts); the Water addon's mirror camera renders
+ * layer 0 only, so the reflection skips map-wide street meshes it cannot cull (they cost up to ~6 ms of GPU per frame
+ * there, and roads behind the quay walls never show in the bay).
+ */
+export const STREET_LAYER = 1;
+
 /** Texture sets the ground can wear: the five ambientCG sets and the sign atlas. */
 export type GroundKey = 'asphalt' | 'paving' | 'kerb' | 'grass' | 'soil' | 'signs';
 export interface SurfaceTextures { albedo: Texture; normal: Texture }
@@ -463,7 +470,7 @@ export function buildStreetMeshes(data: StreetsData, bin: Float32Array): Object3
   const pole = new MeshStandardMaterial({ color: 0x8b9094, roughness: 0.5, metalness: 0.4 });
   objects.push(...signMeshes(data.signs, pole));
 
-  // The street layer is not part of the world the player or debris touches
-  for (const root of objects) root.traverse((o) => { o.raycast = () => {}; });
+  // The street layer is not part of the world the player or debris touches, and the water reflection skips it
+  for (const root of objects) root.traverse((o) => { o.raycast = () => {}; o.layers.set(STREET_LAYER); });
   return objects;
 }

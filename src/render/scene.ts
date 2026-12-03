@@ -24,6 +24,7 @@ import type { Vec3 } from '../types';
 import { createAoPass, type HalfResGtaoPass } from './ao';
 import type { Ground } from './ground';
 import { Quality } from './quality';
+import { STREET_LAYER } from './streets';
 
 /** Late-morning sun: 50 degrees up, from the east-south-east (compass bearing 112.5, 0 = north, 90 = east). It lights the bay faces of the CBD. */
 export const SUN = { elevationDeg: 50, bearingDeg: 112.5 } as const;
@@ -122,6 +123,7 @@ export function createScene(canvas: HTMLCanvasElement): SceneKit {
 
   const camera = new PerspectiveCamera(55, 1, 0.5, CAMERA_FAR);
   camera.position.set(0, 20, 0);
+  camera.layers.enable(STREET_LAYER); // streets: drawn by this camera, left out of the water reflection
 
   const sun = new Vector3(...sunDirection());
 

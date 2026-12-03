@@ -20,6 +20,7 @@ import {
   loadGroundTextures,
   markingFade,
   pixelAngle,
+  STREET_LAYER,
   type GroundTextures,
 } from '../../src/render/streets';
 import type { GroundData, StreetsData, StreetSurface, Vec2 } from '../../src/types';
@@ -272,6 +273,11 @@ describe('buildStreetMeshes', () => {
     console.log(`street layer draw calls (fixture): ${calls}`);
     expect(calls).toBeGreaterThan(0);
     expect(calls).toBeLessThanOrEqual(20);
+  });
+
+  it('sits on the street layer only, so the water reflection skips it', () => {
+    const { data, bin } = fixture();
+    for (const root of buildStreetMeshes(data, bin)) root.traverse((o) => expect(o.layers.mask, o.name).toBe(1 << STREET_LAYER));
   });
 
   it('is invisible to raycasts', () => {
