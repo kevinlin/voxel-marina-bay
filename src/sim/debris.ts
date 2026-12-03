@@ -514,8 +514,15 @@ export class Debris {
       }
       // The flat bay floor needs the actual lower extrema, including thin parts omitted by the coarse boxes.
       const positions = mesh.geometry.getAttribute('position').array as Float32Array;
-      const floor = ColliderDesc.convexHull(positions) ?? voxelCollider(this.rapier, data.data, data.size, data.voxelSize)!;
-      attach(floor.setDensity(0).setCollisionGroups(DEBRIS_FLOOR_GROUPS));
+      const exactFloor = () => voxelCollider(this.rapier, data.data, data.size, data.voxelSize)!.setDensity(0).setCollisionGroups(DEBRIS_FLOOR_GROUPS);
+      const hull = ColliderDesc.convexHull(positions);
+      try {
+        attach(hull ? hull.setDensity(0).setCollisionGroups(DEBRIS_FLOOR_GROUPS) : exactFloor());
+      } catch {
+        // Rapier can return a hull descriptor whose shape then fails to build ("expected instance of p" in createCollider,
+        // seen on a 15 x 18 x 25 cell fragment); nothing was inserted, so fall back to the piece's exact voxels.
+        attach(exactFloor());
+      }
       body.recomputeMassPropertiesFromColliders();
       piece.mass = body.mass();
       piece.volume = (coarseVoxels || occupiedVoxels(data.data)) * data.voxelSize ** 3;
