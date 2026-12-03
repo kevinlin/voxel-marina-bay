@@ -10,6 +10,7 @@ import type { Surface } from '../materials';
 import { FACADES } from './facades';
 import { DOME_SURFACES } from './landmark-domes';
 import { FULLERTON_SURFACES } from './landmark-fullerton';
+import { IR2_SURFACES } from './landmark-ir2';
 
 export const SURFACES: Surface[] = [
   ...FACADES,
@@ -21,4 +22,5 @@ export const SURFACES: Surface[] = [
   ...DOME_SURFACES,
   ...FULLERTON_SURFACES,
   ...FULLERTON_LETTERING,
+  ...IR2_SURFACES,
 ];

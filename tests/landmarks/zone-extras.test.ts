@@ -4,7 +4,6 @@ import { LEVELS } from '../../src/config';
 import { project } from '../../src/geo/project';
 import { ARTSCIENCE_PETALS, artscience } from '../../src/landmarks/artscience';
 import { helix } from '../../src/landmarks/helix';
-import { IR2_LAYOUT, ir2Site } from '../../src/landmarks/ir2-site';
 import { lvMaison } from '../../src/landmarks/lv-maison';
 import { findFailures } from '../../src/sim/collapse';
 import type { Landmark, Vec2, Vec3 } from '../../src/types';
@@ -112,7 +111,6 @@ const zOf = (g: SparseGrid, iz: number) => g.origin[2] + (iz + 0.5) * g.voxelSiz
 const topY = (g: SparseGrid) => g.origin[1] + (g.bounds()!.max[1] + 1) * g.voxelSize;
 
 const D6: Vec3[] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
-const D4XZ: Vec3[] = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
 
 /** connected components (flood fill) of the voxels `include` accepts */
 function components(g: SparseGrid, include: (ix: number, iy: number, iz: number, m: number) => boolean, dirs: Vec3[] = D6): Vox[][] {
@@ -384,95 +382,6 @@ describe('Helix Bridge', () => {
   });
 
   it('has no floating parts', () => {
-    expect(floating(g)).toHaveLength(0);
-  });
-});
-
-// ---------------------------------------------------------------- MBS expansion site (IR2)
-
-describe('IR2 expansion site', () => {
-  const lm = ir2Site;
-  let g: SparseGrid;
-  beforeAll(() => {
-    g = buildAt(lm, [-200, -8, -130], [200, 110, 130]);
-  }, 60_000);
-
-  it('is a zone landmark centred on the OSM IR2 site, which it replaces', () => {
-    expect(lm.id).toBe('ir2-site');
-    expect(lm.layer).toBe('zone');
-    expect(lm.placement.replacesOsm).toEqual(['way/1229470019']);
-    const pts = localOutline(lm, 'way/1229470019').slice(0, -1);
-    const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length;
-    const cz = pts.reduce((a, p) => a + p[1], 0) / pts.length;
-    expect(Math.hypot(cx, cz)).toBeLessThan(25);
-  });
-
-  it('is fenced all round the OSM outline (hoarding 2.5 m+ high)', () => {
-    const poly = localOutline(lm, 'way/1229470019');
-    const iy = g.toVoxel([0, 3.5, 0])[1];
-    const near = (x: number, z: number) => {
-      const [ix, , iz] = g.toVoxel([x, 0, z]);
-      for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++) if (g.get(ix + dx, iy, iz + dz) !== 0) return true;
-      return false;
-    };
-    for (let i = 0; i < poly.length - 1; i++) {
-      const [a, b] = [poly[i], poly[i + 1]];
-      for (const t of [0.05, 0.25, 0.5, 0.75, 0.95]) {
-        const x = a[0] + (b[0] - a[0]) * t, z = a[1] + (b[1] - a[1]) * t;
-        expect(near(x, z), `edge ${i} t=${t}`).toBe(true);
-      }
-    }
-  });
-
-  it('has an excavation: a closed concrete retaining wall around a raft with starter bars', () => {
-    const { basin } = IR2_LAYOUT;
-    const iy = g.toVoxel([0, 4.25, 0])[1];
-    // flood the air in the basin's bounding box (+3 m) from its corner: it must not reach the middle
-    const [x0, , z0] = g.toVoxel([basin.min[0] - 3, 0, basin.min[1] - 3]);
-    const [x1, , z1] = g.toVoxel([basin.max[0] + 3, 0, basin.max[1] + 3]);
-    const seen = new Set<number>();
-    const stack: [number, number][] = [[x0, z0]];
-    const key = (x: number, z: number) => x * 100000 + z;
-    seen.add(key(x0, z0));
-    while (stack.length) {
-      const [x, z] = stack.pop()!;
-      for (const [dx, , dz] of D4XZ) {
-        const nx = x + dx, nz = z + dz;
-        if (nx < x0 || nx > x1 || nz < z0 || nz > z1 || seen.has(key(nx, nz)) || g.get(nx, iy, nz) !== 0) continue;
-        seen.add(key(nx, nz));
-        stack.push([nx, nz]);
-      }
-    }
-    const [mx, , mz] = g.toVoxel([(basin.min[0] + basin.max[0]) / 2, 0, (basin.min[1] + basin.max[1]) / 2]);
-    expect(seen.has(key(mx, mz))).toBe(false);
-    expect(g.get(x0 + 1, iy, z0 + 1)).toBe(0);
-    // raft and starter bars inside
-    expect(g.get(mx, g.toVoxel([0, 2.25, 0])[1], mz)).toBe(M.Concrete);
-    let bars = 0;
-    eachVoxel(g, (ix, iy2, iz, m) => {
-      const x = xOf(g, ix), z = zOf(g, iz), y = yOf(g, iy2);
-      if (m === M.Steel && y > 5.5 && y < 9.5 && x > basin.min[0] && x < basin.max[0] && z > basin.min[1] && z < basin.max[1]) bars++;
-    });
-    expect(bars).toBeGreaterThan(50);
-  });
-
-  it('has 2 steel lattice tower cranes, each anchored', () => {
-    const tall = components(g, () => true).filter((c) => c.some((v) => yOf(g, v.y) > 60));
-    expect(tall).toHaveLength(2);
-    expect(IR2_LAYOUT.cranes).toHaveLength(2);
-    for (const c of tall) {
-      const top = Math.max(...c.map((v) => yOf(g, v.y)));
-      expect(top).toBeGreaterThan(70);
-      expect(top).toBeLessThan(110);
-      expect(c.some((v) => v.m === M.Anchor)).toBe(true);
-      const steel = c.filter((v) => v.m === M.Steel && yOf(g, v.y) > 10).length;
-      const other = c.filter((v) => v.m !== M.Steel && v.m !== M.Anchor && yOf(g, v.y) > 10).length;
-      expect(steel).toBeGreaterThan(other);
-    }
-  });
-
-  it('is anchored everywhere and nothing floats free', () => {
-    expect(g.count((m) => m === M.Anchor)).toBeGreaterThan(0);
     expect(floating(g)).toHaveLength(0);
   });
 });

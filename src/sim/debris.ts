@@ -6,7 +6,7 @@ import { CHUNK, type SparseGrid } from '../voxel/grid';
 import { MATERIALS } from '../voxel/materials';
 import { clipRingToRect, pointInRing, rectOf, ringArea } from '../world/ground';
 import { coarseBoxes, debrisBoxes, debrisMesh, LARGE_ISLAND, meshFracture, meshIsland, occupiedVoxels } from './debris-mesh';
-import { chunkSupport, DEBRIS_BOX_GROUPS, voxelCollider, worldBounds } from './static-colliders';
+import { chunkSupport, DEBRIS_BOX_GROUPS, DEBRIS_FLOOR_GROUPS, DEBRIS_MIN_Y, voxelCollider, worldBounds } from './static-colliders';
 
 export const BODY_LIMIT = 150;
 const FRAGMENT_BOX_LIMIT = 12;
@@ -91,7 +91,7 @@ function finite(v: RAPIER.Vector): boolean {
 }
 
 function inWorld(v: RAPIER.Vector): boolean {
-  return finite(v) && v.y >= -50 && v.x >= worldBounds.west && v.x <= worldBounds.east
+  return finite(v) && v.y >= DEBRIS_MIN_Y && v.x >= worldBounds.west && v.x <= worldBounds.east
     && v.z >= worldBounds.north && v.z <= worldBounds.south;
 }
 
@@ -512,6 +512,10 @@ export class Debris {
         attach(ColliderDesc.cuboid(...half).setTranslation(...center).setDensity(0)
           .setCollisionGroups(DEBRIS_BOX_GROUPS | DEBRIS_VOXEL_GROUPS));
       }
+      // The flat bay floor needs the actual lower extrema, including thin parts omitted by the coarse boxes.
+      const positions = mesh.geometry.getAttribute('position').array as Float32Array;
+      const floor = ColliderDesc.convexHull(positions) ?? voxelCollider(this.rapier, data.data, data.size, data.voxelSize)!;
+      attach(floor.setDensity(0).setCollisionGroups(DEBRIS_FLOOR_GROUPS));
       body.recomputeMassPropertiesFromColliders();
       piece.mass = body.mass();
       piece.volume = (coarseVoxels || occupiedVoxels(data.data)) * data.voxelSize ** 3;
@@ -519,7 +523,7 @@ export class Debris {
       // Rapier 0.21 needs cuboids against the land trimesh. Debris pairs can use native voxels.
       attach(voxelCollider(this.rapier, data.data, data.size, data.voxelSize)!.setCollisionGroups(DEBRIS_VOXEL_GROUPS).setDensity(0));
       for (const { center, half, mass } of exact) {
-        attach(ColliderDesc.cuboid(...half).setTranslation(...center).setMass(mass).setCollisionGroups(DEBRIS_BOX_GROUPS));
+        attach(ColliderDesc.cuboid(...half).setTranslation(...center).setMass(mass).setCollisionGroups(DEBRIS_BOX_GROUPS | DEBRIS_FLOOR_GROUPS));
         piece.mass += mass;
         piece.volume += 8 * half[0] * half[1] * half[2];
       }

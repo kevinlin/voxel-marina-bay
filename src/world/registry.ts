@@ -8,7 +8,7 @@ import { esplanade } from '../landmarks/esplanade';
 import { flyer } from '../landmarks/flyer';
 import { fullerton } from '../landmarks/fullerton';
 import { helix } from '../landmarks/helix';
-import { ir2Site } from '../landmarks/ir2-site';
+import { ir2 } from '../landmarks/ir2';
 import { lauPaSat } from '../landmarks/lau-pa-sat';
 import { lvMaison } from '../landmarks/lv-maison';
 import { mbs } from '../landmarks/mbs';
@@ -24,9 +24,9 @@ import { CURTAIN_WALLS } from '../voxel/surfaces/facades';
  * Breakable landmarks (0.5 m voxels, built into the zone grid in this order). MBS is last so that where landmarks
  * overlap it wins: the LV Island Maison pavilion and MBS's Crystal Pavilion podium both draw way/172013197.
  * ArtScience (overlaps nothing) comes after the smaller generators: built first, its petal fills left the shared raster
- * loop slow for every landmark after it (lv-maison 45 -> 153 ms, ir2-site 212 -> 656 ms, about 0.5 s of load).
+ * loop slow for every landmark after it (lv-maison 45 -> 153 ms in the original builder timing).
  */
-export const ZONE_LANDMARKS: Landmark[] = [lvMaison, helix, ir2Site, artscience, mbs];
+export const ZONE_LANDMARKS: Landmark[] = [lvMaison, helix, ir2, artscience, mbs];
 
 /** Static landmarks (1 m voxels, one small grid each, meshed and discarded). */
 export const BACKDROP_LANDMARKS: Landmark[] = [
