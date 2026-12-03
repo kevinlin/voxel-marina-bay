@@ -5,7 +5,7 @@ import type { CarveShape, Island, MarinaTestHook, MeshBuffers, Tower, Vec2, Vec3
 import { CHUNK, type SparseGrid } from '../voxel/grid';
 import { MATERIALS } from '../voxel/materials';
 import { clipRingToRect, pointInRing, rectOf, ringArea } from '../world/ground';
-import { coarseBoxes, debrisBoxes, debrisMesh, LARGE_ISLAND, meshFracture, meshIsland, occupiedVoxels } from './debris-mesh';
+import { coarseBoxes, columnHullPoints, debrisBoxes, debrisMesh, LARGE_ISLAND, meshFracture, meshIsland, occupiedVoxels } from './debris-mesh';
 import { chunkSupport, DEBRIS_BOX_GROUPS, DEBRIS_FLOOR_GROUPS, DEBRIS_MIN_Y, voxelCollider, worldBounds } from './static-colliders';
 
 export const BODY_LIMIT = 150;
@@ -23,6 +23,7 @@ const REST_SPEED_SQUARED = 0.3 ** 2;
 const REST_DROP = 0.25;
 const JITTER_REST_TIME = 4;
 const REST_CENTER_TRAVEL_SQUARED = 0.10 ** 2;
+const SUPPORT_GAP = 0.2;
 const PILE_MARGIN = 0.5;
 const IMPACT_RETRY = 0.10;
 const DEBRIS_VOXEL_GROUPS = (1 << 16) | 1;
@@ -49,8 +50,8 @@ interface Piece extends PieceData {
   glass: boolean;
   radius: number;
   wet: boolean;
-  /** Mesh extrema for the water test; computed the first time the piece's bounds dip below the surface. */
-  waterPoints?: Vector3[];
+  /** Floor hull vertices, or mesh extrema cached on the first dip for exact pieces. */
+  waterPoints?: Float32Array;
   splashed: boolean;
   center: Vector3;
   linear: Vector3;
@@ -62,6 +63,8 @@ interface Piece extends PieceData {
   positionSince?: number;
   restCenter: Vector3;
   positionHeight: number;
+  lastSupport: number;
+  floorRest?: { since: number; lastContact: number; height: number };
 }
 
 interface Impact {
@@ -117,9 +120,7 @@ const WATER_DIRECTIONS = [-1, 0, 1].flatMap((x) => [-1, 0, 1].flatMap((y) => [-1
   .filter((z) => x || y || z).map((z) => new Vector3(x, y, z))));
 
 /** Cache mesh extrema once, so empty corners of sparse fragments don't trigger water damping. */
-function waterPoints(mesh: Mesh): Vector3[] {
-  const positions = mesh.geometry.getAttribute('position');
-  const vertices = positions.array;
+function waterPoints(vertices: Float32Array): Float32Array {
   const indices = new Set<number>();
   for (const { x, y, z } of WATER_DIRECTIONS) {
     let best = Infinity, index = 0;
@@ -129,9 +130,9 @@ function waterPoints(mesh: Mesh): Vector3[] {
       best = height;
       index = i / 3;
     }
-    indices.add(index);
+    indices.add(index * 3);
   }
-  return [...indices].map((index) => new Vector3().fromBufferAttribute(positions, index));
+  return Float32Array.from([...indices].flatMap((i) => [vertices[i], vertices[i + 1], vertices[i + 2]]));
 }
 
 function stripGlass(island: PieceData, events: DebrisEvent[]): Uint8Array {
@@ -257,10 +258,11 @@ export class Debris {
     const events: DebrisEvent[] = [];
     this.advanceFracture(events);
     this.world.timestep = dt;
-    this.world.step(this.queue);
+    const predictiveContacts = this.stepWorld();
     if (!this.dynamic.size && !events.length) return [];
 
     const settling = new Set<Piece>();
+    const settlingOnSupport = new Set<Piece>();
     for (const piece of this.dynamic) {
       piece.body.worldCom(this.postCenter);
       if (!inWorld(this.postCenter) || !this.syncMesh(piece)) {
@@ -278,7 +280,10 @@ export class Debris {
       }
       const steadyFor = this.steadyPositionTime(piece, this.postCenter, bottom);
       const resting = this.isResting(piece, bottom);
-      if (steadyFor + 1e-9 >= JITTER_REST_TIME || (resting && steadyFor + 1e-9 >= REST_TIME)) settling.add(piece);
+      if (steadyFor + 1e-9 >= JITTER_REST_TIME || (resting && steadyFor + 1e-9 >= REST_TIME)) {
+        const stationary = this.postCenter.distanceToSquared(piece.restCenter) < REST_CENTER_TRAVEL_SQUARED;
+        (stationary ? settling : settlingOnSupport).add(piece);
+      }
     }
 
     const strongest = new Map<Piece, Impact>();
@@ -298,6 +303,19 @@ export class Debris {
         && (!other || !this.dynamic.has(other) || settling.has(other))) return;
       const target = this.world.getCollider(otherHandle);
       if (!target) return;
+      const supported = this.frozen.has(piece) ? other : !other || this.frozen.has(other) ? piece : undefined;
+      if (supported && !supported.coarse && this.dynamic.has(supported) && supported.lastSupport !== this.time) {
+        const supportedHandle = supported === piece ? handle : otherHandle;
+        const normalY = event.maxForceDirection().y * (supportedHandle === event.collider1() ? -1 : 1);
+        if (normalY > 0.99) {
+          supported.lastSupport = this.time;
+          if (settlingOnSupport.has(supported)) settling.add(supported);
+          if (!predictiveContacts && target.shapeType() === this.rapier.ShapeType.HalfSpace
+            && this.world.getCollider(handle).shapeType() === this.rapier.ShapeType.ConvexPolyhedron) {
+            this.resistFloorCreep(supported, target.friction() * event.totalForceMagnitude() * normalY * dt);
+          }
+        }
+      }
       const collider = this.world.getCollider(handle);
       const useOther = other && collider.shapeType() === this.rapier.ShapeType.Voxels;
       const impact = useOther ? this.impactAt(other, piece, target, collider, event, dt)
@@ -376,6 +394,23 @@ export class Debris {
     return carves;
   }
 
+  private stepWorld(): boolean {
+    for (const piece of this.dynamic) {
+      if (!piece.coarse) continue;
+      // Sweeping a tower compound against the pile can dominate the step. Use Rapier's predictive contacts instead.
+      const substeps = this.world.maxCcdSubsteps;
+      this.world.maxCcdSubsteps = 0;
+      try {
+        this.world.step(this.queue);
+      } finally {
+        this.world.maxCcdSubsteps = substeps;
+      }
+      return true;
+    }
+    this.world.step(this.queue);
+    return false;
+  }
+
   /** Current height (m) of the tower's roof once it has broken free, or undefined while it was never detached. */
   roofTop(tower: Tower): number | undefined {
     const roof = this.roofs.get(tower);
@@ -399,15 +434,25 @@ export class Debris {
     const { min, size, voxelSize: vs, data } = island;
     if (min[1] + size[1] * vs < ROOF_MIN_Y) return;
     const ring = this.towerFootprints[tower];
-    for (let y = size[1] - 1; y >= 0; y--) {
-      for (let z = 0; z < size[2]; z++) {
-        for (let x = 0; x < size[0]; x++) {
-          if (!data[x + size[0] * (y + size[1] * z)]) continue;
-          if (!pointInRing(ring, min[0] + (x + 0.5) * vs, min[2] + (z + 0.5) * vs)) continue;
-          const local = new Vector3((x + 0.5) * vs, (y + 0.5) * vs, (z + 0.5) * vs);
-          this.roofs.set(tower, { piece, local, lastY: min[1] + local.y });
-          return;
-        }
+    const rect = rectOf(ring);
+    const [width, height, depth] = size;
+    const x0 = Math.max(0, Math.ceil((rect.x0 - min[0]) / vs - 0.5));
+    const x1 = Math.min(width - 1, Math.floor((rect.x1 - min[0]) / vs - 0.5));
+    const z0 = Math.max(0, Math.ceil((rect.z0 - min[2]) / vs - 0.5));
+    const z1 = Math.min(depth - 1, Math.floor((rect.z1 - min[2]) / vs - 0.5));
+    const columns: { x: number; z: number; offset: number }[] = [];
+    for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
+      if (pointInRing(ring, min[0] + (x + 0.5) * vs, min[2] + (z + 0.5) * vs)) {
+        columns.push({ x, z, offset: x + width * height * z });
+      }
+    }
+    if (!columns.length) return;
+    for (let y = height - 1; y >= 0; y--) {
+      for (const { x, z, offset } of columns) {
+        if (!data[offset + width * y]) continue;
+        const local = new Vector3((x + 0.5) * vs, (y + 0.5) * vs, (z + 0.5) * vs);
+        this.roofs.set(tower, { piece, local, lastY: min[1] + local.y });
+        return;
       }
     }
   }
@@ -494,19 +539,20 @@ export class Debris {
       desc.setAdditionalMassProperties(mass, center, { x: mass * (y + z) / 12, y: mass * (z + x) / 12, z: mass * (x + y) / 12 },
         { x: 0, y: 0, z: 0, w: 1 });
     }
-    const body = this.world.createRigidBody(desc.setCcdEnabled(true));
+    const body = this.world.createRigidBody(desc.setCcdEnabled(true).setSoftCcdPrediction(data.voxelSize));
     const extent = coarse ? data.size.map((n) => n * data.voxelSize) as Vec3 : undefined;
     const mesh = debrisMesh(buffers ?? meshIsland(data), this.material, texOrigin, extent);
     const piece: Piece = {
       ...data, body, mesh, texOrigin, tags, coarse, glass: coarse && data.data.some((id) => SHATTERS[id] === 1),
       mass: 0, volume: 0, radius: 0, wet: false, splashed,
       center: new Vector3(), linear: new Vector3(), angular: new Vector3(), crushLoadTime: 0, nextCrush: 0, restHeight: 0,
-      restCenter: new Vector3(), positionHeight: 0,
+      restCenter: new Vector3(), positionHeight: 0, lastSupport: -Infinity,
     };
     const attach = (collider: RAPIER.ColliderDesc) => {
       const attached = this.world.createCollider(collider.setFriction(0.8).setRestitution(0.05)
         .setActiveEvents(ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(20), body);
       this.byCollider.set(attached.handle, piece);
+      return attached;
     };
     if (useProxy) {
       for (const { center, half } of coarseBoxes(data, coarse ? undefined : FRAGMENT_BOX_LIMIT)) {
@@ -515,14 +561,21 @@ export class Debris {
       }
       // The flat bay floor needs the actual lower extrema, including thin parts omitted by the coarse boxes.
       const positions = mesh.geometry.getAttribute('position').array as Float32Array;
-      const exactFloor = () => voxelCollider(this.rapier, data.data, data.size, data.voxelSize)!.setDensity(0).setCollisionGroups(DEBRIS_FLOOR_GROUPS);
-      const hull = ColliderDesc.convexHull(positions);
-      try {
-        attach(hull ? hull.setDensity(0).setCollisionGroups(DEBRIS_FLOOR_GROUPS) : exactFloor());
-      } catch {
-        // Rapier can return a hull descriptor whose shape then fails to build ("expected instance of p" in createCollider,
-        // seen on a 15 x 18 x 25 cell fragment); nothing was inserted, so fall back to the piece's exact voxels.
-        attach(exactFloor());
+      const points = columnHullPoints(positions, data.size, data.voxelSize);
+      const hull = ColliderDesc.convexHull(points);
+      let floor: RAPIER.Collider | undefined;
+      if (hull) {
+        try {
+          floor = attach(hull.setDensity(0).setCollisionGroups(DEBRIS_FLOOR_GROUPS));
+        } catch {
+          // A hull descriptor can fail during insertion. The exact voxels still support the piece.
+        }
+      }
+      if (floor) {
+        piece.waterPoints = floor.vertices();
+      } else {
+        attach(voxelCollider(this.rapier, data.data, data.size, data.voxelSize)!.setDensity(0).setCollisionGroups(DEBRIS_FLOOR_GROUPS));
+        piece.waterPoints = waterPoints(points);
       }
       body.recomputeMassPropertiesFromColliders();
       piece.mass = body.mass();
@@ -610,8 +663,11 @@ export class Debris {
   }
 
   private steadyPositionTime(piece: Piece, center: Vector3, bottom: number): number {
-    if (piece.positionSince === undefined || center.distanceToSquared(piece.restCenter) >= REST_CENTER_TRAVEL_SQUARED
-      || piece.positionHeight - bottom >= REST_DROP) {
+    const travel = center.distanceToSquared(piece.restCenter);
+    // Resting rubble can creep laterally as the solver changes contact points on a flat surface.
+    const supported = this.time - piece.lastSupport <= SUPPORT_GAP
+      && travel < piece.voxelSize ** 2 && (center.y - piece.restCenter.y) ** 2 < REST_CENTER_TRAVEL_SQUARED;
+    if (piece.positionSince === undefined || (!supported && travel >= REST_CENTER_TRAVEL_SQUARED) || piece.positionHeight - bottom >= REST_DROP) {
       piece.positionSince = this.time;
       piece.restCenter.copy(center);
       piece.positionHeight = bottom;
@@ -652,6 +708,8 @@ export class Debris {
       this.setBodyDynamic(piece.body, true);
       piece.restSince = undefined;
       piece.positionSince = undefined;
+      piece.lastSupport = -Infinity;
+      piece.floorRest = undefined;
       piece.crushLoadTime = 0;
       this.dynamic.add(piece);
       bounds.expandByScalar(PILE_MARGIN);
@@ -665,13 +723,31 @@ export class Debris {
     piece.body.setAngularDamping(wet ? 4 : 0);
   }
 
+  private resistFloorCreep(piece: Piece, frictionImpulse: number): void {
+    const rest = piece.floorRest;
+    if (!rest || this.time - rest.lastContact > SUPPORT_GAP || (piece.center.y - rest.height) ** 2 >= REST_CENTER_TRAVEL_SQUARED) {
+      piece.floorRest = { since: this.time, lastContact: this.time, height: piece.center.y };
+      return;
+    }
+    rest.lastContact = this.time;
+    if (this.time - rest.since < JITTER_REST_TIME) return;
+    const v = this.velocity;
+    piece.body.linvel(v);
+    const slip = Math.hypot(v.x, v.z);
+    if (slip === 0 || slip > piece.voxelSize) return;
+    // A rocking hull can trade load between isolated floor contacts and keep creeping.
+    const remaining = Math.max(0, slip - frictionImpulse / piece.mass) / slip;
+    piece.body.setLinvel(v.set(v.x * remaining, v.y, v.z * remaining), false);
+  }
+
   private belowWater(piece: Piece, out: Vector3): boolean {
     const { mesh } = piece;
     const m = mesh.matrix.elements;
-    // Lazy: a tower-sized island has hundreds of thousands of vertices, and scanning them at spawn stalls the frame.
-    for (const point of (piece.waterPoints ??= waterPoints(mesh))) {
-      if (m[1] * point.x + m[5] * point.y + m[9] * point.z + m[13] >= LEVELS.water) continue;
-      out.copy(point).applyMatrix4(mesh.matrix);
+    const points = piece.waterPoints ??= waterPoints(mesh.geometry.getAttribute('position').array as Float32Array);
+    for (let i = 0; i < points.length; i += 3) {
+      const x = points[i], y = points[i + 1], z = points[i + 2];
+      if (m[1] * x + m[5] * y + m[9] * z + m[13] >= LEVELS.water) continue;
+      out.set(x, y, z).applyMatrix4(mesh.matrix);
       return true;
     }
     return false;

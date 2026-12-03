@@ -1,6 +1,9 @@
-// Run from the repo root. Use --settle, --browser and --rotate=17 to exercise the acceptance workload.
+// Run from the repo root. Use --browser --scenario=t1 or --scenario=ir2 for a single collapse.
+// Use --settle --browser to exercise the original two-tower workload.
 import { ZONE } from '../src/config';
 import { GameLoop, STEP } from '../src/game/loop';
+import { CHARGE, outlineRing, throughDepth } from '../src/game/tools';
+import { IR2 } from '../src/landmarks/ir2';
 import { createSimCore } from '../src/sim/sim.worker';
 import type { CarveShape } from '../src/types';
 import { SparseGrid } from '../src/voxel/grid';
@@ -11,13 +14,19 @@ const WINDOW_SECONDS = 20;
 // Deterministic frame arrivals with fast frames and hitches that exercise the two-step cap.
 const FRAME_MS = [9.2, 16.7, 9.2, 16.7, 25, 9.2, 58, 16.7, 9.2, 16.7, 87, 9.2];
 
-export async function runDebrisBenchmark({ settle = false, browser = false, rotate = 0, replyFrames = 0 } = {}) {
+type Scenario = 't1-t2' | 't1' | 'ir2';
+
+export async function runDebrisBenchmark({
+  settle = false, browser = false, rotate = 0, replyFrames = 0, scenario = 't1-t2' as Scenario,
+} = {}) {
   const fixture = await makeTowerFallFixture();
   const { debris, world } = fixture;
   let mirror: SparseGrid;
+  let replyMs = 0;
   const core = createSimCore({
     build: fixture.build,
     post(reply) {
+      const start = performance.now();
       if (reply.t === 'ready') mirror = new SparseGrid(core.grid.voxelSize, core.grid.origin, core.grid.dims);
       fixture.applyChunks(mirror, reply.chunks, reply.t === 'ready' ? rotate : 0);
       if (reply.t !== 'carved') return;
@@ -26,21 +35,29 @@ export async function runDebrisBenchmark({ settle = false, browser = false, rota
         debris.wakeInBox([min[0] - 1, min[1] - 1, min[2] - 1], [max[0] + 1, max[1] + 1, max[2] + 1]);
       }
       for (const island of reply.islands) debris.spawn(island);
+      replyMs += performance.now() - start;
     },
   });
 
   try {
     core.handle({ t: 'init', gen: 0, zone: ZONE });
     debris.step(STEP);
-    const t1 = fixture.cuts(core.grid, 'T1', ['west', 'east']);
-    const t2 = fixture.cuts(core.grid, 'T2', ['west', 'east']);
-    if (t1.length !== 16 || t2.length !== 16) throw new Error('expected 16 cuts per tower');
+    const first: CarveShape[] = scenario === 'ir2'
+      ? outlineRing(core.grid, IR2.towerOutline, 24).map(({ p, n }) => ({
+        kind: 'slot', c: p, normal: n, width: CHARGE.width, height: CHARGE.height,
+        depth: throughDepth(core.grid, p, n, CHARGE.width, CHARGE.maxDepth),
+      }))
+      : fixture.cuts(core.grid, 'T1', ['west', 'east']);
+    const second = scenario === 't1-t2' ? fixture.cuts(core.grid, 'T2', ['west', 'east']) : [];
+    if (first.length !== (scenario === 'ir2' ? 24 : 16) || (scenario === 't1-t2' && second.length !== 16)) {
+      throw new Error('unexpected number of charges');
+    }
     let id = 0;
     const carve = (shapes: CarveShape[], cause: 'charge' | 'impact') => {
       if (shapes.length) core.handle({ t: 'carve', gen: 0, id: ++id, cause, shapes });
     };
-    carve(t1, 'charge');
-    const samples: number[] = [];
+    carve(first, 'charge');
+    const samples: number[] = [], frameSamples: number[] = [];
     let peakBodies = 0;
     let peakAwake = 0;
     const measure = () => {
@@ -84,11 +101,15 @@ export async function runDebrisBenchmark({ settle = false, browser = false, rota
       let now = 0;
       for (; now < WINDOW_SECONDS * 1000; frame++) {
         now = Math.min(now + FRAME_MS[frame % FRAME_MS.length], WINDOW_SECONDS * 1000);
-        if (now >= 2_000 && !secondDetonation) {
-          carve(t2, 'charge');
+        if (second.length && now >= 2_000 && !secondDetonation) {
+          carve(second, 'charge');
           secondDetonation = true;
         }
+        const start = performance.now();
         callback(now);
+        // Attribute the interval between renders to one frame, including reply application.
+        frameSamples.push(replyMs + performance.now() - start);
+        replyMs = 0;
         // A worker reply cannot run during the frame's consecutive physics steps.
         applyReplies();
         observe();
@@ -98,16 +119,20 @@ export async function runDebrisBenchmark({ settle = false, browser = false, rota
       applyReplies();
     } else {
       for (let step = 0; step < STEPS_PER_SECOND * WINDOW_SECONDS; step++) {
-        if (step === 2 * STEPS_PER_SECOND) carve(t2, 'charge');
+        if (step === 2 * STEPS_PER_SECOND) carve(second, 'charge');
         carve(measure(), 'impact');
         observe();
       }
     }
-    samples.sort((a, b) => a - b);
-    const percentile = (fraction: number) => samples[Math.ceil(fraction * samples.length) - 1];
+    const distribution = (values: number[]) => {
+      values.sort((a, b) => a - b);
+      const percentile = (fraction: number) => values[Math.ceil(fraction * values.length) - 1];
+      return { p50: percentile(0.5), p95: percentile(0.95), max: values.at(-1) };
+    };
     const window = {
-      browser, rotate, replyFrames, steps: samples.length,
-      stepMs: { p50: percentile(0.5), p95: percentile(0.95), max: samples.at(-1) },
+      scenario, browser, rotate, replyFrames, steps: samples.length,
+      stepMs: distribution(samples),
+      frameMs: browser ? distribution(frameSamples) : undefined,
       peak: { bodies: peakBodies, awake: peakAwake },
       end: { bodies: debris.count(), awake: debris.awakeCount() },
       roofs: { T1: debris.roofTop('T1'), T2: debris.roofTop('T2') },
@@ -145,7 +170,9 @@ export async function runDebrisBenchmark({ settle = false, browser = false, rota
 if (import.meta.main) {
   const rotate = Number(process.argv.find((arg) => arg.startsWith('--rotate='))?.split('=')[1] ?? 0);
   const replyFrames = Number(process.argv.find((arg) => arg.startsWith('--reply-frames='))?.split('=')[1] ?? 0);
+  const scenario = process.argv.find((arg) => arg.startsWith('--scenario='))?.split('=')[1] ?? 't1-t2';
+  if (scenario !== 't1-t2' && scenario !== 't1' && scenario !== 'ir2') throw new Error(`unknown scenario: ${scenario}`);
   console.log(JSON.stringify(await runDebrisBenchmark({
-    rotate, replyFrames, browser: process.argv.includes('--browser'), settle: process.argv.includes('--settle'),
+    scenario, rotate, replyFrames, browser: process.argv.includes('--browser'), settle: process.argv.includes('--settle'),
   }), null, 2));
 }
