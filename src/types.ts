@@ -181,6 +181,9 @@ export interface MarinaTestHook {
   trackedTop(tower: Tower): number; // max y (m) over grid voxels in the tower's original footprint AND debris bodies tagged with that tower
   roofTop(tower: Tower): number; // height (m) of the tower's roof: follows the body holding it once detached (through splits); standing top before
   standingTop(tower: Tower): number; // max y (m) of standing grid voxels in the tower's original footprint (debris excluded)
+  ir2Ring(count: number): { p: Vec3; n: Vec3 }[]; // charge sites round the IR2 tower's base, with outward normals
+  ir2StandingTop(): number; // max y (m) of standing grid voxels inside the IR2 tower's outline (debris excluded)
+  ir2CrownTop(): number; // height (m) of the Skyloop's highest point: follows the debris bodies made of Skyloop cells once they detach; standing top before
   towerVoxels(tower: Tower): number; // grid voxels inside the tower's original footprint
   deckVoxelsAbove(tower: Tower): number; // grid voxels at SkyPark deck height above that tower's footprint
   gridHash(): number; // hash of the mirror grid (same function as the worker)
