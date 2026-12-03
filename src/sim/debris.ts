@@ -27,7 +27,8 @@ const PILE_MARGIN = 0.5;
 const IMPACT_RETRY = 0.10;
 const DEBRIS_VOXEL_GROUPS = (1 << 16) | 1;
 const TOWERS: Tower[] = ['T1', 'T2', 'T3'];
-const SHATTER_IDS = MATERIALS.flatMap((m, id) => (m.shatters ? [id] : []));
+// lookup by material id: one pass over an island's cells, stopping at the first glass cell (not one full scan per id)
+const SHATTERS = Uint8Array.from({ length: 256 }, (_, id) => (MATERIALS[id]?.shatters ? 1 : 0));
 /** An island whose top reaches this height inside a tower's footprint carries that tower's roof. MBS roof: 195 m. */
 const ROOF_MIN_Y = 185;
 
@@ -497,7 +498,7 @@ export class Debris {
     const extent = coarse ? data.size.map((n) => n * data.voxelSize) as Vec3 : undefined;
     const mesh = debrisMesh(buffers ?? meshIsland(data), this.material, texOrigin, extent);
     const piece: Piece = {
-      ...data, body, mesh, texOrigin, tags, coarse, glass: coarse && SHATTER_IDS.some((id) => data.data.includes(id)),
+      ...data, body, mesh, texOrigin, tags, coarse, glass: coarse && data.data.some((id) => SHATTERS[id] === 1),
       mass: 0, volume: 0, radius: 0, wet: false, splashed,
       center: new Vector3(), linear: new Vector3(), angular: new Vector3(), crushLoadTime: 0, nextCrush: 0, restHeight: 0,
       restCenter: new Vector3(), positionHeight: 0,
