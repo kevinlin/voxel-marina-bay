@@ -1,5 +1,5 @@
 // Run from the repo root. Use --browser --scenario=t1 or --scenario=ir2 for a single collapse.
-// Use --settle --browser to exercise the original two-tower workload.
+// Use --settle --browser --seed=1 to replay a jittered two-tower workload.
 import { ZONE } from '../src/config';
 import { GameLoop, STEP } from '../src/game/loop';
 import { CHARGE, outlineRing, throughDepth } from '../src/game/tools';
@@ -16,9 +16,25 @@ const FRAME_MS = [9.2, 16.7, 9.2, 16.7, 25, 9.2, 58, 16.7, 9.2, 16.7, 87, 9.2];
 
 type Scenario = 't1-t2' | 't1' | 'ir2';
 
+function jitteredFrameTimes(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    const sample = state / 2 ** 32;
+    // Mostly 120 Hz arrivals, with missed refreshes and occasional main-thread hitches.
+    if (sample < 0.80) return 7 + 3 * (sample / 0.80);
+    if (sample < 0.97) return 15 + 6 * ((sample - 0.80) / 0.17);
+    return 33 + 100 * ((sample - 0.97) / 0.03);
+  };
+}
+
 export async function runDebrisBenchmark({
   settle = false, browser = false, rotate = 0, replyFrames = 0, scenario = 't1-t2' as Scenario,
+  seed = undefined as number | undefined,
 } = {}) {
+  if (seed !== undefined && (!browser || !Number.isInteger(seed) || seed < 0 || seed >= 2 ** 32)) {
+    throw new Error('a seed must be an unsigned 32-bit integer and requires browser mode');
+  }
   const fixture = await makeTowerFallFixture();
   const { debris, world } = fixture;
   let mirror: SparseGrid;
@@ -99,8 +115,9 @@ export async function runDebrisBenchmark({
       callback(0);
       let secondDetonation = false;
       let now = 0;
+      const jitter = seed === undefined ? undefined : jitteredFrameTimes(seed);
       for (; now < WINDOW_SECONDS * 1000; frame++) {
-        now = Math.min(now + FRAME_MS[frame % FRAME_MS.length], WINDOW_SECONDS * 1000);
+        now = Math.min(now + (jitter?.() ?? FRAME_MS[frame % FRAME_MS.length]), WINDOW_SECONDS * 1000);
         if (second.length && now >= 2_000 && !secondDetonation) {
           carve(second, 'charge');
           secondDetonation = true;
@@ -130,7 +147,7 @@ export async function runDebrisBenchmark({
       return { p50: percentile(0.5), p95: percentile(0.95), max: values.at(-1) };
     };
     const window = {
-      scenario, browser, rotate, replyFrames, steps: samples.length,
+      scenario, browser, rotate, replyFrames, seed, steps: samples.length,
       stepMs: distribution(samples),
       frameMs: browser ? distribution(frameSamples) : undefined,
       peak: { bodies: peakBodies, awake: peakAwake },
@@ -170,9 +187,11 @@ export async function runDebrisBenchmark({
 if (import.meta.main) {
   const rotate = Number(process.argv.find((arg) => arg.startsWith('--rotate='))?.split('=')[1] ?? 0);
   const replyFrames = Number(process.argv.find((arg) => arg.startsWith('--reply-frames='))?.split('=')[1] ?? 0);
+  const seedArg = process.argv.find((arg) => arg.startsWith('--seed='));
   const scenario = process.argv.find((arg) => arg.startsWith('--scenario='))?.split('=')[1] ?? 't1-t2';
   if (scenario !== 't1-t2' && scenario !== 't1' && scenario !== 'ir2') throw new Error(`unknown scenario: ${scenario}`);
   console.log(JSON.stringify(await runDebrisBenchmark({
-    scenario, rotate, replyFrames, browser: process.argv.includes('--browser'), settle: process.argv.includes('--settle'),
+    scenario, rotate, replyFrames, seed: seedArg === undefined ? undefined : Number(seedArg.slice('--seed='.length)),
+    browser: process.argv.includes('--browser'), settle: process.argv.includes('--settle'),
   }), null, 2));
 }
