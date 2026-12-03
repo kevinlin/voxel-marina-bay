@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { LEVELS } from '../../src/config';
 import { buildSkirt } from '../../src/render/ground';
 import { pointInPolygons } from '../../src/world/ground';
 import type { GroundData, Polygon, Vec2 } from '../../src/types';
@@ -24,15 +25,22 @@ function triNormal(p: Float32Array, t: number): [number, number, number] {
 
 describe('buildSkirt', () => {
   it('builds two triangles per ring edge spanning bottom..top', () => {
-    const { positions } = buildSkirt(ground([{ outer: square(0, 0, 10, 10), holes: [] }]), 2, -6);
+    const { positions } = buildSkirt(ground([{ outer: square(0, 0, 10, 10), holes: [] }]), LEVELS.land, LEVELS.bayFloor);
     expect(positions.length / 9).toBe(8); // 4 edges x 2 triangles
     const ys = new Set<number>();
     for (let i = 1; i < positions.length; i += 3) ys.add(positions[i]);
-    expect([...ys].sort((a, b) => a - b)).toEqual([-6, 2]);
+    expect([...ys].sort((a, b) => a - b)).toEqual([LEVELS.bayFloor, LEVELS.land]);
+  });
+
+  it('starts at the top it is given, so a wall can stand under the raised pavement', () => {
+    const { positions } = buildSkirt(ground([{ outer: square(0, 0, 10, 10), holes: [] }]), LEVELS.pavement, LEVELS.bayFloor);
+    const ys = new Set<number>();
+    for (let i = 1; i < positions.length; i += 3) ys.add(positions[i]);
+    expect([...ys].sort((a, b) => a - b)).toEqual([LEVELS.bayFloor, Math.fround(LEVELS.pavement)]);
   });
 
   it('faces away from the land on an outer ring', () => {
-    const { positions, normals } = buildSkirt(ground([{ outer: square(0, 0, 10, 10), holes: [] }]), 2, -6);
+    const { positions, normals } = buildSkirt(ground([{ outer: square(0, 0, 10, 10), holes: [] }]), LEVELS.land, LEVELS.bayFloor);
     for (let t = 0; t < positions.length / 9; t++) {
       const n = triNormal(positions, t);
       // vertex normal agrees with the winding
@@ -48,7 +56,7 @@ describe('buildSkirt', () => {
 
   it('faces into the hole (toward the water) on a hole ring', () => {
     const hole = square(4, 4, 6, 6).reverse(); // holes are negative rings
-    const { positions } = buildSkirt(ground([{ outer: square(0, 0, 10, 10), holes: [hole] }]), 2, -6);
+    const { positions } = buildSkirt(ground([{ outer: square(0, 0, 10, 10), holes: [hole] }]), LEVELS.land, LEVELS.bayFloor);
     const edgesOfHole = 4;
     let checked = 0;
     for (let t = 0; t < positions.length / 9; t++) {
@@ -65,7 +73,7 @@ describe('buildSkirt', () => {
 
   it('on the real ground.json every skirt wall faces water, never land', () => {
     const g = JSON.parse(readFileSync('public/data/ground.json', 'utf8')) as GroundData;
-    const { positions } = buildSkirt(g, 2, -6);
+    const { positions } = buildSkirt(g, LEVELS.land, LEVELS.bayFloor);
     expect(positions.length / 9).toBeGreaterThan(100);
     let bad = 0;
     for (let t = 0; t < positions.length / 9; t += 2) {

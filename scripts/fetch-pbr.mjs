@@ -1,4 +1,4 @@
-// Downloads the CC0 ambientCG 1K-JPG sets named in scripts/texture-sources.json into data/tex-src/pbr/<id>/.
+// Downloads the CC0 ambientCG 1K-JPG sets named in scripts/texture-sources.json (`scanned` and the street `ground` map) into data/tex-src/pbr/<id>/.
 // Existing folders are skipped. Needs network and the `unzip` command.
 // Usage: npm run fetch-pbr
 import { execFileSync } from 'node:child_process';
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const sources = JSON.parse(readFileSync(resolve(root, 'scripts/texture-sources.json'), 'utf8'));
-const ids = [...new Set(Object.values(sources.scanned))];
+const ids = [...new Set([...Object.values(sources.scanned), ...Object.values(sources.ground ?? {})])];
 
 for (const id of ids) {
   const dir = resolve(root, 'data/tex-src/pbr', id);
