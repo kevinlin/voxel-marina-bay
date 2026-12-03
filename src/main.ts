@@ -15,13 +15,14 @@ import { mbsTowerFootprints } from './game/tools';
 import { BackdropTiles } from './render/backdrop-tiles';
 import { ChunkMeshes } from './render/chunks';
 import { buildGround } from './render/ground';
+import { loadGroundTextures } from './render/streets';
 import { createScene } from './render/scene';
 import { createVoxelMaterial, setVoxelTextures } from './render/voxel-material';
 import { loadVoxelTextures } from './render/voxel-textures';
 import { Debris } from './sim/debris';
 import { SimClient } from './sim/client';
 import { StaticColliders } from './sim/static-colliders';
-import type { Footprint, GroundData, TextureStatus, Vec3 } from './types';
+import type { Footprint, GroundData, StreetsData, TextureStatus, Vec3 } from './types';
 import { createControlsPanel } from './ui/controls';
 import { createHud } from './ui/hud';
 import { createStartScreen } from './ui/start-screen';
@@ -38,6 +39,7 @@ const textureMode = requestedMode === 'off' || requestedMode === 'flat' || reque
 const neutral = params.get('neutral') === '1';
 const textureStatus: Omit<TextureStatus, 'gpuTextures'> = {
   state: textureMode === 'off' ? 'off' : 'loading', layers: 0, boundMaterials: 0, framesSinceBound: 0,
+  ground: textureMode === 'off' ? 'missing' : 'loading',
 };
 let gpuTextures = () => 0;
 
@@ -123,9 +125,19 @@ async function main() {
   }
 
   // ---- data (Rapier's wasm initialises meanwhile) ----
-  const [ground, footprints] = await Promise.all([
+  const ok = (r: Response) => { if (!r.ok) throw new Error(`${r.url}: HTTP ${r.status}`); return r; };
+  // the street layer is optional: without it the ground falls back to flat land
+  const streetsLoad = Promise.all([
+    fetch(`${base}data/streets.json`).then(ok).then((r) => r.json() as Promise<StreetsData>),
+    fetch(`${base}data/streets.bin`).then(ok).then((r) => r.arrayBuffer()),
+  ]).then(([data, buf]) => ({ data, bin: new Float32Array(buf) }), (error: unknown) => {
+    console.warn('[marina] street data unavailable, flat ground', error);
+    return undefined;
+  });
+  const [ground, footprints, streets] = await Promise.all([
     fetch(`${base}data/ground.json`).then((r) => r.json() as Promise<GroundData>),
     fetch(`${base}data/buildings.json`).then((r) => r.json() as Promise<Footprint[]>),
+    streetsLoad,
     RAPIER.init(),
   ]);
   const tFetched = performance.now();
@@ -208,8 +220,16 @@ async function main() {
       tZone = performance.now();
     });
 
-  kit.attachGround(buildGround(ground));
+  const groundLayer = buildGround(ground, streets);
+  kit.attachGround(groundLayer);
   const tGround = performance.now();
+  if (textureMode !== 'off') {
+    // street textures stream in after ready; flat colours until then
+    void loadGroundTextures(base).then((tex) => {
+      groundLayer.setGroundTextures(tex);
+      textureStatus.ground = groundLayer.groundTextureState;
+    });
+  }
 
   // ---- player, start screen ----
   const player = new Player(
