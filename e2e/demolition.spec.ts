@@ -28,8 +28,8 @@ import { assertWindowIsReal, attachFrames, measureRecordedWindow, measureWindow,
 
 // Executable counterpart of e2e/features/demolition.feature. Scenario IDs are in each title and tag; step titles repeat
 // the Gherkin step text. Launch scaffolding, waits and the hook wrapper live in playwright.config.ts and e2e/support/.
-// Everything goes through window.__marina, except MB-12 (the controls panel is DOM) and MB-14 (real keyboard input). Collapse scenarios use advance() (correctness, no timing); only MB-08, MB-09 and MB-15 look
-// at real frames (MB-15 also uses advance(), after its real-time window).
+// Everything goes through window.__marina, except MB-12 (the controls panel is DOM) and MB-14 (real keyboard input). Collapse scenarios use advance() (correctness, no timing); only MB-08, MB-09, MB-15 and MB-17
+// look at real frames (MB-15 and MB-17 also use advance(), after their real-time window).
 
 const BACKGROUND = 'Given a fresh page load of the production build in headed Chrome';
 const READY = 'Given the game is ready';
@@ -83,6 +83,17 @@ const QUIET_S = 5;
 
 /** MB-16: the meteor takes 3 s to fall and the worker builds a tower first; the cap is generous (like TOOL_MAX_S). */
 const FIRST_HIT_MAX_S = 15;
+
+/** MB-17: charges in the ring round the IR2 tower's base. 24 is the hook's maximum of live charges and what tests/sim/ir2-fall.test.ts cuts with. */
+const IR2_CHARGES = 24;
+/** MB-17: the intact tower stands at 245 m; the page is not showing the finished IR2 below this height, m. */
+const IR2_STANDS_M = 240;
+/** MB-17: at the end of the real-time window the crown must be at least this far below its height before the detonation, m: the fall is under way. */
+const IR2_CROWN_DROP_M = 30;
+/** MB-17: simulated time advanced after the window, s, and what must be true after it: the highest standing voxel in the tower's outline and the crown's highest point, m. */
+const IR2_FALL_S = 20;
+const IR2_STANDING_TOP_MAX_M = 100;
+const IR2_CROWN_TOP_MAX_M = 60;
 
 /** MB-12: how a CONTROLS row names the arrow keys ("W A S D / arrows", or the glyphs) and the C key ("C / left Ctrl"). */
 const ARROW_KEYS = /arrow|[↑↓←→]/i;
@@ -840,5 +851,69 @@ test('MB-16 A meteor on MBFC Tower 2 breaks that tower and nothing else', { tag:
   });
   await test.step(`And ${ESPLANADE_ITEM} is not activated`, () => {
     expect(active, 'activated()').not.toContain(ESPLANADE_ITEM);
+  });
+});
+
+test("MB-17 A ring of charges through the IR2 tower's base brings it down and holds the frame budget", { tag: ['@MB-17', '@timing'] }, async ({ game, browser }, testInfo) => {
+  const thresholds = { p50Ms: 33.3, p95Ms: 50, maxMs: 250 };
+  await test.step(BACKGROUND, () => game.open());
+  await test.step(READY, () => game.whenReady());
+  const entered = await test.step('And the player has clicked "Click to play"', () => game.enterGame());
+  testInfo.annotations.push({ type: 'entered-game', description: String(entered) });
+  await test.step('And the game has idled for 2 s', () => game.page.waitForTimeout(2_000));
+  const texturesAtStart = await test.step('And the textures are bound and at least 60 frames have been drawn with them', () => texturesWarm(game));
+  const before = await test.step('And IR2 stands: ir2StandingTop() is at least 240 m, and ir2CrownTop() is recorded', async () => {
+    const standing = await game.ir2StandingTop();
+    expect(standing, 'ir2StandingTop() before the cut').toBeGreaterThanOrEqual(IR2_STANDS_M);
+    return { standing, crown: await game.ir2CrownTop() };
+  });
+  await test.step(
+    `And a ring of ${IR2_CHARGES} charges is placed round the base of IR2 with ir2Ring(${IR2_CHARGES}) and every placeCharge returns true (the setup fails otherwise)`,
+    async () => {
+      const ring = await game.ir2Ring(IR2_CHARGES);
+      expect(ring, `ir2Ring(${IR2_CHARGES}) points`).toHaveLength(IR2_CHARGES);
+      await game.placeChargesAllAccepted(ring, `the ${IR2_CHARGES} charges of the IR2 ring`);
+    },
+  );
+
+  const sample = await test.step('When the charges are detonated and real frames are recorded for 10 s', () =>
+    game.sampleFrames({ durationMs: WINDOW_MS, detonate: true, ir2CrownTop: true }));
+  const measured = measureWindow(sample, WINDOW_MS);
+  await test.step('And the machine and the Chrome version are recorded in the test output', () =>
+    recordTiming(testInfo, game.page, browser, 'MB-17', thresholds, measured, {
+      enteredGame: entered,
+      texturesAtStart,
+      ir2Before: before,
+      ir2CrownTopAtWindowEnd: sample.ir2CrownTop,
+    }));
+
+  await test.step("Then the frame window is real: frameTimes() holds the frames the browser delivered and its deltas add up to the window length", () => {
+    assertWindowIsReal(measured);
+  });
+  const { p50, p95, max } = measured.summary;
+  await test.step('And p50 of the window is at most 33.3 ms', () => {
+    expect(p50, 'p50 frame time, ms').toBeLessThanOrEqual(thresholds.p50Ms);
+  });
+  await test.step('And p95 of the window is at most 50 ms', () => {
+    expect(p95, 'p95 frame time, ms').toBeLessThanOrEqual(thresholds.p95Ms);
+  });
+  await test.step('And max of the window is at most 250 ms', () => {
+    expect(max, 'max frame time, ms').toBeLessThanOrEqual(thresholds.maxMs);
+  });
+  await test.step('And ir2CrownTop(), read at the end of the window before any advance(), is at least 30 m below its value before the detonation', () => {
+    const end = sample.ir2CrownTop;
+    expect(end, 'ir2CrownTop() read in the page at the end of the window').toBeDefined();
+    expect(
+      before.crown - end!,
+      `ir2CrownTop() fell from ${before.crown} m to ${end} m in ${WINDOW_MS} ms of real time`,
+    ).toBeGreaterThanOrEqual(IR2_CROWN_DROP_M);
+  });
+
+  await test.step(`When the simulation advances ${IR2_FALL_S} s`, () => game.advance(IR2_FALL_S));
+  await test.step(`Then ir2StandingTop() is at most ${IR2_STANDING_TOP_MAX_M} m`, async () => {
+    expect(await game.ir2StandingTop(), `ir2StandingTop() after ${IR2_FALL_S} s more`).toBeLessThanOrEqual(IR2_STANDING_TOP_MAX_M);
+  });
+  await test.step(`And ir2CrownTop() is at most ${IR2_CROWN_TOP_MAX_M} m`, async () => {
+    expect(await game.ir2CrownTop(), `ir2CrownTop() after ${IR2_FALL_S} s more`).toBeLessThanOrEqual(IR2_CROWN_TOP_MAX_M);
   });
 });

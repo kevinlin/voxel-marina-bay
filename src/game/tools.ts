@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { LEVELS } from '../config';
 import { project } from '../geo/project';
+import { IR2 } from '../landmarks/ir2';
 import { mbs } from '../landmarks/mbs';
 import type { CarveShape, Footprint, MarinaTestHook, Tower, ToolId, Vec2, Vec3 } from '../types';
 import { M, MATERIALS } from '../voxel/materials';
@@ -670,6 +671,15 @@ export class Tools {
     }
   }
 
+  /** `count` charge sites round the IR2 tower's base: on its outline, 4 m above land, with outward normals. */
+  ir2Ring(count: number): RingPoint[] {
+    try {
+      return outlineRing(this.sim.mirror, IR2.towerOutline, count, this.opts.charge);
+    } catch (e) {
+      throw new Error(`ir2Ring(${count}): ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   /** Clears charges and rockets in flight (the R key). Counters and lastHit are kept. */
   reset(): void {
     for (const c of this.placed) c.mesh?.removeFromParent();
@@ -962,7 +972,7 @@ export class Tools {
 
 // ---- hook part -----------------------------------------------------------------------------------------------------
 
-export type ToolsHookPart = Pick<MarinaTestHook, 'placeCharge' | 'detonate' | 'fireRocket' | 'legRing' | 'lastHit'> & {
+export type ToolsHookPart = Pick<MarinaTestHook, 'placeCharge' | 'detonate' | 'fireRocket' | 'legRing' | 'ir2Ring' | 'lastHit'> & {
   /** Rocket impacts plus charge blasts, for `stats().explosions`. */
   explosions(): number;
 };
@@ -978,6 +988,7 @@ export function toolsHookPart(tools: Tools | ToolsOptions): ToolsHookPart {
     detonate: () => { void t.detonate(); },
     fireRocket: (from, dir) => { t.fireRocket(from, dir); },
     legRing: (tower, leg, count) => t.legRing(tower, leg, count),
+    ir2Ring: (count) => t.ir2Ring(count),
     lastHit: () => t.lastHit(),
     explosions: () => t.explosions(),
   };

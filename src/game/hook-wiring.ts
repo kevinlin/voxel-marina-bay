@@ -1,6 +1,8 @@
 import { LANDMARK_Y } from '../config';
 import type { Audio, SfxName } from '../audio/audio';
+import type { Mesh } from 'three';
 import { project } from '../geo/project';
+import { IR2 } from '../landmarks/ir2';
 import { Tools, toolsHookPart, type ExplosionEvent, type ToolEvent, type ToolSim, type ToolsOptions } from './tools';
 import type { Particles } from '../fx/particles';
 import { debrisHookPart, type Debris } from '../sim/debris';
@@ -8,9 +10,10 @@ import type { CarvedReply, SimClient, Stale } from '../sim/client';
 import type { StaticColliders } from '../sim/static-colliders';
 import type { Hud } from '../ui/hud';
 import type { BackdropItemId, CarveShape, ChunkUpdate, Island, Landmark, MarinaTestHook, ToolId, Vec3 } from '../types';
-import { SparseGrid } from '../voxel/grid';
+import { CHUNK, SparseGrid } from '../voxel/grid';
 import { MATERIALS } from '../voxel/materials';
 import { VoxelWriter } from '../voxel/writer';
+import { pointInRing, rectOf, type Rect } from '../world/ground';
 import type { Activator } from './activation';
 import { createHook } from './hook';
 import type { GameLoop } from './loop';
@@ -424,6 +427,125 @@ export function createReadiness(now: () => number = () => performance.now()): Re
   };
 }
 
+// ---- IR2: standing top and crown --------------------------------------------------------------------------------------
+
+/**
+ * Height (m) of the Skyloop's underside, where the crown starts: `LOWER_HULL` in landmarks/ir2.ts (land + 55 floors of
+ * 4 m). A test builds IR2 and checks that the hulls past the wing ends start here.
+ */
+export const IR2_CROWN_Y = 222;
+
+/** IR2's plot in plan, grown 1 m. Debris whose cells were never inside it is not IR2's, however high it reaches. */
+const IR2_PLOT: Rect = (() => {
+  const { x0, z0, x1, z1 } = rectOf(IR2.plot);
+  return { x0: x0 - 1, z0: z0 - 1, x1: x1 + 1, z1: z1 + 1 };
+})();
+const IR2_TOWER: Rect = rectOf(IR2.towerOutline);
+const inPlot = (x: number, z: number) => x >= IR2_PLOT.x0 && x <= IR2_PLOT.x1 && z >= IR2_PLOT.z0 && z <= IR2_PLOT.z1;
+
+/**
+ * Top face (m) of the highest standing voxel above `minY` whose centre lies over `rect` and passes `inside`, or
+ * -Infinity. Each chunk column is read from the top down, and a chunk that cannot beat the best so far is skipped.
+ */
+function standingTopOver(grid: SparseGrid, rect: Rect, inside: (x: number, z: number) => boolean, minY = -Infinity): number {
+  const vs = grid.voxelSize, [ox, oy, oz] = grid.origin;
+  const chunks = grid.dims.map((n) => Math.ceil(n / CHUNK));
+  const first = (v: number, o: number) => Math.max(0, Math.floor((v - o) / vs / CHUNK));
+  const last = (v: number, o: number, n: number) => Math.min(n - 1, Math.floor((v - o) / vs / CHUNK));
+  let top = -Infinity;
+  for (let cz = first(rect.z0, oz); cz <= last(rect.z1, oz, chunks[2]); cz++) {
+    for (let cx = first(rect.x0, ox); cx <= last(rect.x1, ox, chunks[0]); cx++) {
+      let columns: Uint8Array | undefined; // which of this chunk column's 32 x 32 cells pass `inside`
+      for (let cy = chunks[1] - 1; cy >= 0; cy--) {
+        if (oy + (cy + 1) * CHUNK * vs <= Math.max(top, minY)) break;
+        const chunk = grid.getChunk(cx, cy, cz);
+        if (!chunk) continue;
+        if (!columns) {
+          columns = new Uint8Array(CHUNK * CHUNK);
+          for (let c = 0; c < columns.length; c++) {
+            const x = ox + (cx * CHUNK + (c % CHUNK) + 0.5) * vs, z = oz + (cz * CHUNK + Math.floor(c / CHUNK) + 0.5) * vs;
+            columns[c] = inside(x, z) ? 1 : 0;
+          }
+        }
+        for (let c = 0; c < columns.length; c++) {
+          if (!columns[c]) continue;
+          const start = (c % CHUNK) + Math.floor(c / CHUNK) * CHUNK * CHUNK; // chunk data is x + y*32 + z*1024
+          for (let y = CHUNK - 1; y >= 0; y--) {
+            if (!chunk[start + y * CHUNK]) continue;
+            const height = oy + (cy * CHUNK + y + 1) * vs;
+            if (height > minY && height > top) top = height;
+            break;
+          }
+        }
+      }
+    }
+  }
+  return top;
+}
+
+/** Max y (m) of standing grid voxels inside IR2's tower outline (debris excluded); 0 when there are none. */
+export function ir2StandingTop(grid: SparseGrid): number {
+  const top = standingTopOver(grid, IR2_TOWER, (x, z) => pointInRing(IR2.towerOutline, x, z));
+  return Number.isFinite(top) ? top : 0;
+}
+
+/**
+ * The Skyloop's points on one debris mesh, in the mesh's own frame (x, y, z triples). A vertex belongs to the crown when
+ * its original position (`texPos`, which every fragment keeps through a fracture) is in IR2's plot at or above the
+ * crown's underside. A face that spans the underside also gives the point where its edge crosses it, because once the
+ * crown has tipped over that point, not any vertex, is its highest.
+ */
+function crownPoints(mesh: Mesh): Float32Array {
+  const { geometry } = mesh;
+  const position = geometry.getAttribute('position'), original = geometry.getAttribute('texPos');
+  const points: number[] = [];
+  for (let i = 0; i < position.count; i++) {
+    if (original.getY(i) >= IR2_CROWN_Y && inPlot(original.getX(i), original.getZ(i))) points.push(position.getX(i), position.getY(i), position.getZ(i));
+  }
+  const index = geometry.getIndex();
+  if (index) {
+    for (let i = 0; i + 2 < index.count; i += 3) {
+      for (let edge = 0; edge < 3; edge++) {
+        const a = index.getX(i + edge), b = index.getX(i + (edge + 1) % 3);
+        const ay = original.getY(a), by = original.getY(b);
+        if ((ay < IR2_CROWN_Y) === (by < IR2_CROWN_Y)) continue;
+        const t = (IR2_CROWN_Y - ay) / (by - ay);
+        const at = (get: (k: number) => number) => get(a) + t * (get(b) - get(a));
+        if (!inPlot(at((k) => original.getX(k)), at((k) => original.getZ(k)))) continue;
+        points.push(at((k) => position.getX(k)), at((k) => position.getY(k)), at((k) => position.getZ(k)));
+      }
+    }
+  }
+  return new Float32Array(points);
+}
+
+/**
+ * `ir2StandingTop` and `ir2CrownTop`. The crown top is the highest of the standing voxels at or above the Skyloop's
+ * underside and the Skyloop's points on every debris body (see crownPoints), wherever the bodies have gone; 0 when
+ * neither exists. Debris keeps its meshes in the scene it was built with and offers no way to list them, so the scene is
+ * read off the Debris itself.
+ */
+export function ir2HookPart(mirror: () => SparseGrid, debris: Debris): Pick<MarinaTestHook, 'ir2StandingTop' | 'ir2CrownTop'> {
+  const crowns = new WeakMap<Mesh, Float32Array>();
+  return {
+    ir2StandingTop: () => ir2StandingTop(mirror()),
+    ir2CrownTop: () => {
+      let top = standingTopOver(mirror(), IR2_PLOT, () => true, IR2_CROWN_Y);
+      for (const child of debris['scene'].children) {
+        const mesh = child as Mesh;
+        if (!mesh.isMesh || !mesh.geometry.getAttribute('texPos')) continue;
+        let points = crowns.get(mesh);
+        if (!points) crowns.set(mesh, points = crownPoints(mesh));
+        const m = mesh.matrix.elements;
+        for (let i = 0; i < points.length; i += 3) {
+          top = Math.max(top, m[1] * points[i] + m[5] * points[i + 1] + m[9] * points[i + 2] + m[13]);
+        }
+      }
+      return Number.isFinite(top) ? top : 0;
+    },
+  };
+}
+
 /**
  * `window.__marina`: exists from the start (so a test can await `ready` while the world loads), and `wire()` adds the
  * tool, debris and game parts once the game exists. Until then every other method throws "not wired".
@@ -450,6 +572,7 @@ export function createGameHook(readiness: Readiness, textures?: Pick<MarinaTestH
         toolsHookPart(game.tools),
         // stats: the game's counters plus the debris part's `bodies` and `impactCarves`
         debrisHookPart(game.debris, () => game.client.mirror, game.readStats),
+        ir2HookPart(() => game.client.mirror, game.debris),
         {
           advance: (seconds) => loop.advance(seconds),
           reset: () => game.reset(),

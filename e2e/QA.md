@@ -15,27 +15,28 @@ The gate is judged on the Apple M5 Pro in **headed Google Chrome** (stable), not
 - On mains power, Low Power Mode off, other heavy apps closed, screen awake.
 - The built-in display runs at 60 or 120 Hz. `frameTimes()` keeps 1,200 frames, which is a full 10 s window only up to about 120 Hz; above that the gate reports a coverage failure instead of a wrong number. (MB-15's 20 s collapse window does not use it: the page records every frame of that window itself.)
 - Chrome window in the foreground and not covered. A hidden or occluded tab stops animation frames; the automated gate fails such a run on purpose.
-- For timing scenarios (MB-08, MB-09, MB-15) do not touch the machine while a window runs (10 s; MB-15's collapse window is 20 s), and keep DevTools closed or undocked.
+- For timing scenarios (MB-08, MB-09, MB-15, MB-17) do not touch the machine while a window runs (10 s; MB-15's collapse window is 20 s), and keep DevTools closed or undocked.
 
 ## 2. Run the automated gate
 
 ```bash
 npm ci
 npm run e2e                                 # all scenarios; builds, serves on http://127.0.0.1:4173, opens headed Chrome
-npx playwright test --grep @MB-04b          # one scenario by ID (tags: @MB-01 ... @MB-16, @MB-04b, @timing)
-npx playwright test --grep @timing          # only the frame-time scenarios: MB-08, MB-09 and MB-15
+npx playwright test --grep @MB-04b          # one scenario by ID (tags: @MB-01 ... @MB-17, @MB-04b, @timing)
+npx playwright test --grep @timing          # only the frame-time scenarios: MB-08, MB-09, MB-15 and MB-17
+npx playwright test --grep @MB-17           # the IR2 tower: 24 charges round its base, real frames, then the fall checked with advance()
 npx playwright test --grep "@MB-1[0-4]"     # only the textures, tools and controls scenarios (MB-10 ... MB-14)
 npx playwright test --grep "@MB-06|@MB-1[5-6]"   # only the first-hit and responsiveness scenarios (MB-06, MB-15, MB-16)
 E2E_OUTPUT_DIR=/tmp/gate-full npm run e2e   # write results.json, report/ and test-results/ under this directory
-E2E_OUTPUT_DIR=/tmp/gate-repeat npx playwright test --repeat-each 3 --grep "@MB-06|@MB-1[0-6]"
+E2E_OUTPUT_DIR=/tmp/gate-repeat npx playwright test --repeat-each 3 --grep "@MB-06|@MB-1[0-7]"
 VITE_TEX_MODE=flat npx playwright test --grep "@MB-01|@MB-07|@MB-09"   # smoke build with in-memory neutral textures
 ```
 
 - The runner executes `npm run build && npm run preview` itself on port 4173 and never reuses an existing server. If the port is taken the run stops; free it first.
 - One worker, no retries, a Chrome window will open and close for each scenario. Do not use the machine meanwhile.
-- Results go under one output directory: `results.json`, `report/index.html` (`npx playwright show-report <dir>/report`) and `test-results/` (attachments, screenshots). It is `e2e/.artifacts` unless `E2E_OUTPUT_DIR` is set (a relative value is relative to where you run the command). Give each run its own directory, for example one for the full gate and one for the `--repeat-each 3` run, or the second run overwrites the first. Timing scenarios attach `MB-08-timing.json` / `MB-09-timing.json` with the percentiles, the OS/CPU/GPU as Chrome reports them (the GPU line names the Apple chip), the Chrome version and the texture status at the start of the window. MB-15 attaches `MB-15-collapse-timing.json` (the 20 s window's percentiles, when each step really ran, both roofs and `stats().awake` at its end), `MB-15-collapse-frames.json` (every frame delta of that window) and `MB-15-idle-timing.json` (the 10 s idle window, with the machine record, which is made only after that window so no extra WebGL context is alive during it).
+- Results go under one output directory: `results.json`, `report/index.html` (`npx playwright show-report <dir>/report`) and `test-results/` (attachments, screenshots). It is `e2e/.artifacts` unless `E2E_OUTPUT_DIR` is set (a relative value is relative to where you run the command). Give each run its own directory, for example one for the full gate and one for the `--repeat-each 3` run, or the second run overwrites the first. Timing scenarios attach `MB-08-timing.json` / `MB-09-timing.json` with the percentiles, the OS/CPU/GPU as Chrome reports them (the GPU line names the Apple chip), the Chrome version and the texture status at the start of the window. MB-15 attaches `MB-15-collapse-timing.json` (the 20 s window's percentiles, when each step really ran, both roofs and `stats().awake` at its end), `MB-15-collapse-frames.json` (every frame delta of that window) and `MB-15-idle-timing.json` (the 10 s idle window, with the machine record, which is made only after that window so no extra WebGL context is alive during it). MB-17 attaches `MB-17-timing.json` (as MB-08's, plus `ir2Before`, the standing top and crown top read before the detonation, and `ir2CrownTopAtWindowEnd`).
 - The default build uses the real textures (`VITE_TEX_MODE` unset means `on`). A build made with `VITE_TEX_MODE=flat` binds in-memory neutral textures through the same upload path: fine for a smoke run, but only a run on the default build proves the shipped texture files (MB-13 and the textured MB-08/MB-09).
-- Pass means all seventeen IDs green, none skipped: MB-01 ... MB-09 including MB-04b, and MB-10 ... MB-16. With `--repeat-each 3 --grep "@MB-06|@MB-1[0-6]"` that is 8 scenarios and 24 executions, all passed.
+- Pass means all eighteen IDs green, none skipped: MB-01 ... MB-09 including MB-04b, and MB-10 ... MB-17. With `--repeat-each 3 --grep "@MB-06|@MB-1[0-7]"` that is 9 scenarios and 27 executions, all passed.
 
 ## 3. Manual procedure
 
@@ -67,6 +68,7 @@ In-game controls: `1` to `6` pick a tool from the belt (rocket, cutting charge, 
 | MB-14 | Reload, click to play. Press `3`, `4`, `Q`, `6`, watching the belt. Manual only (the automated gate cannot hold pointer lock on macOS): stand about 10 m from the foot of the west leg of T1 looking at the ground there, press `3`, scroll the wheel down one step (the belt moves to the air strike), press `Q` (back to the satchel), left click and wait about 6 s. | Automated part: `tool()` is satchel, airstrike, satchel, meteor after each key. Manual part: the belt follows the wheel; the satchel flies to the ground, sticks and goes off 3.5 s later; `stats().destroyed` rose. |
 | MB-15 | Reload, click to play, idle 2 s, wait until `__marina.textures()` shows `state: 'bound'` and `framesSinceBound >= 60`, close DevTools or undock it. Run snippet M: it places the 16 T1 charges, detonates, 2 s later places the 16 T2 charges and detonates them, records every frame for 20 s and prints. Then run snippet M2: it advances until the debris sleeps, checks that no impact carve lands in 5 s more, and prints 10 s of idle frames. Nothing but the snippets: no clicks, no `advance()` before the first print. | All 32 `placeCharge` calls returned `true` (snippet M prints it). After the 20 s: both `roofTop`s are below 100 m, read before any `advance()`; `p50 <= 33.3 ms` and `max <= 250 ms` over the whole window. After M2: `stats().awake === 0` within 60 s of simulation, `impactCarves` unchanged over the 5 s more, then idle `p50 <= 16.9 ms` and `p95 <= 20 ms`. On screen both towers come down in real time without the game freezing, and once they have settled it feels like it did at the start. |
 | MB-16 | Reload. Run snippet N: it calls the meteor straight down onto the centroid of MBFC Tower 2 (way/116905042, 245 m, centroid at x -763, z 443) from 400 m, waits for the fall and the rebuild, and reads the results. Or fly above Tower 2 and call the meteor (`6`) on its roof. | `lastHit().item === 'landmark:mbfc-t2'` and `activated()` contains it; the cell at `lastHit().p + 0.25 × (0, -1, 0)` reads 0; the facade control cell, 30 m above land at the outline's first vertex, reads non-zero (the tower stands); `landmark:marina-bay-residences` (Marina Bay Residences, about 150 m away) and `landmark:esplanade` are not in `activated()`. On screen the roof of Tower 2 has a crater and the tower stands; its neighbours are untouched. |
+| MB-17 | Reload, click to play, idle 2 s, wait until `__marina.textures()` shows `state: 'bound'` and `framesSinceBound >= 60`, close DevTools or undock it. Check `__marina.ir2StandingTop() >= 240` (the finished tower, 245 m). Run snippet O: it reads the crown, places the 24 charges of `ir2Ring(24)` round the tower's base, detonates, and prints after 10 s. Then run snippet O2: it advances 20 s and prints. Nothing but the snippets: no clicks, no `advance()` before the first print. | All 24 `placeCharge` calls returned `true` (snippet O prints it). After the 10 s: `p50 <= 33.3 ms`, `p95 <= 50 ms`, `max <= 250 ms`, and `ir2CrownTop()`, read before any `advance()`, is at least 30 m below its value before the detonation (snippet O prints the drop). After O2: `ir2StandingTop() <= 100` and `ir2CrownTop() <= 60`. On screen the IR2 tower, Skyloop on top, comes down in real time without the game freezing; the crown falls with it rather than hanging in the air. |
 
 Snippets (paste into the console; `h` is the hook; every snippet uses names of its own, so they can all be pasted into one console session). `ring(t)` places 8 charges on each leg of a tower:
 
@@ -183,6 +185,14 @@ await h.advance(2);
 const nHit = h.lastHit(), nAct = h.activated();
 [n0, nHit.item, nAct, h.voxelAt([nHit.p[0], nHit.p[1] - 0.25, nHit.p[2]]), h.voxelAt(nJ.facade), nAct.includes('landmark:marina-bay-residences'), nAct.includes('landmark:esplanade')]
 // [], 'landmark:mbfc-t2', ['landmark:mbfc-t2'], 0, a material id above 0, false, false
+
+// O  MB-17: reload, click to play, idle 2 s, textures bound. Run it once, touch nothing for 10 s, read the printed line.
+const standO = h.ir2StandingTop(), crownO = h.ir2CrownTop(), placedO = h.ir2Ring(24).map(c => h.placeCharge(c.p, c.n));   // standO >= 240; every answer must be true
+h.detonate();
+setTimeout(() => { const crownEndO = h.ir2CrownTop(); console.log('MB-17', { allPlaced: placedO.length === 24 && placedO.every(Boolean), standingBefore: standO, crownBefore: crownO, crownDrop: crownO - crownEndO, ...win() }, navigator.userAgent); }, 10000);   // allPlaced true, crownDrop >= 30, p50 <= 33.3, p95 <= 50, max <= 250
+
+// O2  MB-17, after the line above:
+await h.advance(20); [h.ir2StandingTop(), h.ir2CrownTop()]   // at most 100, at most 60
 ```
 
 Percentiles are nearest-rank: sort the frame times ascending; p50 is the value at position `ceil(0.50 * n)`, p95 at `ceil(0.95 * n)`.
@@ -201,24 +211,25 @@ Fill in once per run, for the timing scenarios especially.
 | MB-09 p50 / p95 (ms) | |
 | MB-15 collapse window p50 / max (ms), roofTop('T1') / roofTop('T2') (m) | |
 | MB-15 idle window p50 / p95 (ms) | |
+| MB-17 p50 / p95 / max (ms), crown drop in the window (m), ir2StandingTop() / ir2CrownTop() after 20 s more (m) | |
 | MB-13 ms after navigation start when `textures().state` became `'bound'` | |
 
-| ID | MB-01 | MB-02 | MB-03 | MB-04 | MB-04b | MB-05 | MB-06 | MB-07 | MB-08 | MB-09 | MB-10 | MB-11 | MB-12 | MB-13 | MB-14 | MB-15 | MB-16 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Pass / fail | | | | | | | | | | | | | | | | | |
+| ID | MB-01 | MB-02 | MB-03 | MB-04 | MB-04b | MB-05 | MB-06 | MB-07 | MB-08 | MB-09 | MB-10 | MB-11 | MB-12 | MB-13 | MB-14 | MB-15 | MB-16 | MB-17 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Pass / fail | | | | | | | | | | | | | | | | | | |
 
 A failure is a product finding. Do not change thresholds, scenario text or scenario IDs to make a run pass; report the observed numbers.
 
 ## 5. If something looks wrong
 
 - `MB-01` fails on a console error that is a 404: a missing asset or `favicon.ico`. It is a real error, fix the asset.
-- `MB-08`/`MB-09`/`MB-15` fail with "no animation frames" or "deltas add up" (MB-15's own window: "no animation frame within 5000 ms"): the Chrome window was hidden, minimised or covered. Bring it forward and rerun.
-- `MB-15` fails with "setup failed: placeCharge returned false": the hook turned a charge down (24 live, or bad arguments). That is a setup failure, not a frame-time result; the window is cut short when the T2 batch is refused and `MB-15-collapse-timing.json` says which placement failed.
+- `MB-08`/`MB-09`/`MB-15`/`MB-17` fail with "no animation frames" or "deltas add up" (MB-15's own window: "no animation frame within 5000 ms"): the Chrome window was hidden, minimised or covered. Bring it forward and rerun.
+- `MB-17` fails with "setup failed: placeCharge returned false", or `MB-15` does: the hook turned a charge down (24 live, or bad arguments). That is a setup failure, not a frame-time result; the window is cut short when the T2 batch is refused and `MB-15-collapse-timing.json` says which placement failed.
 - `MB-06` or `MB-16` fails at "the voxel the re-cast hit ... is now 0" with `activated()` not containing the item: the hit never activated the item (the first-hit lifecycle did not run), so the cell was air for the wrong reason. Look at the `lastHit()` the message prints.
 - `MB-08`/`MB-09`/`MB-13` fail with "textures() ... state" `'failed'` or a wait that ran out: the texture files under `public/tex/` did not load or decode (look at the Network tab and the console warning), or textures were switched off (`?tex=off` in the URL). A timed run on textures that are not bound is not a result.
 - `MB-12`/`MB-14` fail with "document.pointerLockElement did not become the canvas": the browser refused pointer lock (the message includes what the start screen says). Keep the Chrome window focused and in front, and do not click elsewhere while the run is going.
 - `MB-14` fails at the wheel step with another tool than the air strike: the page received a wheel delta that the belt turned into more or fewer than one step. The test attaches `wheel-events-the-page-saw` with the deltas it got; compare them with the 50 px per step in the plan before blaming the game.
 - `MB-13` fails with "the 404 route answered at least one request": the loader never asked for anything under `/tex/`, or Playwright's route cannot see its requests (for example from a worker); the "failed" state could not have come from the 404.
-- `MB-08`/`MB-09` fail with "lost the oldest ... frames": the display runs above ~120 Hz. Set it to 120 Hz or lower.
+- `MB-08`/`MB-09`/`MB-17` fail with "lost the oldest ... frames": the display runs above ~120 Hz. Set it to 120 Hz or lower.
 - The webServer will not start: something already listens on port 4173 (`lsof -nP -iTCP:4173 -sTCP:LISTEN`).
 - Collapse scenarios are slow because `advance()` runs fixed 1/60 s steps and waits for the worker: minutes are normal, the per-test timeout is 15 minutes.
