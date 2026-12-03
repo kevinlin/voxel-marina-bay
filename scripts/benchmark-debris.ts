@@ -151,7 +151,7 @@ export async function runDebrisBenchmark({
       stepMs: distribution(samples),
       frameMs: browser ? distribution(frameSamples) : undefined,
       peak: { bodies: peakBodies, awake: peakAwake },
-      end: { bodies: debris.count(), awake: debris.awakeCount() },
+      end: { bodies: debris.count(), awake: debris.awakeCount(), belowLand: debris.belowLandCount() },
       roofs: { T1: debris.roofTop('T1'), T2: debris.roofTop('T2') },
       impactCarves: debris.impactCarves(),
     };
@@ -163,6 +163,7 @@ export async function runDebrisBenchmark({
       steps += checkEvery;
     }
     const awake = debris.awakeCount();
+    const belowLand = debris.belowLandCount();
     const stuck: object[] = [];
     if (awake) world.forEachRigidBody((body) => {
       if (body.isDynamic() && !body.isSleeping()) stuck.push({
@@ -175,6 +176,7 @@ export async function runDebrisBenchmark({
     return { window, settling: {
       extraSeconds: steps * STEP,
       awake,
+      belowLand,
       awakeAfterQuietWindow: debris.awakeCount(),
       impactCarvesDuringQuietWindow: debris.impactCarves() - carves,
       stuck,

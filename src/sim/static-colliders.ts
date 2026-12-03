@@ -18,6 +18,12 @@ export const DEBRIS_FLOOR_GROUPS = (8 << 16) | 16;
 const BAY_FLOOR_GROUPS = (16 << 16) | 8;
 
 const chunkCells = new WeakMap<RAPIER.Collider, { data: Uint8Array; origin: Vec3; voxelSize: number }>();
+const landChecks = new WeakMap<RAPIER.World, (x: number, z: number) => boolean>();
+
+/** Tests the same triangulated footprint as the land collider, including shoreline holes. */
+export function isLandAt(world: RAPIER.World, x: number, z: number): boolean {
+  return landChecks.get(world)?.(x, z) ?? false;
+}
 
 /** Strength of the contacted voxel and the occupied face area around it. */
 export function chunkSupport(collider: RAPIER.Collider, p: RAPIER.Vector, inward: RAPIER.Vector) {
@@ -119,6 +125,7 @@ export class StaticColliders {
     for (const collider of this.terrain) this.world.removeCollider(collider, true);
     this.chunks.clear();
     this.terrain.length = 0;
+    landChecks.delete(this.world);
   }
 
   private addTerrain(): void {
@@ -131,7 +138,14 @@ export class StaticColliders {
         indices[i] = i;
       }
       const flags = TriMeshFlags.MERGE_DUPLICATE_VERTICES | TriMeshFlags.FIX_INTERNAL_EDGES;
-      this.terrain.push(this.world.createCollider(ColliderDesc.trimesh(vertices, indices, flags).setCollisionGroups(STATIC_GROUPS)));
+      const land = this.world.createCollider(ColliderDesc.trimesh(vertices, indices, flags).setCollisionGroups(STATIC_GROUPS));
+      this.terrain.push(land);
+      const ray = new this.rapier.Ray({ x: 0, y: LEVELS.land + 1, z: 0 }, { x: 0, y: -1, z: 0 });
+      landChecks.set(this.world, (x, z) => {
+        ray.origin.x = x;
+        ray.origin.z = z;
+        return land.castRay(ray, 2, false) >= 0;
+      });
     }
     // A half-space gives CCD a plane test even when a large hull is already touching the floor.
     const floor = new ColliderDesc(new this.rapier.HalfSpace({ x: 0, y: 1, z: 0 }))
