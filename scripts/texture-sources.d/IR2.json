@@ -35,6 +35,18 @@
       "refs": "ir2/skyloop",
       "span": 5,
       "description": "Tileable overhead shallow turquoise infinity-pool water with fine low-contrast ripples. No people, railings, pool edges or reflected skyline."
+    },
+    "ir2-arena-roof": {
+      "surface": "ir2-arena-roof",
+      "refs": "ir2/arena",
+      "span": 6,
+      "description": "Tileable champagne-silver standing-seam metal roof panels seen from straight above. Narrow raised ribs run in parallel about 3 m apart, with fine panel joints and a soft satin sheen. No horizon, sky reflections, plants, vents or shadows."
+    },
+    "ir2-arena-wall": {
+      "surface": "ir2-arena-wall",
+      "refs": "ir2/arena",
+      "span": 6,
+      "description": "Tileable pale silver-grey blue-tinted aluminium wall cladding with large flush rectangular panels and fine shadow gaps, straight on, even light. No windows, signage, people, reflections or scenery."
     }
   }
 }

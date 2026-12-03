@@ -14,7 +14,7 @@ import { ZONE_LANDMARKS } from '../../src/world/registry';
 const BASELINE: Record<string, { cells: number; hash: number }> = {
   'lv-maison': { cells: 43212, hash: 2210364141 },
   helix: { cells: 30068, hash: 1596732283 },
-  ir2: { cells: 733887, hash: 1557149565 }, // Provisional I1 baseline.
+  ir2: { cells: 1246873, hash: 4040043383 }, // Provisional I2 baseline (tower, Skyloop, arena, podium).
   artscience: { cells: 376117, hash: 1131086154 },
   mbs: { cells: 2936487, hash: 3204409841 },
 };
