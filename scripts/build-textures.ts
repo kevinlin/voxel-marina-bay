@@ -1,6 +1,8 @@
 // Builds the voxel texture arrays the renderer samples. XX is the index in the corresponding manifest v2 array:
 //   public/tex/voxel/albedo-XX.webp, public/tex/voxel/normal-XX.webp (1024 x 1024)
 //   public/tex/voxel/logo-XX.webp (2048 x 512, transparent padding)
+// and the street ground sets (the `ground` map in scripts/texture-sources.json, rendered by src/render/streets.ts):
+//   public/tex/ground/<name>-albedo.webp (sRGB colour, lossy), public/tex/ground/<name>-normal.webp (OpenGL normal, near-lossless), 1K
 // Byte contract (docs/specs/plan_textures-weapons-help.md, "Frozen contracts > Texture data"):
 //   albedo RGB   detail: b / 128 = per-channel detail factor, neutral 128; absolute: sRGB albedo
 //   albedo A     255; zero marks an unavailable absolute swatch
@@ -10,7 +12,7 @@
 // Sources: scanned ambientCG sets from `npm run fetch-pbr` (data/tex-src/pbr/<id>/), generated landmark
 // swatches from `npm run gen-textures` (data/tex-src/gen/<surface>.png), and artwork under data/texture-refs/.
 // Missing facade inputs get a neutral layer. No network. Usage: npm run build-textures
-import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
@@ -224,6 +226,27 @@ for (const file of readdirSync(outDir, { withFileTypes: true })) {
   if (!file.isFile() || !layer) continue;
   const count = layer[1] === 'logo' ? manifest.logos.layers.length : manifest.layers.length;
   if (Number(layer[2]) >= count) unlinkSync(resolve(outDir, file.name));
+}
+
+// --- street ground: plain sRGB albedo and OpenGL normal maps, sampled with world-metre UVs (no detail encoding) ---
+const groundSources: Record<string, string> = JSON.parse(readFileSync(resolve(root, 'scripts/texture-sources.json'), 'utf8')).ground ?? {};
+const groundDir = resolve(texDir, 'ground');
+for (const [name, assetId] of Object.entries(groundSources)) {
+  const dir = resolve(root, 'data/tex-src/pbr', assetId);
+  const files = existsSync(dir) ? readdirSync(dir) : [];
+  const colorFile = files.find((f) => f.endsWith('_Color.jpg'));
+  const normalFile = files.find((f) => f.endsWith('_NormalGL.jpg'));
+  if (!colorFile || !normalFile) {
+    console.log(`skip ground ${name} (no ${assetId} in data/tex-src/pbr; run npm run fetch-pbr)`);
+    continue;
+  }
+  mkdirSync(groundDir, { recursive: true });
+  const fit = { fit: 'fill' as const };
+  await sharp(resolve(dir, colorFile)).removeAlpha().resize(SIZE, SIZE, fit).toColourspace('srgb')
+    .webp({ quality: ALBEDO_QUALITY, effort: 6 }).toFile(resolve(groundDir, `${name}-albedo.webp`));
+  await sharp(resolve(dir, normalFile)).removeAlpha().resize(SIZE, SIZE, fit).toColourspace('srgb')
+    .webp({ nearLossless: true, quality: 60, effort: 6 }).toFile(resolve(groundDir, `${name}-normal.webp`));
+  console.log(`ground ${name.padEnd(8)} ${assetId}`);
 }
 
 const total = readdirSync(texDir, { recursive: true, withFileTypes: true }).reduce((sum, entry) =>

@@ -12,6 +12,13 @@
     "Soil": "Ground103",
     "Anchor": "Concrete030"
   },
+  "ground": {
+    "asphalt": "Asphalt025B",
+    "paving": "PavingStones128",
+    "kerb": "Concrete042A",
+    "grass": "Grass004",
+    "soil": "Ground103"
+  },
   "generated": {
     "MbsGlass": {
       "surface": "mbs-glass",
