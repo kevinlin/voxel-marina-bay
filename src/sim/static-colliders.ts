@@ -9,10 +9,13 @@ import { landTriangles } from '../world/ground';
 const [west, north] = project(WORLD_BOX.n, WORLD_BOX.w);
 const [east, south] = project(WORLD_BOX.s, WORLD_BOX.e);
 export const worldBounds = { west, north, east, south };
+export const DEBRIS_MIN_Y = -50;
 
 // The high 16 bits are the membership mask and the low 16 bits are the filter mask.
 export const DEBRIS_BOX_GROUPS = (2 << 16) | 4;
 const STATIC_GROUPS = (4 << 16) | 2;
+export const DEBRIS_FLOOR_GROUPS = (8 << 16) | 16;
+const BAY_FLOOR_GROUPS = (16 << 16) | 8;
 
 const chunkCells = new WeakMap<RAPIER.Collider, { data: Uint8Array; origin: Vec3; voxelSize: number }>();
 
@@ -130,9 +133,11 @@ export class StaticColliders {
       const flags = TriMeshFlags.MERGE_DUPLICATE_VERTICES | TriMeshFlags.FIX_INTERNAL_EDGES;
       this.terrain.push(this.world.createCollider(ColliderDesc.trimesh(vertices, indices, flags).setCollisionGroups(STATIC_GROUPS)));
     }
-    const floor = ColliderDesc.cuboid((east - west) / 2, 1, (south - north) / 2)
-      .setTranslation((east + west) / 2, LEVELS.bayFloor - 1, (north + south) / 2)
-      .setCollisionGroups(STATIC_GROUPS);
+    // Keep solid ground under the bay surface throughout the debris simulation depth.
+    const halfDepth = (LEVELS.bayFloor - DEBRIS_MIN_Y) / 2;
+    const floor = ColliderDesc.cuboid((east - west) / 2, halfDepth, (south - north) / 2)
+      .setTranslation((east + west) / 2, LEVELS.bayFloor - halfDepth, (north + south) / 2)
+      .setCollisionGroups(BAY_FLOOR_GROUPS);
     this.terrain.push(this.world.createCollider(floor));
   }
 }
