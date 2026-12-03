@@ -13,6 +13,7 @@
     "fetch-osm": "node scripts/fetch-osm.mjs",
     "fetch-osm-nodes": "node scripts/fetch-osm.mjs --nodes",
     "build-osm": "tsx scripts/build-osm.ts",
+    "build-streets": "tsx scripts/build-streets.ts",
     "gen-audio": "node --env-file=.env.local scripts/gen-audio.mjs",
     "fetch-pbr": "node scripts/fetch-pbr.mjs",
     "gen-textures": "node scripts/gen-textures.mjs",

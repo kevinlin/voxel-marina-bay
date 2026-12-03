@@ -234,7 +234,7 @@ export function buildFootprints(
 
 // ---------------------------------------------------------------- ground
 
-const ROAD_WIDTH: Record<string, number> = {
+export const ROAD_WIDTH: Record<string, number> = {
   motorway: 14,
   motorway_link: 7,
   trunk: 12,
