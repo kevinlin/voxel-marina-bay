@@ -28,6 +28,39 @@ export function occupiedVoxels(data: Uint8Array): number {
 
 type IslandCells = Pick<Island, 'data' | 'size' | 'voxelSize'>;
 
+/** A line segment between a column's extreme vertices contains all the other vertices in it. */
+export function columnHullPoints(positions: Float32Array, size: Vec3, voxelSize: number): Float32Array {
+  const axis = size.indexOf(Math.max(...size));
+  const u = (axis + 1) % 3, v = (axis + 2) % 3;
+  const width = size[u] + 1, columns = width * (size[v] + 1);
+  const low = new Int32Array(columns).fill(-1), high = new Int32Array(columns).fill(-1);
+  let count = 0;
+  for (let i = 0; i < positions.length; i += 3) {
+    const column = Math.round(positions[i + u] / voxelSize) + width * Math.round(positions[i + v] / voxelSize);
+    if (low[column] === -1) {
+      low[column] = high[column] = i;
+      count++;
+      continue;
+    }
+    if (positions[i + axis] < positions[low[column] + axis]) low[column] = i;
+    if (positions[i + axis] > positions[high[column] + axis]) high[column] = i;
+  }
+  const points = new Float32Array(count * 6);
+  let out = 0;
+  for (let column = 0; column < columns; column++) {
+    const first = low[column], last = high[column];
+    if (first === -1) continue;
+    points[out++] = positions[first];
+    points[out++] = positions[first + 1];
+    points[out++] = positions[first + 2];
+    if (first === last) continue;
+    points[out++] = positions[last];
+    points[out++] = positions[last + 1];
+    points[out++] = positions[last + 2];
+  }
+  return points.subarray(0, out);
+}
+
 function* fillIslandGrid(grid: SparseGrid, { data, size }: IslandCells, keepGlass: boolean): Generator<void> {
   const [width, height, depth] = size;
   let filled = 0;

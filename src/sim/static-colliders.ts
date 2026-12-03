@@ -133,11 +133,9 @@ export class StaticColliders {
       const flags = TriMeshFlags.MERGE_DUPLICATE_VERTICES | TriMeshFlags.FIX_INTERNAL_EDGES;
       this.terrain.push(this.world.createCollider(ColliderDesc.trimesh(vertices, indices, flags).setCollisionGroups(STATIC_GROUPS)));
     }
-    // Keep solid ground under the bay surface throughout the debris simulation depth.
-    const halfDepth = (LEVELS.bayFloor - DEBRIS_MIN_Y) / 2;
-    const floor = ColliderDesc.cuboid((east - west) / 2, halfDepth, (south - north) / 2)
-      .setTranslation((east + west) / 2, LEVELS.bayFloor - halfDepth, (north + south) / 2)
-      .setCollisionGroups(BAY_FLOOR_GROUPS);
+    // A half-space gives CCD a plane test even when a large hull is already touching the floor.
+    const floor = new ColliderDesc(new this.rapier.HalfSpace({ x: 0, y: 1, z: 0 }))
+      .setTranslation(0, LEVELS.bayFloor, 0).setCollisionGroups(BAY_FLOOR_GROUPS);
     this.terrain.push(this.world.createCollider(floor));
   }
 }
