@@ -6,7 +6,10 @@ import { CHUNK, type SparseGrid } from '../voxel/grid';
 import { MATERIALS } from '../voxel/materials';
 import { clipRingToRect, pointInRing, rectOf, ringArea } from '../world/ground';
 import { coarseBoxes, columnHullPoints, debrisBoxes, debrisMesh, LARGE_ISLAND, meshFracture, meshIsland, occupiedVoxels } from './debris-mesh';
-import { chunkSupport, DEBRIS_BOX_GROUPS, DEBRIS_FLOOR_GROUPS, DEBRIS_MIN_Y, isLandAt, voxelCollider, worldBounds } from './static-colliders';
+import {
+  BAY_FLOOR_FILTER, chunkSupport, DEBRIS_BOX_GROUPS, DEBRIS_FLOOR_GROUPS, DEBRIS_FLOOR_MEMBERSHIP, DEBRIS_MIN_Y,
+  INLAND_FILTER, isLandAt, LAND_SURFACE_FILTER, landSupportFilter, voxelCollider, worldBounds,
+} from './static-colliders';
 
 export const BODY_LIMIT = 150;
 const FRAGMENT_BOX_LIMIT = 12;
@@ -23,6 +26,9 @@ const REST_SPEED_SQUARED = 0.3 ** 2;
 const REST_DROP = 0.25;
 const JITTER_REST_TIME = 4;
 const REST_CENTER_TRAVEL_SQUARED = 0.10 ** 2;
+/** Resting debris that moves less than this in CREEP_TIME (about 0.17 m/s) is creeping, not falling. */
+const CREEP_TIME = 3;
+const CREEP_TRAVEL_SQUARED = 0.5 ** 2;
 const SUPPORT_GAP = 0.2;
 const LAND_SLOP = 0.05;
 const PILE_MARGIN = 0.5;
@@ -55,18 +61,21 @@ interface Piece extends PieceData {
   waterPoints?: Float32Array;
   landPoints: Float32Array;
   landBounds: Box3;
-  landDepth: number;
-  buried?: { height: number; since: number };
+  landFilter: number;
   splashed: boolean;
   center: Vector3;
   linear: Vector3;
   angular: Vector3;
   crushLoadTime: number;
+  crushPatch?: { center: Vector3; since: number };
   nextCrush: number;
   restSince?: number;
   restHeight: number;
   positionSince?: number;
   restCenter: Vector3;
+  creepSince?: number;
+  creepCenter: Vector3;
+  creepRotation: Quaternion;
   positionHeight: number;
   lastSupport: number;
   floorRest?: { since: number; lastContact: number; height: number };
@@ -86,6 +95,7 @@ interface FrozenPiece {
 interface Crush {
   p: Vec3;
   ratio: number;
+  capacity: number;
 }
 
 interface ChunkImpact {
@@ -220,6 +230,7 @@ export class Debris {
   private readonly pieces = new Set<Piece>();
   private readonly dynamic = new Set<Piece>();
   private readonly frozen = new Map<Piece, FrozenPiece>();
+  private readonly landFootprint = new Box3();
   private readonly point = new Vector3();
   private readonly velocity = new Vector3();
   private readonly postCenter = new Vector3();
@@ -227,7 +238,6 @@ export class Debris {
   private readonly byCollider = new Map<number, Piece>();
   private readonly listeners = new Set<(event: DebrisEvent) => void>();
   private readonly fractures = new Map<Piece, Generator<void, Fragment[]>>();
-  private readonly landPending = new Set<Piece>();
   private queue?: RAPIER.EventQueue;
   private recentImpacts: { target: RAPIER.Collider; p: Vec3; radius: number; time: number }[] = [];
   private carves = 0;
@@ -277,8 +287,10 @@ export class Debris {
     const settling = new Set<Piece>();
     const settlingOnSupport = new Set<Piece>();
     const landed = new Set<Piece>();
-    const lodged = new Set<Piece>();
+    const recovering: Piece[] = [];
+    const quiet = !this.fractures.size && this.time - this.lastCarveAt >= REST_TIME;
     for (const piece of this.dynamic) {
+      const previousY = piece.mesh.position.y;
       piece.body.worldCom(this.postCenter);
       if (!inWorld(this.postCenter) || !this.syncMesh(piece)) {
         this.remove(piece);
@@ -286,17 +298,14 @@ export class Debris {
       }
       const point = lowestPoint(piece.mesh, this.point);
       const penetration = this.landPenetration(piece);
-      piece.landDepth = penetration;
       if (penetration > piece.voxelSize && piece.center.y >= LEVELS.land && this.postCenter.y < LEVELS.land
-        && piece.center.y - this.postCenter.y > piece.voxelSize && isLandAt(this.world, this.postCenter.x, this.postCenter.z)) {
-        // A missed land contact is an inelastic landing. Keep the corrected body in the pile so later hits can wake it.
+        && piece.center.y - this.postCenter.y > piece.voxelSize && piece.mesh.position.y + penetration <= previousY
+        && isLandAt(this.world, this.postCenter.x, this.postCenter.z)) {
+        // The fast landing only consumes downward travel from this step. Later hits can still wake the piece.
         this.placeOnLand(piece, penetration);
         landed.add(piece);
         continue;
       }
-      if (penetration && piece.body.isSleeping()) this.landPending.add(piece);
-      else this.landPending.delete(piece);
-      if (this.isLodged(piece)) lodged.add(piece);
       const bottom = point.y;
       const wet = bottom < LEVELS.water && this.belowWater(piece, point);
       if (piece.wet !== wet) this.setWet(piece, wet);
@@ -310,16 +319,30 @@ export class Debris {
       const restHeight = onFloor ? this.postCenter.y : bottom;
       const steadyFor = this.steadyPositionTime(piece, this.postCenter, restHeight);
       const resting = this.isResting(piece, restHeight);
-      if (steadyFor + 1e-9 >= JITTER_REST_TIME || (resting && steadyFor + 1e-9 >= REST_TIME)) {
+      const steady = steadyFor + 1e-9 >= JITTER_REST_TIME || (resting && steadyFor + 1e-9 >= REST_TIME);
+      // Contact correction can spike velocity for one step even when the pose barely moves.
+      const creeping = this.isCreeping(piece, quiet);
+      const needsSupport = penetration > piece.voxelSize || (penetration > 0 && (steady || creeping || piece.body.isSleeping()));
+      this.selectLandContact(piece, bottom, needsSupport);
+      if (penetration > 0 && piece.landFilter !== LAND_SURFACE_FILTER) {
+        if (quiet || steady) recovering.push(piece);
+        if (piece.body.isSleeping()) piece.body.wakeUp();
+        continue;
+      }
+      if (creeping) settling.add(piece);
+      else if (steady) {
         const stationary = this.postCenter.distanceToSquared(piece.restCenter) < REST_CENTER_TRAVEL_SQUARED;
         (stationary ? settling : settlingOnSupport).add(piece);
       }
     }
 
+    this.releaseLandNeighbours(recovering, settling, settlingOnSupport);
+
     const strongest = new Map<Piece, Impact>();
     const chunks = new Map<Piece, Map<number, ChunkImpact>>();
     const crushing = new Map<Piece, Crush>();
     const awakeOnGrid = new Set<Piece>();
+    const rollingResistance = new Map<Piece, number>();
     const { x, y, z } = this.world.gravity;
     const gravity = Math.hypot(x, y, z);
     this.queue?.drainContactForceEvents((event) => {
@@ -340,6 +363,15 @@ export class Debris {
       const supported = this.frozen.has(piece) ? other : !other || this.frozen.has(other) ? piece : undefined;
       const floor = targetShape === this.rapier.ShapeType.HalfSpace
         && collider.shapeType() === this.rapier.ShapeType.ConvexPolyhedron;
+      if (quiet && supported && supported.radius > supported.voxelSize * 2 && !supported.wet && this.dynamic.has(supported)) {
+        const supportedHandle = supported === piece ? handle : otherHandle;
+        const up = event.maxForceDirection().y * (supportedHandle === event.collider1() ? -1 : 1);
+        if (up > 0.5) {
+          const support = supported === piece ? target : collider;
+          const impulse = support.friction() * event.totalForceMagnitude() * up * dt;
+          rollingResistance.set(supported, (rollingResistance.get(supported) ?? 0) + impulse);
+        }
+      }
       if (supported && !supported.coarse && this.dynamic.has(supported)
         && (supported.lastSupport !== this.time || (floor && supported.floorRest?.lastContact !== this.time))) {
         const supportedHandle = supported === piece ? handle : otherHandle;
@@ -378,6 +410,14 @@ export class Debris {
       }
     });
 
+    // Ground contact loses rolling energy even if solver correction keeps rocking the body.
+    for (const [piece, impulse] of rollingResistance) {
+      const spin = this.velocity;
+      piece.body.angvel(spin);
+      const speed = spin.length() * piece.radius;
+      if (speed > 0) piece.body.setAngvel(spin.multiplyScalar(Math.max(0, 1 - impulse / (piece.mass * speed))), false);
+    }
+
     // Keep crush contacts active through their cooldown so Rapier keeps reporting their load.
     for (const piece of awakeOnGrid) {
       if (crushing.has(piece) || piece.nextCrush > this.time) piece.body.wakeUp();
@@ -402,7 +442,21 @@ export class Debris {
       for (const [piece, crush] of [...crushing].sort((a, b) => b[1].ratio - a[1].ratio)) {
         if (piece.crushLoadTime + 1e-9 < CRUSH_DWELL) continue;
         if (carves.some((shape) => shape.kind === 'sphere' && Math.hypot(...shape.c.map((n, axis) => n - crush.p[axis])) < shape.r)) continue;
-        carves.push({ kind: 'sphere', c: crush.p, r: 1.5 });
+        let radius = 1.5;
+        if (piece.coarse) {
+          const patch = piece.crushPatch;
+          const lastCrush = piece.nextCrush - CRUSH_INTERVAL;
+          if (!patch || this.time - lastCrush > REST_TIME || piece.center.distanceToSquared(patch.center) > radius ** 2) {
+            piece.crushPatch = { center: piece.center.clone(), since: this.time };
+          } else if (this.time - patch.since >= JITTER_REST_TIME) {
+            // Estimate the failure area from sustained weight, which bounds solver force spikes.
+            const overload = Math.max(1, Math.min(crush.ratio, piece.mass * gravity / crush.capacity));
+            radius = Math.min(8, radius * Math.sqrt(overload));
+            patch.center.copy(piece.center);
+            patch.since = this.time;
+          }
+        }
+        carves.push({ kind: 'sphere', c: crush.p, r: radius });
         piece.nextCrush = this.time + CRUSH_INTERVAL;
         piece.crushLoadTime = 0;
         if (carves.length === CARVE_BUDGET) break;
@@ -425,16 +479,6 @@ export class Debris {
     for (const roof of this.roofs.values()) this.roofY(roof);
     for (const piece of settling) {
       if (this.dynamic.has(piece) && !this.fractures.has(piece)) this.freeze(piece);
-    }
-    // Moving an embedded body up through an active pile can start another collapse.
-    if (lodged.size && !this.fractures.size && this.time - this.lastCarveAt >= REST_TIME
-      && [...this.dynamic].every((piece) => piece.body.isSleeping() || lodged.has(piece))) {
-      for (const piece of lodged) if (this.dynamic.has(piece)) this.placeOnLand(piece, piece.landDepth);
-    }
-    if (this.landPending.size && !this.awakeCount()) {
-      // Make the sleeping pile fixed before moving any of it, so a correction cannot wake another fragment.
-      for (const piece of this.dynamic) this.freeze(piece);
-      for (const piece of this.landPending) this.placeOnLand(piece, piece.landDepth);
     }
     this.emit(events);
     return carves;
@@ -540,20 +584,6 @@ export class Debris {
     return lowest < LEVELS.land - LAND_SLOP ? LEVELS.land - lowest : 0;
   }
 
-  private isLodged(piece: Piece): boolean {
-    if (piece.landDepth <= piece.voxelSize) {
-      piece.buried = undefined;
-      return false;
-    }
-    const height = this.postCenter.y;
-    const buried = piece.buried;
-    if (!buried || Math.abs(buried.height - height) >= piece.voxelSize) {
-      piece.buried = { height, since: this.time };
-      return false;
-    }
-    return this.time - buried.since >= REST_TIME;
-  }
-
   awakeCount(): number {
     let awake = 0;
     for (const piece of this.dynamic) {
@@ -634,9 +664,9 @@ export class Debris {
     const piece: Piece = {
       ...data, body, mesh, texOrigin, tags, coarse, glass: coarse && data.data.some((id) => SHATTERS[id] === 1),
       mass: 0, volume: 0, radius: 0, wet: false, splashed,
-      landPoints: new Float32Array(boxes.length * 24), landBounds: new Box3(), landDepth: 0,
+      landPoints: new Float32Array(boxes.length * 24), landBounds: new Box3(), landFilter: LAND_SURFACE_FILTER,
       center: new Vector3(), linear: new Vector3(), angular: new Vector3(), crushLoadTime: 0, nextCrush: 0, restHeight: 0,
-      restCenter: new Vector3(), positionHeight: 0, lastSupport: -Infinity,
+      restCenter: new Vector3(), creepCenter: new Vector3(), creepRotation: new Quaternion(), positionHeight: 0, lastSupport: -Infinity,
     };
     const attach = (collider: RAPIER.ColliderDesc) => {
       const attached = this.world.createCollider(collider.setFriction(0.8).setRestitution(0.05)
@@ -647,7 +677,7 @@ export class Debris {
     if (useProxy) {
       for (const { center, half } of boxes) {
         attach(ColliderDesc.cuboid(...half).setTranslation(...center).setDensity(0)
-          .setCollisionGroups(DEBRIS_BOX_GROUPS | DEBRIS_VOXEL_GROUPS));
+          .setCollisionGroups(DEBRIS_BOX_GROUPS | LAND_SURFACE_FILTER | DEBRIS_VOXEL_GROUPS));
       }
       // The flat bay floor needs the actual lower extrema, including thin parts omitted by the coarse boxes.
       const positions = mesh.geometry.getAttribute('position').array as Float32Array;
@@ -674,7 +704,7 @@ export class Debris {
       // Rapier 0.21 needs cuboids against the land trimesh. Debris pairs can use native voxels.
       attach(voxelCollider(this.rapier, data.data, data.size, data.voxelSize)!.setCollisionGroups(DEBRIS_VOXEL_GROUPS).setDensity(0));
       for (const { center, half, mass } of exact) {
-        attach(ColliderDesc.cuboid(...half).setTranslation(...center).setMass(mass).setCollisionGroups(DEBRIS_BOX_GROUPS | DEBRIS_FLOOR_GROUPS));
+        attach(ColliderDesc.cuboid(...half).setTranslation(...center).setMass(mass).setCollisionGroups(DEBRIS_BOX_GROUPS | LAND_SURFACE_FILTER | DEBRIS_FLOOR_GROUPS));
         piece.mass += mass;
         piece.volume += 8 * half[0] * half[1] * half[2];
       }
@@ -696,7 +726,9 @@ export class Debris {
     this.dynamic.add(piece);
     this.scene.add(mesh);
     this.syncMesh(piece);
-    if (lowestPoint(mesh, this.point).y < LEVELS.water && this.belowWater(piece, this.point)) {
+    const bottom = lowestPoint(mesh, this.point).y;
+    this.selectLandContact(piece, bottom, this.landPenetration(piece) > data.voxelSize);
+    if (bottom < LEVELS.water && this.belowWater(piece, this.point)) {
       this.setWet(piece, true);
       piece.splashed = true;
     }
@@ -704,7 +736,6 @@ export class Debris {
   }
 
   private remove(piece: Piece, wakeNeighbours = true): void {
-    this.landPending.delete(piece);
     const frozenBounds = this.frozen.get(piece)?.bounds;
     this.frozen.delete(piece);
     this.dynamic.delete(piece);
@@ -779,19 +810,80 @@ export class Debris {
     return this.time - piece.positionSince;
   }
 
+  private isCreeping(piece: Piece, quiet: boolean): boolean {
+    if (!quiet || (!piece.coarse && this.time - piece.lastSupport > SUPPORT_GAP)) {
+      piece.creepSince = undefined;
+      return false;
+    }
+    const { body, mesh, creepCenter, creepRotation, radius } = piece;
+    const center = this.postCenter;
+    // Bound rotation by the distance travelled by a point on the body's bounding sphere.
+    const turn = 4 * radius ** 2 * Math.max(0, 1 - mesh.quaternion.dot(creepRotation) ** 2);
+    if (piece.creepSince === undefined || center.distanceToSquared(creepCenter) + turn >= CREEP_TRAVEL_SQUARED
+      || Math.abs(center.y - creepCenter.y) >= REST_DROP) {
+      piece.creepSince = this.time;
+      creepCenter.copy(center);
+      creepRotation.copy(mesh.quaternion);
+      return false;
+    }
+    if (this.time - piece.creepSince + 1e-9 < CREEP_TIME) return false;
+    body.linvel(this.velocity);
+    const speed = this.velocity.lengthSq();
+    body.angvel(this.velocity);
+    return speed < REST_SPEED_SQUARED && this.velocity.lengthSq() < REST_SPEED_SQUARED;
+  }
+
+  private selectLandContact(piece: Piece, bottom: number, deep: boolean): void {
+    const filter = bottom < LEVELS.land + piece.voxelSize || deep
+      ? landSupportFilter(this.world,
+        this.landFootprint.copy(piece.landBounds).union(piece.mesh.geometry.boundingBox!).applyMatrix4(piece.mesh.matrix), deep)
+      : LAND_SURFACE_FILTER;
+    if (filter === piece.landFilter) return;
+    for (let i = 0; i < piece.body.numColliders(); i++) {
+      const collider = piece.body.collider(i);
+      const groups = collider.collisionGroups();
+      let next = groups;
+      if (groups & DEBRIS_BOX_GROUPS) next = (next & ~piece.landFilter) | filter;
+      // The bay floor supports the entire floor hull when it can overhang water.
+      if (groups & DEBRIS_FLOOR_MEMBERSHIP) {
+        next = filter === INLAND_FILTER ? next & ~BAY_FLOOR_FILTER : next | BAY_FLOOR_FILTER;
+      }
+      if (next !== groups) collider.setCollisionGroups(next);
+    }
+    piece.landFilter = filter;
+  }
+
+  private releaseLandNeighbours(recovering: Piece[], settling: Set<Piece>, settlingOnSupport: Set<Piece>): void {
+    if (!recovering.length) return;
+    const wake = new Set<Piece>();
+    for (const piece of recovering) {
+      for (let i = 0; i < piece.body.numColliders(); i++) {
+        const collider = piece.body.collider(i);
+        this.world.contactPairsWith(collider, (target) => {
+          const neighbour = this.byCollider.get(target.handle);
+          if (!neighbour || wake.has(neighbour)) return;
+          this.world.contactPair(collider, target, (manifold, flipped) => {
+            // Keep the space above an embedded body movable while land contact pushes it out.
+            if (!manifold.numContacts() || manifold.normal().y * (flipped ? -1 : 1) < 0) return;
+            settling.delete(neighbour);
+            settlingOnSupport.delete(neighbour);
+            if (this.frozen.has(neighbour)) wake.add(neighbour);
+          });
+        });
+      }
+    }
+    this.thaw(wake, false);
+  }
+
   private placeOnLand(piece: Piece, penetration: number): void {
     const position = this.velocity.copy(piece.mesh.position);
     position.y += penetration;
     piece.body.setTranslation(position, false);
     for (const roof of this.roofs.values()) {
       if (roof.piece !== piece) continue;
-      if (this.frozen.has(piece)) roof.lastY += penetration;
-      else this.roofY(roof);
+      this.roofY(roof);
     }
     this.syncMesh(piece);
-    piece.buried = undefined;
-    piece.landDepth = 0;
-    this.landPending.delete(piece);
     this.fractures.delete(piece);
     this.freeze(piece, true);
   }
@@ -816,7 +908,6 @@ export class Debris {
     this.setBodyDynamic(body, false);
     this.dynamic.delete(piece);
     this.frozen.set(piece, { bounds: pieceBounds(piece), supports, onLand });
-    if (piece.landDepth) this.landPending.add(piece);
   }
 
   private setBodyDynamic(body: RAPIER.RigidBody, dynamic: boolean): void {
@@ -847,13 +938,14 @@ export class Debris {
     for (const piece of pending) {
       const { bounds } = this.frozen.get(piece)!;
       this.frozen.delete(piece);
-      this.landPending.delete(piece);
       this.setBodyDynamic(piece.body, true);
       piece.restSince = undefined;
       piece.positionSince = undefined;
+      piece.creepSince = undefined;
       piece.lastSupport = -Infinity;
       piece.floorRest = undefined;
       piece.crushLoadTime = 0;
+      piece.crushPatch = undefined;
       this.dynamic.add(piece);
       this.addNeighbours(piece, bounds, pending, rearranging);
     }
@@ -934,7 +1026,7 @@ export class Debris {
         const ratio = load / capacity;
         if (ratio > (best?.ratio ?? 1)) {
           // Keep the crater on the loaded side of the face so it removes the compressed layer.
-          best = { p: point.addScaledVector(normal, voxelSize * 0.75).toArray(), ratio };
+          best = { p: point.addScaledVector(normal, voxelSize * 0.75).toArray(), ratio, capacity };
         }
       }
     });
