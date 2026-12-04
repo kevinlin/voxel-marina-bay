@@ -53,6 +53,7 @@ interface Piece extends PieceData {
   wet: boolean;
   /** Floor hull vertices, or mesh extrema cached on the first dip for exact pieces. */
   waterPoints?: Float32Array;
+  landHull?: Float32Array;
   landPoints: Float32Array;
   landBounds: Box3;
   landDepth: number;
@@ -294,7 +295,11 @@ export class Debris {
         landed.add(piece);
         continue;
       }
-      if (penetration && piece.body.isSleeping()) this.landPending.add(piece);
+      if (piece.landHull && point.y < LEVELS.land - piece.voxelSize && !this.fractures.size
+        && this.time - this.lastCarveAt >= REST_TIME && this.awakeCount() <= 1) {
+        piece.landDepth = Math.max(penetration, this.inlandHullPenetration(piece, this.postCenter));
+      }
+      if (piece.landDepth && piece.body.isSleeping()) this.landPending.add(piece);
       else this.landPending.delete(piece);
       if (this.isLodged(piece)) lodged.add(piece);
       const bottom = point.y;
@@ -340,7 +345,8 @@ export class Debris {
       const supported = this.frozen.has(piece) ? other : !other || this.frozen.has(other) ? piece : undefined;
       const floor = targetShape === this.rapier.ShapeType.HalfSpace
         && collider.shapeType() === this.rapier.ShapeType.ConvexPolyhedron;
-      if (supported && !supported.coarse && this.dynamic.has(supported)
+      const quietBayFloor = floor && supported?.wet && !this.fractures.size && this.time - this.lastCarveAt >= REST_TIME;
+      if (supported && (!supported.coarse || quietBayFloor) && this.dynamic.has(supported)
         && (supported.lastSupport !== this.time || (floor && supported.floorRest?.lastContact !== this.time))) {
         const supportedHandle = supported === piece ? handle : otherHandle;
         const normalY = event.maxForceDirection().y * (supportedHandle === event.collider1() ? -1 : 1);
@@ -519,20 +525,27 @@ export class Debris {
   belowLandCount(): number {
     let count = 0;
     for (const piece of this.pieces) {
-      if (this.landPenetration(piece)) count++;
+      if (this.landPenetration(piece) || (piece.landHull
+        && this.inlandHullPenetration(piece, piece.body.worldCom(this.postCenter)))) count++;
     }
     return count;
   }
 
-  private landPenetration({ mesh, landPoints, landBounds }: Piece): number {
+  private inlandHullPenetration(piece: Piece, center: RAPIER.Vector): number {
+    if (!piece.landHull || !isLandAt(this.world, center.x, center.z)) return 0;
+    // The coarse land boxes may omit a thin heel that still appears in the bay-floor hull.
+    return this.landPenetration(piece, piece.landHull, piece.mesh.geometry.boundingBox!);
+  }
+
+  private landPenetration({ mesh, landPoints, landBounds }: Piece, points = landPoints, bounds = landBounds): number {
     let lowest = LEVELS.land - LAND_SLOP;
     const m = mesh.matrix.elements;
-    const { min, max } = landBounds;
+    const { min, max } = bounds;
     const boxBottom = m[1] * (m[1] < 0 ? max.x : min.x)
       + m[5] * (m[5] < 0 ? max.y : min.y) + m[9] * (m[9] < 0 ? max.z : min.z) + m[13];
     if (boxBottom >= lowest) return 0;
-    for (let i = 0; i < landPoints.length; i += 3) {
-      const x = landPoints[i], y = landPoints[i + 1], z = landPoints[i + 2];
+    for (let i = 0; i < points.length; i += 3) {
+      const x = points[i], y = points[i + 1], z = points[i + 2];
       const height = m[1] * x + m[5] * y + m[9] * z + m[13];
       if (height >= lowest) continue;
       if (isLandAt(this.world, m[0] * x + m[4] * y + m[8] * z + m[12], m[2] * x + m[6] * y + m[10] * z + m[14])) lowest = height;
@@ -667,6 +680,7 @@ export class Debris {
         attach(voxelCollider(this.rapier, data.data, data.size, data.voxelSize)!.setDensity(0).setCollisionGroups(DEBRIS_FLOOR_GROUPS));
         piece.waterPoints = waterPoints(points);
       }
+      if (coarse) piece.landHull = floor ? piece.waterPoints : points;
       body.recomputeMassPropertiesFromColliders();
       piece.mass = body.mass();
       piece.volume = (coarseVoxels || occupiedVoxels(data.data)) * data.voxelSize ** 3;
@@ -811,6 +825,7 @@ export class Debris {
       });
     }
     body.worldCom(center);
+    if (!onLand) piece.landDepth = Math.max(piece.landDepth, this.inlandHullPenetration(piece, center));
     body.setLinvel(linear.set(0, 0, 0), false);
     body.setAngvel(angular.set(0, 0, 0), false);
     this.setBodyDynamic(body, false);
