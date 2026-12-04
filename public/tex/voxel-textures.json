@@ -459,6 +459,78 @@
         209,
         197
       ]
+    },
+    {
+      "name": "ir2-wing",
+      "colour": "detail",
+      "mean": [
+        110,
+        147,
+        155
+      ]
+    },
+    {
+      "name": "ir2-spine",
+      "colour": "detail",
+      "mean": [
+        219,
+        215,
+        208
+      ]
+    },
+    {
+      "name": "ir2-hull",
+      "colour": "detail",
+      "mean": [
+        195,
+        186,
+        168
+      ]
+    },
+    {
+      "name": "ir2-hull-lower",
+      "colour": "detail",
+      "mean": [
+        195,
+        186,
+        168
+      ]
+    },
+    {
+      "name": "ir2-glass",
+      "colour": "detail",
+      "mean": [
+        114,
+        134,
+        126
+      ]
+    },
+    {
+      "name": "ir2-pool",
+      "colour": "detail",
+      "mean": [
+        107,
+        203,
+        211
+      ]
+    },
+    {
+      "name": "ir2-arena-roof",
+      "colour": "detail",
+      "mean": [
+        189,
+        186,
+        182
+      ]
+    },
+    {
+      "name": "ir2-arena-wall",
+      "colour": "detail",
+      "mean": [
+        163,
+        178,
+        196
+      ]
     }
   ],
   "logos": {

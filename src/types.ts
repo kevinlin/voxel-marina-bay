@@ -82,6 +82,42 @@ export interface GroundData {
   roads: { pts: Vec2[]; width: number }[];
 }
 
+/** public/data/streets.json (built offline by scripts/build-streets.ts, rendered by src/render/streets.ts). World metres. */
+export type StreetSurface = 'carriageway' | 'kerb' | 'pavement' | 'parks' | 'construction';
+export interface StreetsData {
+  version: 1;
+  /** Triangles in streets.bin: Float32 x,z pairs, `count` vertices from vertex `offset`, wound to face +y.
+   *  carriageway at LEVELS.land; kerb (the 0.3 m kerb-stone band), pavement, parks, construction at LEVELS.pavement. */
+  surfaces: Record<StreetSurface, { offset: number; count: number }>;
+  /** Kerb faces: carriageway edges on land; the carriageway is on the left walking a→b seen from above, north up. */
+  kerbs: Vec2[][];
+  /** Every land edge of the committed ground.json land, split where the surface above it changes, with that surface's
+   *  height. Quay walls run from `top` down to LEVELS.bayFloor. Water is on the right walking a→b. */
+  shore: { pts: Vec2[]; top: number }[];
+  markings: MarkingLine[];
+  signs: StreetSign[];
+}
+export interface MarkingLine {
+  role: 'lane' | 'centre' | 'edge' | 'stop' | 'crossing';
+  colour: 'white' | 'yellow';
+  /** metres across the line */
+  width: number;
+  /** metres on, metres off; null = solid */
+  dash: [number, number] | null;
+  pts: Vec2[];
+  /** OSM node id, for stop and crossing lines */
+  junction?: number;
+}
+export interface StreetSign {
+  kind: 'signal' | 'stop' | 'give-way' | 'no-entry';
+  /** pole foot, on pavement (never the control node itself, which may lie in the road) */
+  p: Vec2;
+  /** unit vector the sign face points to (toward the traffic it controls) */
+  face: Vec2;
+  /** OSM node id of the junction it serves */
+  junction: number;
+}
+
 // --- worker protocol (src/sim/protocol.ts re-exports) ---
 export type ToSim =
   | { t: 'init'; gen: number; zone: typeof ZONE }
@@ -130,6 +166,8 @@ export interface TextureStatus {
   boundMaterials: number; // voxel materials (zone, backdrop, debris) using the arrays
   framesSinceBound: number; // rendered frames after the first textured draw
   gpuTextures: number; // renderer.info.memory.textures, for leak checks across R
+  /** Street ground textures (asphalt, paving, kerb, grass, soil); flat colours until 'bound'. */
+  ground?: 'loading' | 'bound' | 'missing';
 }
 
 export interface MarinaTestHook {
@@ -143,6 +181,9 @@ export interface MarinaTestHook {
   trackedTop(tower: Tower): number; // max y (m) over grid voxels in the tower's original footprint AND debris bodies tagged with that tower
   roofTop(tower: Tower): number; // height (m) of the tower's roof: follows the body holding it once detached (through splits); standing top before
   standingTop(tower: Tower): number; // max y (m) of standing grid voxels in the tower's original footprint (debris excluded)
+  ir2Ring(count: number): { p: Vec3; n: Vec3 }[]; // charge sites round the IR2 tower's base, with outward normals
+  ir2StandingTop(): number; // max y (m) of standing grid voxels inside the IR2 tower's outline (debris excluded)
+  ir2CrownTop(): number; // height (m) of the Skyloop's highest point: follows the debris bodies made of Skyloop cells once they detach; standing top before
   towerVoxels(tower: Tower): number; // grid voxels inside the tower's original footprint
   deckVoxelsAbove(tower: Tower): number; // grid voxels at SkyPark deck height above that tower's footprint
   gridHash(): number; // hash of the mirror grid (same function as the worker)

@@ -9,12 +9,33 @@ import { landTriangles } from '../world/ground';
 const [west, north] = project(WORLD_BOX.n, WORLD_BOX.w);
 const [east, south] = project(WORLD_BOX.s, WORLD_BOX.e);
 export const worldBounds = { west, north, east, south };
+export const DEBRIS_MIN_Y = -50;
 
 // The high 16 bits are the membership mask and the low 16 bits are the filter mask.
 export const DEBRIS_BOX_GROUPS = (2 << 16) | 4;
 const STATIC_GROUPS = (4 << 16) | 2;
+const SOLID_LAND_FILTER = 32;
+const SOLID_LAND_GROUPS = (SOLID_LAND_FILTER << 16) | 2;
+export const INLAND_FILTER = 64;
+export const LAND_SURFACE_FILTER = 128;
+export const DEBRIS_FLOOR_MEMBERSHIP = 8 << 16;
+export const BAY_FLOOR_FILTER = 16;
+export const DEBRIS_FLOOR_GROUPS = DEBRIS_FLOOR_MEMBERSHIP | BAY_FLOOR_FILTER;
+const BAY_FLOOR_GROUPS = (BAY_FLOOR_FILTER << 16) | (DEBRIS_FLOOR_MEMBERSHIP >>> 16);
 
 const chunkCells = new WeakMap<RAPIER.Collider, { data: Uint8Array; origin: Vec3; voxelSize: number }>();
+type Footprint = { min: { x: number; z: number }; max: { x: number; z: number } };
+const landSolids = new WeakMap<RAPIER.World, (bounds: Footprint, deep: boolean) => number>();
+const landChecks = new WeakMap<RAPIER.World, (x: number, z: number) => boolean>();
+
+export function landSupportFilter(world: RAPIER.World, bounds: Footprint, deep: boolean): number {
+  return landSolids.get(world)?.(bounds, deep) ?? LAND_SURFACE_FILTER;
+}
+
+/** Tests the same triangulated footprint as the land collider, including shoreline holes. */
+export function isLandAt(world: RAPIER.World, x: number, z: number): boolean {
+  return landChecks.get(world)?.(x, z) ?? false;
+}
 
 /** Strength of the contacted voxel and the occupied face area around it. */
 export function chunkSupport(collider: RAPIER.Collider, p: RAPIER.Vector, inward: RAPIER.Vector) {
@@ -62,9 +83,17 @@ export class StaticColliders {
   private readonly chunks = new Map<number, RAPIER.Collider>();
   private readonly terrain: RAPIER.Collider[] = [];
   private readonly land: Float32Array;
+  private readonly shores: [number, number, number, number][];
+  private inland?: RAPIER.Collider;
+  private solidLand?: RAPIER.Collider;
 
   constructor(private readonly rapier: typeof RAPIER, private readonly world: RAPIER.World, ground: GroundData) {
     this.land = landTriangles(ground);
+    this.shores = ground.land.flatMap(({ outer, holes }) => [outer, ...holes].flatMap((ring) =>
+      ring.map(([x, z], i) => {
+        const [nx, nz] = ring[(i + 1) % ring.length];
+        return [Math.min(x, nx), Math.min(z, nz), Math.max(x, nx), Math.max(z, nz)] as [number, number, number, number];
+      })));
     this.addTerrain();
   }
 
@@ -116,6 +145,9 @@ export class StaticColliders {
     for (const collider of this.terrain) this.world.removeCollider(collider, true);
     this.chunks.clear();
     this.terrain.length = 0;
+    this.inland = this.solidLand = undefined;
+    landChecks.delete(this.world);
+    landSolids.delete(this.world);
   }
 
   private addTerrain(): void {
@@ -128,11 +160,65 @@ export class StaticColliders {
         indices[i] = i;
       }
       const flags = TriMeshFlags.MERGE_DUPLICATE_VERTICES | TriMeshFlags.FIX_INTERNAL_EDGES;
-      this.terrain.push(this.world.createCollider(ColliderDesc.trimesh(vertices, indices, flags).setCollisionGroups(STATIC_GROUPS)));
+      const land = this.world.createCollider(ColliderDesc.trimesh(vertices, indices, flags).setCollisionGroups((LAND_SURFACE_FILTER << 16) | 2));
+      this.terrain.push(land);
+      landSolids.set(this.world, (bounds, deep) => this.landContact(bounds, deep));
+      const ray = new this.rapier.Ray({ x: 0, y: LEVELS.land + 1, z: 0 }, { x: 0, y: -1, z: 0 });
+      landChecks.set(this.world, (x, z) => {
+        ray.origin.x = x;
+        ray.origin.z = z;
+        return land.castRay(ray, 2, false) >= 0;
+      });
     }
-    const floor = ColliderDesc.cuboid((east - west) / 2, 1, (south - north) / 2)
-      .setTranslation((east + west) / 2, LEVELS.bayFloor - 1, (north + south) / 2)
-      .setCollisionGroups(STATIC_GROUPS);
+    // A half-space gives CCD a plane test even when a large hull is already touching the floor.
+    const floor = new ColliderDesc(new this.rapier.HalfSpace({ x: 0, y: 1, z: 0 }))
+      .setTranslation(0, LEVELS.bayFloor, 0).setCollisionGroups(BAY_FLOOR_GROUPS);
     this.terrain.push(this.world.createCollider(floor));
+  }
+
+  private landContact({ min, max }: Footprint, deep: boolean): number {
+    // A body wholly inland can resolve against a single plane, even if it is inside the triangulated volume.
+    if (isLandAt(this.world, (min.x + max.x) / 2, (min.z + max.z) / 2)
+      && !this.shores.some(([x0, z0, x1, z1]) => x0 <= max.x && x1 >= min.x && z0 <= max.z && z1 >= min.z)) {
+      if (!this.inland) {
+        const plane = new this.rapier.ColliderDesc(new this.rapier.HalfSpace({ x: 0, y: 1, z: 0 }))
+          .setTranslation(0, LEVELS.land, 0).setCollisionGroups((INLAND_FILTER << 16) | 2);
+        this.inland = this.world.createCollider(plane);
+        this.terrain.push(this.inland);
+      }
+      return INLAND_FILTER;
+    }
+    if (!deep) return LAND_SURFACE_FILTER;
+    if (!this.solidLand) this.addLandSolid();
+    return SOLID_LAND_FILTER;
+  }
+
+  private addLandSolid(): void {
+    // Preserve the exact shoreline and its holes for bodies that straddle land and water.
+    const { ColliderDesc, CompoundFlags, ConvexPolyhedron } = this.rapier;
+    const prisms: RAPIER.Shape[] = [];
+    for (let i = 0; i < this.land.length; i += 6) {
+      const [ax, az, bx, bz, cx, cz] = this.land.subarray(i, i + 6);
+      if ((bz - az) * (cx - ax) - (bx - ax) * (cz - az) <= 0) continue;
+      const vertices = new Float32Array([
+        ax, LEVELS.land, az, bx, LEVELS.land, bz, cx, LEVELS.land, cz,
+        ax, DEBRIS_MIN_Y, az, bx, DEBRIS_MIN_Y, bz, cx, DEBRIS_MIN_Y, cz,
+      ]);
+      const indices = [0, 1, 2, 3, 5, 4];
+      for (let a = 0; a < 3; a++) {
+        const b = (a + 1) % 3;
+        const dx = vertices[a * 3] - vertices[b * 3];
+        const dz = vertices[a * 3 + 2] - vertices[b * 3 + 2];
+        // Neighbouring prisms triangulate their shared side along the same diagonal.
+        if (dx < 0 || (dx === 0 && dz < 0)) indices.push(b, a, b + 3, a, a + 3, b + 3);
+        else indices.push(b, a, a + 3, b, a + 3, b + 3);
+      }
+      prisms.push(new ConvexPolyhedron(vertices, new Uint32Array(indices)));
+    }
+    const positions = prisms.map(() => ({ x: 0, y: 0, z: 0 }));
+    const rotations = prisms.map(() => ({ x: 0, y: 0, z: 0, w: 1 }));
+    const solid = ColliderDesc.compound(prisms, positions, rotations, CompoundFlags.FIX_INTERNAL_EDGES);
+    this.solidLand = this.world.createCollider(solid.setContactSkin(0.005).setCollisionGroups(SOLID_LAND_GROUPS));
+    this.terrain.push(this.solidLand);
   }
 }

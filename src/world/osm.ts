@@ -30,6 +30,8 @@ export interface OsmElement {
   tags?: Record<string, string>;
   geometry?: LatLon[];
   members?: OsmMember[];
+  /** node ids along a way (raw.json ways carry them; streets use them for junctions) */
+  nodes?: number[];
 }
 
 type Tags = Record<string, string>;
@@ -232,7 +234,7 @@ export function buildFootprints(
 
 // ---------------------------------------------------------------- ground
 
-const ROAD_WIDTH: Record<string, number> = {
+export const ROAD_WIDTH: Record<string, number> = {
   motorway: 14,
   motorway_link: 7,
   trunk: 12,

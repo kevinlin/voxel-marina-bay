@@ -13,7 +13,7 @@
 # MB-10 to MB-14 cover the PBR textures, the four new tools of the six-slot belt and the controls panel. MB-06, MB-15 and
 # MB-16 cover the backdrop that breaks on its first hit and the game staying responsive after two towers fall (design:
 # docs/specs/design_perf-breakable-bay.md, "Hook and acceptance changes"). Each ID is exactly one Playwright test (MB-10 runs
-# its four tools inside that one test), so the gate has 17 IDs: MB-01 to MB-09, MB-04b, MB-10 to MB-16.
+# its four tools inside that one test), so the gate has 18 IDs: MB-01 to MB-09, MB-04b, MB-10 to MB-17.
 
 @marina-bay
 Feature: Players knock down a breakable Marina Bay Sands inside a static Marina Bay skyline
@@ -300,3 +300,28 @@ Feature: Players knock down a breakable Marina Bay Sands inside a static Marina 
     And the control cell, the facade 30 m above land at Tower 2's first outline vertex stepped 0.25 m inside, is non-zero: the tower stands
     And landmark:marina-bay-residences (Marina Bay Residences, about 150 m away) is not activated
     And landmark:esplanade is not activated
+
+  @MB-17 @timing
+  Scenario: MB-17 A ring of charges through the IR2 tower's base brings it down and holds the frame budget
+    # IR2 is the finished 2031 tower with its Skyloop crown (zone landmark ir2, 245 m). ir2Ring(24) is 24 charge sites round
+    # the tower's base with outward normals; 24 is the hook's maximum of live charges, and the count the simulation test
+    # (tests/sim/ir2-fall.test.ts) brings the tower down with. Every placeCharge must return true or the setup fails.
+    # ir2CrownTop() is the height of the Skyloop's highest point. It follows the debris bodies made of Skyloop cells once they
+    # detach, so it keeps reporting the crown while it falls. It is read in the page the moment the window ends, before any
+    # advance(), so it shows a fall that progressed in real time. The frame thresholds are MB-08's.
+    Given the game is ready
+    And the player has clicked "Click to play"
+    And the game has idled for 2 s
+    And the textures are bound and at least 60 frames have been drawn with them
+    And IR2 stands: ir2StandingTop() is at least 240 m, and ir2CrownTop() is recorded
+    And a ring of 24 charges is placed round the base of IR2 with ir2Ring(24) and every placeCharge returns true (the setup fails otherwise)
+    When the charges are detonated and real frames are recorded for 10 s
+    And the machine and the Chrome version are recorded in the test output
+    Then the frame window is real: frameTimes() holds the frames the browser delivered and its deltas add up to the window length
+    And p50 of the window is at most 33.3 ms
+    And p95 of the window is at most 50 ms
+    And max of the window is at most 250 ms
+    And ir2CrownTop(), read at the end of the window before any advance(), is at least 30 m below its value before the detonation
+    When the simulation advances 20 s
+    Then ir2StandingTop() is at most 100 m
+    And ir2CrownTop() is at most 60 m

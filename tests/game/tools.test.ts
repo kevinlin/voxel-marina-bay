@@ -1,15 +1,23 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import RAPIER from '@dimforge/rapier3d-compat';
+import { MeshBasicMaterial, Scene } from 'three';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import buildingsText from '../../public/data/buildings.json?raw';
 import { project } from '../../src/geo/project';
+import { IR2 } from '../../src/landmarks/ir2';
 import { mbs } from '../../src/landmarks/mbs';
 import { PLAYER, spawnState } from '../../src/game/player';
 import { BackdropIndex } from '../../src/game/raycast';
 import { AIRSTRIKE, CANNON, CHARGE, MAX_CHARGES, METEOR, ROCKET, SATCHEL, Tools, cannonPath, legRing, mbsTowerFootprints, throughDepth, toolsHookPart, type ExplosionEvent, type ToolEvent, type ToolSim, type ToolsOptions } from '../../src/game/tools';
+import { createHook } from '../../src/game/hook';
+import { IR2_CROWN_Y, ir2HookPart, ir2StandingTop } from '../../src/game/hook-wiring';
 import { carve, findFailures } from '../../src/sim/collapse';
-import type { CarveShape, Footprint, MarinaTestHook, Vec2, Vec3 } from '../../src/types';
+import { Debris } from '../../src/sim/debris';
+import type { CarveShape, Footprint, Island, MarinaTestHook, Vec2, Vec3 } from '../../src/types';
 import { SparseGrid } from '../../src/voxel/grid';
-import { M } from '../../src/voxel/materials';
+import { M, MATERIALS } from '../../src/voxel/materials';
 import { VoxelWriter } from '../../src/voxel/writer';
+import { pointInRing } from '../../src/world/ground';
+import { buildZone } from '../../src/world/zone';
 
 interface Call { shapes: CarveShape[]; cause: 'rocket' | 'charge' }
 
@@ -972,5 +980,187 @@ describe('new tools and the existing ones', () => {
     tools.use('charge', [0, 20, 5], [1, -3, 0]);
     for (let i = 0; i < 60; i++) tools.update(STEP);
     expect(events).toEqual([]);
+  });
+});
+
+// ---- the IR2 test hook (plan task I3) ---------------------------------------------------------------------------------
+
+/** Distance (m) in plan from (x, z) to the nearest edge of a closed ring. */
+function ringDistance(ring: Vec2[], x: number, z: number): number {
+  let best = Infinity;
+  for (let i = 0; i < ring.length; i++) {
+    const [ax, az] = ring[i], [bx, bz] = ring[(i + 1) % ring.length];
+    const dx = bx - ax, dz = bz - az;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz)));
+    best = Math.min(best, Math.hypot(x - (ax + t * dx), z - (az + t * dz)));
+  }
+  return best;
+}
+const meanOf = (ring: Vec2[]): Vec2 => [ring.reduce((a, q) => a + q[0], 0) / ring.length, ring.reduce((a, q) => a + q[1], 0) / ring.length];
+
+describe('IR2 test hook', () => {
+  let zone: SparseGrid;
+  beforeAll(() => {
+    zone = buildZone(JSON.parse(buildingsText) as Footprint[]);
+  }, 120_000);
+
+  it('ir2Ring returns count sites with outward normals on the IR2 tower', () => {
+    const part = toolsHookPart({ sim: new FakeSim(zone) });
+    for (const count of [8, 24]) expect(part.ir2Ring(count), `ir2Ring(${count})`).toHaveLength(count);
+    const ring = part.ir2Ring(24);
+    for (const { p, n } of ring) {
+      expect(Math.hypot(...n)).toBeCloseTo(1, 6);
+      expect(n[1], 'the normal is horizontal').toBe(0);
+      expect(ringDistance(IR2.towerOutline, p[0], p[2]), 'the site is on the tower outline, m').toBeLessThan(0.75);
+      expect(pointInRing(IR2.towerOutline, p[0] - n[0], p[2] - n[2]), '1 m against the normal is inside the tower').toBe(true);
+      expect(pointInRing(IR2.towerOutline, p[0] + n[0], p[2] + n[2]), '1 m along the normal is outside the tower').toBe(false);
+      expect(zone.get(...zone.toVoxel([p[0] - n[0] * 0.1, p[1], p[2] - n[2] * 0.1])), 'solid just behind the site').not.toBe(0);
+      expect(zone.get(...zone.toVoxel([p[0] + n[0] * 0.1, p[1], p[2] + n[2] * 0.1])), 'air just in front of the site').toBe(0);
+    }
+    let nearest = Infinity;
+    for (let i = 0; i < ring.length; i++) for (let j = i + 1; j < ring.length; j++) {
+      nearest = Math.min(nearest, Math.hypot(ring[i].p[0] - ring[j].p[0], ring[i].p[2] - ring[j].p[2]));
+    }
+    expect(nearest, 'the sites are spread round the outline, m').toBeGreaterThan(4);
+  });
+
+  it('every ir2Ring site is accepted as a charge, up to the hook maximum of 24', () => {
+    const tools = new Tools({ sim: new FakeSim(zone) });
+    const part = toolsHookPart(tools);
+    for (const { p, n } of part.ir2Ring(MAX_CHARGES)) expect(part.placeCharge(p, n)).toBe(true);
+    expect(tools.charges()).toHaveLength(MAX_CHARGES);
+  });
+
+  it('ir2StandingTop is at least 240 on the intact zone', () => {
+    expect(ir2StandingTop(zone)).toBeGreaterThanOrEqual(240);
+  });
+
+  it('ir2StandingTop reads the standing grid inside the tower outline only', () => {
+    const [cx, cz] = meanOf(IR2.towerOutline);
+    const grid = new SparseGrid(0.5, [Math.floor(cx) - 100, 0, Math.floor(cz) - 100], [400, 520, 400]);
+    expect(ir2StandingTop(grid), 'an empty grid').toBe(0);
+    const at = (x: number, y: number, z: number): Vec3 => grid.toVoxel([x, y, z]);
+    grid.set(...at(cx, 100.25, cz), M.Concrete); // inside the outline, top face at 100.5 m
+    grid.set(...at(cx + 60, 200.25, cz), M.Concrete); // 60 m out along x: past the 33 m half-length of the tower
+    expect(ringDistance(IR2.towerOutline, cx + 60, cz), 'the second voxel is outside the tower').toBeGreaterThan(20);
+    expect(ir2StandingTop(grid)).toBe(100.5);
+    grid.set(...at(cx, 100.25, cz), M.Air);
+    expect(ir2StandingTop(grid), 'nothing left inside the outline').toBe(0);
+  });
+
+  it('IR2_CROWN_Y is where the hulls past the wing ends start', () => {
+    // Columns of the Skyloop well clear of the tower outline hold hull and nothing else. Their lowest solid voxel above
+    // 100 m is the underside of the crown, which landmarks/ir2.ts calls LOWER_HULL.
+    const xs = IR2.skyloopOutline.map((q) => q[0]), zs = IR2.skyloopOutline.map((q) => q[1]);
+    const y0 = zone.toVoxel([0, 100, 0])[1];
+    let lowest = Infinity, columns = 0;
+    for (let x = Math.min(...xs); x <= Math.max(...xs); x += 0.5) for (let z = Math.min(...zs); z <= Math.max(...zs); z += 0.5) {
+      if (!pointInRing(IR2.skyloopOutline, x, z) || pointInRing(IR2.towerOutline, x, z) || ringDistance(IR2.towerOutline, x, z) < 3) continue;
+      const [ix, , iz] = zone.toVoxel([x, 0, z]);
+      for (let iy = y0; iy < zone.dims[1]; iy++) {
+        if (!zone.get(ix, iy, iz)) continue;
+        columns++;
+        lowest = Math.min(lowest, zone.origin[1] + iy * zone.voxelSize);
+        break;
+      }
+    }
+    expect(columns, 'Skyloop columns outside the tower').toBeGreaterThan(100);
+    expect(Math.abs(lowest - IR2_CROWN_Y), `lowest crown voxel at ${lowest} m`).toBeLessThanOrEqual(0.5);
+  });
+
+  describe('crown tracking', () => {
+    const dt = 1 / 60;
+    const [cx, cz] = meanOf(IR2.skyloopOutline);
+    const origin: Vec3 = [Math.floor(cx) - 20, 200, Math.floor(cz) - 20];
+    let world: RAPIER.World;
+    let scene: Scene;
+    let material: MeshBasicMaterial;
+    let debris: Debris;
+
+    beforeAll(async () => { await RAPIER.init(); });
+    beforeEach(() => {
+      world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+      scene = new Scene();
+      material = new MeshBasicMaterial({ vertexColors: true });
+      debris = new Debris(RAPIER, world, scene, material);
+    });
+    afterEach(() => {
+      debris.clear();
+      world.free();
+      material.dispose();
+    });
+
+    const bodies = () => {
+      const all: RAPIER.RigidBody[] = [];
+      world.forEachRigidBody((body) => all.push(body));
+      return all;
+    };
+    const solidIsland = (min: Vec3, size: Vec3): Island => {
+      const data = new Uint8Array(size[0] * size[1] * size[2]).fill(M.Concrete);
+      return { min, size, data, voxelSize: 0.5, mass: data.length * MATERIALS[M.Concrete].density, com: [min[0] + size[0] / 4, min[1] + size[1] / 4, min[2] + size[2] / 4] };
+    };
+    /** A 4 m x 4 m column standing from y 210 to 245 in the Skyloop's plan: its upper 23 m are above the hull (222 m). */
+    function column() {
+      const grid = new SparseGrid(0.5, origin, [80, 120, 80]);
+      for (let z = 36; z < 44; z++) for (let y = 20; y < 90; y++) for (let x = 36; x < 44; x++) grid.set(x, y, z, M.Concrete);
+      const island = solidIsland(grid.toMetres([36, 20, 36]), [8, 70, 8]);
+      expect(island.min[1]).toBe(210);
+      return {
+        grid,
+        island,
+        /** The column leaves the grid and becomes one body, as the worker's island does. */
+        detach() {
+          for (let z = 36; z < 44; z++) for (let y = 20; y < 90; y++) for (let x = 36; x < 44; x++) grid.set(x, y, z, M.Air);
+          debris.spawn(island);
+        },
+      };
+    }
+
+    it('ir2CrownTop follows the Skyloop once it detaches', () => {
+      const { grid, detach } = column();
+      const part = ir2HookPart(() => grid, debris);
+      expect(part.ir2CrownTop(), 'standing: the highest standing voxel above the hull').toBe(245);
+
+      detach();
+      expect(bodies()).toHaveLength(1);
+      expect(part.ir2CrownTop(), 'detached and not yet moved').toBeCloseTo(245, 3);
+
+      for (let i = 0; i < 120; i++) debris.step(dt); // 2 s of free fall
+      const dropped = 210 - bodies()[0].translation().y;
+      expect(dropped, 'metres fallen').toBeGreaterThan(15);
+      expect(part.ir2CrownTop(), 'the crown fell with the body').toBeCloseTo(245 - dropped, 3);
+    });
+
+    it('ir2CrownTop tracks the Skyloop cells, not the highest piece of whatever fell', () => {
+      world.gravity.y = 0;
+      const { grid, detach } = column();
+      const part = ir2HookPart(() => grid, debris);
+      detach();
+      // The column turns over, so its old foot (210 m) is now the highest part of the body, and the hull's underside
+      // (222 m, 12 m up the column) is the highest part of the crown.
+      bodies()[0].setRotation({ x: 0, y: 0, z: 1, w: 0 }, true);
+      debris.step(dt);
+      expect(part.ir2CrownTop(), 'the crown part of the turned-over column').toBeCloseTo(210 - (IR2_CROWN_Y - 210), 3);
+
+      // Lower tower debris carried above the crown, and a crown-height piece from somewhere else in the zone, are not the Skyloop.
+      debris.spawn(solidIsland([origin[0] + 4, 100, origin[2] + 4], [8, 20, 8]));
+      bodies().at(-1)!.setTranslation({ x: origin[0] + 4, y: 400, z: origin[2] + 4 }, true);
+      debris.spawn(solidIsland([origin[0] + 400, 230, origin[2]], [8, 20, 8]));
+      debris.step(dt);
+      expect(part.ir2CrownTop()).toBeCloseTo(210 - (IR2_CROWN_Y - 210), 3);
+
+      debris.clear();
+      expect(part.ir2CrownTop(), 'no debris and nothing standing above the hull').toBe(0);
+    });
+
+    it('the hook composes the three IR2 methods and says "not wired" for a part that is missing', () => {
+      expect(() => createHook([]).ir2Ring(8)).toThrow('not wired: ir2Ring');
+      expect(() => createHook([]).ir2StandingTop()).toThrow('not wired: ir2StandingTop');
+      expect(() => createHook([]).ir2CrownTop()).toThrow('not wired: ir2CrownTop');
+      const hook = createHook([toolsHookPart({ sim: new FakeSim(zone) }), ir2HookPart(() => zone, debris)]);
+      expect(hook.ir2Ring(6)).toHaveLength(6);
+      expect(hook.ir2StandingTop()).toBeGreaterThanOrEqual(240);
+      expect(hook.ir2CrownTop()).toBeGreaterThanOrEqual(240);
+    });
   });
 });

@@ -22,6 +22,7 @@ Data and asset scripts (rarely needed, outputs are committed):
 
 - `npm run fetch-osm`: pulls raw OSM from Overpass into `data/osm/raw.json` (network).
 - `npm run build-osm`: turns `raw.json` into `public/data/buildings.json` and `ground.json` (no network). `data/height-overrides.json` patches building heights.
+- `npm run build-streets`: builds `public/data/streets.json` and `streets.bin` offline from the committed OSM, building and ground files.
 - `npx tsx scripts/hero-outlines.ts <group> <osm id>...` exports world-metre polygons from `public/data/buildings.json` to `src/landmarks/towers/<group>.outlines.ts`.
 - `npm run fetch-pbr`: downloads the CC0 ambientCG 1K sets listed in `scripts/texture-sources.json` into `data/tex-src/pbr/` (network, skips existing).
 - `npm run gen-textures`: generates landmark swatches `data/tex-src/gen/<surface>.png` via baoyu-image-gen (codex-cli) from `data/texture-refs/`; uses image-generation quota, don't run without asking.

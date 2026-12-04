@@ -20,6 +20,8 @@ export interface FrameSample {
   browserFrames: number;
   /** Wall time the window really lasted, ms (setTimeout overshoots a little). */
   elapsedMs: number;
+  /** ir2CrownTop() read in the page right after the frames were taken, before the driver gets a turn (so before any advance()). Only when asked for. */
+  ir2CrownTop?: number;
 }
 
 /** One sample of the line scan: distance along the line, the world point, the material id there (0 = air). */
@@ -128,6 +130,16 @@ export class Game {
   legRing(tower: Tower, leg: Leg, count: number): Promise<ChargePoint[]> {
     return this.page.evaluate(([t, l, c]) => window.__marina!.legRing(t, l, c), [tower, leg, count] as const);
   }
+  /** Charge sites round the base of the IR2 tower, with outward normals (read-only: nothing is placed). */
+  ir2Ring(count: number): Promise<ChargePoint[]> {
+    return this.page.evaluate((c) => window.__marina!.ir2Ring(c), count);
+  }
+  ir2StandingTop(): Promise<number> {
+    return this.page.evaluate(() => window.__marina!.ir2StandingTop());
+  }
+  ir2CrownTop(): Promise<number> {
+    return this.page.evaluate(() => window.__marina!.ir2CrownTop());
+  }
 
   /** Places every charge in one page round trip, in the order given. Returns what the hook answered for each (false: not accepted). */
   placeCharges(points: ChargePoint[]): Promise<boolean[]> {
@@ -221,10 +233,12 @@ export class Game {
    * and return the hook's frame buffer next to an independent in-page rAF count. Done in one evaluate so the window
    * starts exactly at the detonation and no driver round trip lands inside it. The timer is armed before detonate(),
    * so a main-thread stall inside detonate() counts toward the window instead of pushing its end out.
+   * `ir2CrownTop` also reads hook.ir2CrownTop() after the frames and the elapsed time were taken, in the same task, so the read
+   * (it scans the debris) lands in no frame of the window and shows where the crown was when the window ended.
    */
-  sampleFrames(opts: { durationMs: number; detonate?: boolean }): Promise<FrameSample> {
+  sampleFrames(opts: { durationMs: number; detonate?: boolean; ir2CrownTop?: boolean }): Promise<FrameSample> {
     return this.page.evaluate(
-      async ({ durationMs, detonate }) => {
+      async ({ durationMs, detonate, ir2CrownTop }) => {
         const hook = window.__marina!;
         let browserFrames = 0;
         let live = true;
@@ -238,9 +252,10 @@ export class Game {
         if (detonate) hook.detonate();
         await windowEnds;
         live = false;
-        return { frames: hook.frameTimes(), browserFrames, elapsedMs: performance.now() - t0 };
+        const sample = { frames: hook.frameTimes(), browserFrames, elapsedMs: performance.now() - t0 };
+        return ir2CrownTop ? { ...sample, ir2CrownTop: hook.ir2CrownTop() } : sample;
       },
-      { durationMs: opts.durationMs, detonate: opts.detonate ?? false },
+      { durationMs: opts.durationMs, detonate: opts.detonate ?? false, ir2CrownTop: opts.ir2CrownTop ?? false },
     );
   }
 }

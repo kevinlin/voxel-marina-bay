@@ -1,5 +1,6 @@
 // Fetches raw OpenStreetMap data for the Marina Bay world box from Overpass.
-// Usage: npm run fetch-osm   (writes data/osm/raw.json)
+// Usage: npm run fetch-osm         (writes data/osm/raw.json)
+//        npm run fetch-osm-nodes   (--nodes: traffic signals, stop/give-way and crossing nodes -> data/osm/nodes.json; raw.json untouched)
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,8 +27,15 @@ const query = `[out:json][timeout:180];
   way["highway"](${bbox});
 );
 out geom;`;
+const nodesQuery = `[out:json][timeout:180];
+(
+  node["highway"~"^(traffic_signals|stop|give_way|crossing)$"](${bbox});
+  node["crossing"](${bbox});
+);
+out;`;
+const NODES = process.argv.includes('--nodes');
 
-const out = resolve(dirname(fileURLToPath(import.meta.url)), '../data/osm/raw.json');
+const out = resolve(dirname(fileURLToPath(import.meta.url)), NODES ? '../data/osm/nodes.json' : '../data/osm/raw.json');
 const headers = {
   'Content-Type': 'application/x-www-form-urlencoded',
   'User-Agent': 'Mozilla/5.0 (compatible; osm-data-fetch/1.0)',
@@ -38,7 +46,7 @@ let lastErr;
 for (const url of ENDPOINTS) {
   try {
     console.log(`Querying ${url} ...`);
-    const res = await fetch(url, { method: 'POST', headers, body: 'data=' + encodeURIComponent(query),
+    const res = await fetch(url, { method: 'POST', headers, body: 'data=' + encodeURIComponent(NODES ? nodesQuery : query),
       signal: AbortSignal.timeout(240_000),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -46,6 +54,12 @@ for (const url of ENDPOINTS) {
     if (!Array.isArray(json.elements) || json.elements.length === 0) throw new Error('no elements in response');
     await mkdir(dirname(out), { recursive: true });
     await writeFile(out, JSON.stringify(json));
+    if (NODES) {
+      const count = (k, v) => json.elements.filter((e) => e.tags?.[k] === v).length;
+      console.log(`Wrote ${out}: ${json.elements.length} nodes, traffic_signals ${count('highway', 'traffic_signals')}, ` +
+        `stop ${count('highway', 'stop')}, give_way ${count('highway', 'give_way')}, crossing ${count('highway', 'crossing')}`);
+      process.exit(0);
+    }
     const hasGeom = (e) => Array.isArray(e.geometry) || (e.members ?? []).some((m) => Array.isArray(m.geometry));
     const buildings = json.elements.filter((e) => e.tags?.building && hasGeom(e));
     const parts = json.elements.filter((e) => e.tags?.['building:part'] && !e.tags?.building && hasGeom(e));

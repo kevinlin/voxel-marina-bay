@@ -29,7 +29,7 @@ beforeAll(() => {
 
 describe('registry', () => {
   it('lists every zone and backdrop landmark once, by layer', () => {
-    expect(ZONE_LANDMARKS.map((l) => l.id).sort()).toEqual(['artscience', 'helix', 'ir2-site', 'lv-maison', 'mbs'].sort());
+    expect(ZONE_LANDMARKS.map((l) => l.id).sort()).toEqual(['artscience', 'helix', 'ir2', 'lv-maison', 'mbs'].sort());
     expect(ZONE_LANDMARKS.every((l) => l.layer === 'zone')).toBe(true);
     expect(BACKDROP_LANDMARKS.every((l) => l.layer === 'backdrop')).toBe(true);
     const ids = ALL_LANDMARKS.map((l) => l.id);
@@ -46,7 +46,7 @@ describe('registry', () => {
       expect(z, l.id).toBeLessThan(ZONE.max[2]);
     }
     expect(ZONE.min[1]).toBe(-6);
-    expect(ZONE.max[1]).toBe(230);
+    expect(ZONE.max[1]).toBe(260);
   });
 });
 
