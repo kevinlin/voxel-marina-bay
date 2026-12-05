@@ -171,7 +171,7 @@ The test hook `window.__marina` gets capture controls, so tests and capture shar
 ## Thumbnail and YouTube package
 
 - Thumbnail 1280×720 JPG under 2 MB. Base is a real frame (a falling tower). Three typography-only versions from the card template.
-- Up to six OpenAI image edits on real frames for extra versions. An edit may crop, regrade and add type. One that invents or changes geometry is rejected. Each edit is saved next to its source frame for comparison.
+- Up to six OpenAI generations of title lettering only (voxel-style, transparent background), composited in code over untouched real frames. An AI edit of the frame itself would regenerate the game's geometry, so it isn't used. A pixel diff proves the frame outside the lettering is unchanged.
 - The user picks one. Sign-off records its SHA-256.
 - `trailer/youtube.md`:
   - Title and description. The description has the link, "Map data © OpenStreetMap contributors" with `https://www.openstreetmap.org/copyright`, the not-affiliated line, the capture note, a controls teaser, and the score's source.
