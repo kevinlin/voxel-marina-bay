@@ -220,6 +220,8 @@ const LOOK = 0.0022;
 /** Wheel travel (px) that moves the belt one slot. */
 export const WHEEL_STEP = 50;
 const LINE_PX = 16; // a wheel that reports lines instead of pixels
+/** Seconds between cannon shots while the left button is held. */
+export const CANNON_BURST = 0.25;
 const PITCH_LIMIT = Math.PI / 2 - 0.01;
 
 export class Player {
@@ -233,6 +235,8 @@ export class Player {
   private readonly input: PlayerInput = { forward: false, back: false, left: false, right: false, jump: false, down: false, fast: false };
   private readonly disposers: (() => void)[] = [];
   private wheel = 0;
+  private held = false; // left button down since a use
+  private reload = 0; // s until the next held cannon shot
 
   constructor(
     private readonly camera: THREE.PerspectiveCamera,
@@ -255,8 +259,11 @@ export class Player {
     });
     on<MouseEvent>(dom, 'mousedown', (e) => {
       if (e.button !== 0 || !this.locked || this.paused) return;
+      this.held = true;
+      this.reload = CANNON_BURST;
       this.handlers.onUse?.(this.eye(), this.look(), this.tool);
     });
+    on<MouseEvent>(doc, 'mouseup', (e) => { if (e.button === 0) this.held = false; });
     on<WheelEvent>(doc, 'wheel', (e) => {
       if (!this.locked || this.paused) return;
       this.wheel += e.deltaY * (e.deltaMode === 1 ? LINE_PX : 1);
@@ -311,6 +318,10 @@ export class Player {
   update(dt: number): void {
     if (!this.paused) stepPlayer(this.state, this.input, dt, this.world);
     this.syncCamera();
+    if (this.held && !this.paused && this.tool === 'cannon' && (this.reload -= dt) <= 0) {
+      this.reload += CANNON_BURST;
+      this.handlers.onUse?.(this.eye(), this.look(), this.tool);
+    }
   }
 
   dispose(): void {
@@ -325,6 +336,7 @@ export class Player {
 
   private releaseKeys(): void {
     for (const k of Object.keys(this.input) as (keyof PlayerInput)[]) this.input[k] = false;
+    this.held = false; // the mouseup may never arrive after Esc or alt-tab
   }
 
   private key(e: KeyboardEvent, down: boolean): void {

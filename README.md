@@ -32,7 +32,7 @@ npm run build && npm run preview
 | `2` | Cutting charge |
 | `3` | Satchel |
 | `4` | Air strike |
-| `5` | Cannon |
+| `5` | Cannon (hold the left button to keep firing) |
 | `6` | Meteor |
 | Mouse wheel | Next or previous tool |
 | `Q` | Swap back to the last tool |
@@ -46,13 +46,15 @@ To drop a tower, ring one of its legs with about 8 charges near the base and det
 
 ## How it works
 
-- The area around MBS is one grid of 0.5 m voxels you can break. Landmarks are modelled by hand in `src/landmarks/`, and the other buildings are extruded from OpenStreetMap footprints.
-- The rest of the skyline is a static backdrop at 1 m voxels. Rockets explode on it but don't damage it.
+- Landmarks and the bay-front towers are modelled by hand in `src/landmarks/`. Every other building is extruded from its OpenStreetMap footprint.
+- The area around Marina Bay Sands and IR2 starts as one grid of 0.5 m voxels you can break. The rest of the bay is a static backdrop of 1 m voxels.
+- The first hit on a backdrop building rebuilds it at 0.5 m in the breakable grid, along with whatever holds it up, and then the hit goes through. Blasts and falling debris do the same to the buildings they reach. `R` puts the backdrop back.
 - A Web Worker owns the breakable grid. It carves out voxels and meshes the chunks that changed. It also checks what's still supported: connectivity, plus a load and balance check so towers topple instead of hanging.
-- Pieces that break off become Rapier rigid bodies. Heavy, fast debris carves into whatever it hits and sets off a new collapse check there.
-- Rendering uses three.js. Render resolution drops on its own to hold the frame rate.
+- Pieces that break off become Rapier rigid bodies. Heavy, fast debris carves into whatever it hits and sets off a new collapse check there. Debris that comes to rest freezes, so big piles cost almost nothing.
+- Rendering uses three.js. The shader picks each voxel's texture by its material, so facades and logos break with their walls, and a texture stays on its piece when it falls. To hold the frame rate, the game turns off ambient occlusion first, then lowers the render resolution.
+- Streets, kerbs, road markings and signs are built offline from OpenStreetMap into `public/data/streets.*` and drawn as a ground layer. They don't break.
 
-Design spec: [docs/specs/design_voxel-marina-bay.md](docs/specs/design_voxel-marina-bay.md).
+Design specs are in [docs/specs/](docs/specs/), starting with [design_voxel-marina-bay.md](docs/specs/design_voxel-marina-bay.md). What changed in each release: [CHANGELOG.md](CHANGELOG.md).
 
 ## Tests
 

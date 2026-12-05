@@ -6,9 +6,14 @@ Versions 0.1.0 to 0.5.0 were numbered after the fact, one per development round.
 
 ## [0.5.1] - 2026-12-05
 
+### Added
+
+- Hold the left mouse button with the cannon in hand to keep firing, four shots a second. The cannon's hint on the belt says so.
+
 ### Changed
 
 - The README controls table lists every control in the game: all six tools, the mouse wheel, Q, G, H and the fly keys. Before, it showed only the 0.1.0 controls.
+- The README "How it works" section describes the game as it is now, including backdrop buildings that break on the first hit, debris that freezes at rest, textures and the street layer. Before, it described 0.1.0.
 
 ## [0.5.0] - 2026-12-04
 

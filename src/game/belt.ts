@@ -15,7 +15,7 @@ export const BELT: readonly BeltSlot[] = [
   { id: 'charge', key: '2', name: 'Cutting charge', hint: 'Click to stick charges on a wall, then press G to cut them all at once.' },
   { id: 'satchel', key: '3', name: 'Satchel', hint: 'Click to throw. It sticks where it lands and blows 3.5 s later, or press G.' },
   { id: 'airstrike', key: '4', name: 'Air strike', hint: 'Click to mark a spot. Three bombs fall in a line away from you.' },
-  { id: 'cannon', key: '5', name: 'Cannon', hint: 'Click to fire a shell that bores straight through walls.' },
+  { id: 'cannon', key: '5', name: 'Cannon', hint: 'Click to fire a shell that bores straight through walls. Hold to keep firing.' },
   { id: 'meteor', key: '6', name: 'Meteor', hint: 'Click to mark a spot. A meteor lands there 3 s later and digs deep.' },
 ];
 

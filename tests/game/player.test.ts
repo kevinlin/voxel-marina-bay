@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { Player, stepPlayer, SUBSTEP, WHEEL_STEP, type PlayerInput, type PlayerState } from '../../src/game/player';
+import { CANNON_BURST, Player, stepPlayer, SUBSTEP, WHEEL_STEP, type PlayerInput, type PlayerState } from '../../src/game/player';
 import { BackdropIndex } from '../../src/game/raycast';
 import type { Footprint, ToolId, Vec3 } from '../../src/types';
 import { SparseGrid } from '../../src/voxel/grid';
@@ -113,6 +113,31 @@ describe('belt input', () => {
     expect(r.used).toEqual(['cannon']);
     r.key('KeyG');
     expect(r.detonated()).toBe(1);
+  });
+
+  it('holding the button keeps the cannon firing until release; other tools fire once', () => {
+    const r = rig();
+    const hold = (s: number) => { for (let t = 0; t < s - 1e-9; t += 1 / 60) r.player.update(1 / 60); };
+    r.key('Digit5');
+    fire(r.canvas, 'mousedown', { button: 0 });
+    hold(CANNON_BURST * 3 + 0.05); // a click, then three repeats
+    expect(r.used).toEqual(Array(4).fill('cannon'));
+    fire(r.doc, 'mouseup', { button: 0 });
+    hold(1);
+    expect(r.used.length).toBe(4);
+
+    fire(r.canvas, 'mousedown', { button: 0 });
+    r.doc.pointerLockElement = null;
+    fire(r.doc, 'pointerlockchange'); // Esc while held: no mouseup arrives
+    r.doc.pointerLockElement = r.canvas;
+    fire(r.doc, 'pointerlockchange');
+    hold(1);
+    expect(r.used.length).toBe(5);
+
+    r.key('Digit1');
+    fire(r.canvas, 'mousedown', { button: 0 });
+    hold(1);
+    expect(r.used.slice(5)).toEqual(['rocket']);
   });
 });
 
