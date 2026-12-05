@@ -7,9 +7,11 @@ import { createAudio, type Audio } from './audio/audio';
 import { LEVELS } from './config';
 import { Particles } from './fx/particles';
 import { Activator } from './game/activation';
-import { Game, createGameHook, createReadiness, landmarkBoxes, type AudioLike } from './game/hook-wiring';
+import {
+  Game, SoundLog, captureHookPart, createGameHook, createReadiness, landmarkBoxes, playerHookPart, recordingAudio,
+} from './game/hook-wiring';
 import { GameLoop } from './game/loop';
-import { Player } from './game/player';
+import { Player, aimAt, cameraPose } from './game/player';
 import { BackdropIndex } from './game/raycast';
 import { mbsTowerFootprints } from './game/tools';
 import { BackdropTiles } from './render/backdrop-tiles';
@@ -22,7 +24,7 @@ import { loadVoxelTextures } from './render/voxel-textures';
 import { Debris } from './sim/debris';
 import { SimClient } from './sim/client';
 import { StaticColliders } from './sim/static-colliders';
-import type { Footprint, GroundData, StreetsData, TextureStatus, Vec3 } from './types';
+import type { Footprint, GroundData, StreetsData, TextureStatus } from './types';
 import { createControlsPanel } from './ui/controls';
 import { createHud } from './ui/hud';
 import { createStartScreen } from './ui/start-screen';
@@ -181,14 +183,13 @@ async function main() {
 
   // ---- presentation ----
   const hud = createHud();
-  createControlsPanel();
+  const controls = createControlsPanel();
   const particles = new Particles(kit.scene);
-  // The AudioContext may only start inside the "Click to play" gesture, so audio is created there.
+  // The AudioContext may only start inside the "Click to play" gesture, so audio is created there. The facade also
+  // logs every sound asked for after capture() (hook `sounds()`), whether or not audio exists yet.
   let audio: Audio | undefined;
-  const audioFacade: AudioLike = {
-    play: (name, p, gain) => audio?.play(name, p, gain),
-    stopAll: () => audio?.stopAll(),
-  };
+  const soundLog = new SoundLog();
+  const audioFacade = recordingAudio(() => audio, soundLog);
 
   const game = new Game({
     client,
@@ -250,7 +251,7 @@ async function main() {
       // Esc / lost pointer lock: the start screen listens for pointerlockchange itself and reopens with the reason.
     },
   );
-  createStartScreen({
+  const startScreen = createStartScreen({
     canvas,
     onPlay: () => {
       if (!audio) {
@@ -265,14 +266,7 @@ async function main() {
 
   // ?cam=x,y,z,tx,ty,tz puts the (flying) player at an eye position looking at a target: for screenshots.
   const q = params.get('cam')?.split(',').map(Number);
-  if (q && q.length >= 6 && q.every(Number.isFinite)) {
-    const d: Vec3 = [q[3] - q[0], q[4] - q[1], q[5] - q[2]];
-    const len = Math.hypot(...d);
-    player.state.pos = [q[0], q[1] - 1.62, q[2]];
-    player.state.yaw = Math.atan2(-d[0], -d[2]);
-    player.state.pitch = Math.asin(d[1] / len);
-    player.state.fly = true;
-  }
+  if (q && q.length >= 6 && q.every(Number.isFinite)) aimAt(player.state, [q[0], q[1], q[2]], [q[3], q[4], q[5]]);
 
   // ---- the loop: fixed 1/60 s steps, one render per animation frame ----
   const loop = new GameLoop({
@@ -292,7 +286,21 @@ async function main() {
     settle: () => game.settled(),
   });
   loop.start();
-  gameHook.wire(game, loop, () => player.tool);
+  gameHook.wire(game, loop, () => player.tool, [
+    playerHookPart(player, () => cameraPose(kit.camera)),
+    captureHookPart({
+      loop,
+      sounds: soundLog,
+      enter: () => {
+        kit.quality.pin(1); // AO on, render scale 1, no more adaptation for the life of the page
+        startScreen.dialog.close(); // nothing in capture asks for pointer lock, so it stays closed
+        controls.element.hidden = true;
+      },
+      hud: (visible) => {
+        hud.element.hidden = !visible;
+      },
+    }),
+  ]);
 
   // ---- ready: zone meshes + colliders, every backdrop tile and the landmark boxes are in, input is attached ----
   await Promise.all([zoneDone, backdropDone, boxesDone]);

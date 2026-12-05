@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { LEVELS } from '../config';
 import { project } from '../geo/project';
-import type { ToolId, Vec3 } from '../types';
+import type { CameraPose, ToolId, Vec3 } from '../types';
 import type { SparseGrid } from '../voxel/grid';
 import { BELT, stepTool } from './belt';
 import type { BackdropIndex } from './raycast';
@@ -57,6 +57,32 @@ export function spawnState(): PlayerState {
   const [x, z] = project(SPAWN_LATLON[0], SPAWN_LATLON[1]);
   const yaw = Math.atan2(-(LOOK_AT[0] - x), -(LOOK_AT[1] - z));
   return { pos: [x, LEVELS.land + 0.5, z], vel: [0, 0, 0], yaw, pitch: SPAWN_PITCH, fly: false, onGround: false };
+}
+
+/**
+ * Puts the player in fly mode with the eye at `eye`, looking at `target` (world metres). Feet sit `PLAYER.eye` under
+ * the eye; yaw 0 looks along -z and pitch is the elevation of the line of sight. Shared by `?cam=` and the hook's
+ * `view`. Returns false and changes nothing when the points are not finite or coincide.
+ */
+export function aimAt(state: PlayerState, eye: Vec3, target: Vec3): boolean {
+  const d: Vec3 = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]];
+  const len = Math.hypot(...d);
+  if (!Number.isFinite(len) || len === 0) return false; // NaN or infinite in either point also lands here
+  state.pos = [eye[0], eye[1] - PLAYER.eye, eye[2]];
+  state.vel = [0, 0, 0];
+  state.yaw = Math.atan2(-d[0], -d[2]);
+  state.pitch = Math.asin(d[1] / len);
+  state.fly = true;
+  return true;
+}
+
+/** Eye, forward and up of a camera in world metres, as plain arrays. */
+export function cameraPose(camera: THREE.Camera): CameraPose {
+  camera.updateMatrixWorld();
+  const forward = camera.getWorldDirection(new THREE.Vector3());
+  const up = new THREE.Vector3(0, 1, 0).transformDirection(camera.matrixWorld);
+  const eye = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
+  return { eye: [eye.x, eye.y, eye.z], forward: [forward.x, forward.y, forward.z], up: [up.x, up.y, up.z] };
 }
 
 const EPS = 1e-5;
@@ -313,6 +339,15 @@ export class Player {
 
   respawn(): void {
     Object.assign(this.state, spawnState());
+  }
+
+  /**
+   * Flies the player to `eye`, looking at `target`, and moves the rendered camera there at once (no step needed, and
+   * nothing here depends on pointer lock). Throws a RangeError when the two points coincide or are not finite.
+   */
+  view(eye: Vec3, target: Vec3): void {
+    if (!aimAt(this.state, eye, target)) throw new RangeError('view: eye and target must be finite and different points');
+    this.syncCamera();
   }
 
   update(dt: number): void {

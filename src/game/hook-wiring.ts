@@ -9,7 +9,7 @@ import { debrisHookPart, type Debris } from '../sim/debris';
 import type { CarvedReply, SimClient, Stale } from '../sim/client';
 import type { StaticColliders } from '../sim/static-colliders';
 import type { Hud } from '../ui/hud';
-import type { BackdropItemId, CarveShape, ChunkUpdate, Island, Landmark, MarinaTestHook, ToolId, Vec3 } from '../types';
+import type { BackdropItemId, CameraPose, CarveShape, ChunkUpdate, Island, Landmark, MarinaTestHook, SoundEntry, ToolId, Vec3 } from '../types';
 import { CHUNK, SparseGrid } from '../voxel/grid';
 import { MATERIALS } from '../voxel/materials';
 import { VoxelWriter } from '../voxel/writer';
@@ -18,6 +18,7 @@ import type { Activator } from './activation';
 import { createHook } from './hook';
 import type { GameLoop } from './loop';
 import type { Aabb } from './raycast';
+import { BELT } from './belt';
 
 /** Sound and effect thresholds. Masses are the Island/material density sums (about 2.4 per concrete voxel). */
 export const SOUND = {
@@ -398,6 +399,111 @@ export class Game {
   };
 }
 
+// ---- capture controls -------------------------------------------------------------------------------------------------
+
+/**
+ * Every sound the game asks for once `start()` has been called, whether or not an AudioContext exists. `frame` is the
+ * number of finished `stepFrame()` calls (each one ends with `advance()`), so a sound asked for before frame N's
+ * `stepFrame()`, during it, or while it waits for the worker all carry N: the index, from 0, of the frame being produced.
+ */
+export class SoundLog {
+  private on = false;
+  private count = 0;
+  private list: SoundEntry[] = [];
+
+  get recording(): boolean {
+    return this.on;
+  }
+
+  /** Finished `stepFrame()` calls since `start()`. */
+  get frame(): number {
+    return this.count;
+  }
+
+  /** Begins logging. Calling it again changes nothing: the count keeps running from the first call. */
+  start(): void {
+    this.on = true;
+  }
+
+  record(name: SfxName, p?: Vec3, gain?: number): void {
+    if (this.on) this.list.push({ name, p: p && [p[0], p[1], p[2]], gain, frame: this.count });
+  }
+
+  /** One `stepFrame()` has finished. */
+  advance(): void {
+    if (this.on) this.count++;
+  }
+
+  /** A copy: the caller may change it freely. */
+  entries(): SoundEntry[] {
+    return this.list.map((e) => ({ ...e, p: e.p && [e.p[0], e.p[1], e.p[2]] }));
+  }
+}
+
+/**
+ * The game's audio as the rest of the game sees it: every `play` is logged first, then forwarded to the real audio if
+ * there is one yet (it exists only after the "Click to play" gesture).
+ */
+export function recordingAudio(inner: () => AudioLike | undefined, log: SoundLog): AudioLike {
+  return {
+    play: (name, p, gain) => {
+      log.record(name, p, gain);
+      inner()?.play(name, p, gain);
+    },
+    stopAll: () => inner()?.stopAll(),
+  };
+}
+
+export interface CaptureControls {
+  loop: Pick<GameLoop, 'capture' | 'stepFrame'>;
+  sounds: SoundLog;
+  /** Runs once, on the first `capture()`: pin quality, hide the start screen and the controls panel. */
+  enter(): void;
+  /** Runs on every `capture()`: show or hide the HUD. */
+  hud(visible: boolean): void;
+}
+
+/** `capture`, `stepFrame` and `sounds`. */
+export function captureHookPart(c: CaptureControls): Pick<MarinaTestHook, 'capture' | 'stepFrame' | 'sounds'> {
+  let entered = false;
+  return {
+    capture(opts) {
+      if (!entered) {
+        c.loop.capture(); // first, so rAF stops stepping and rendering at once
+        c.sounds.start();
+        c.enter();
+        entered = true;
+      }
+      c.hud(opts?.hud === true);
+    },
+    async stepFrame() {
+      await c.loop.stepFrame();
+      c.sounds.advance();
+    },
+    sounds: () => c.sounds.entries(),
+  };
+}
+
+export interface PlayerLike {
+  select(tool: ToolId): void;
+  view(eye: Vec3, target: Vec3): void;
+}
+
+/**
+ * `view`, `select` and `camera`. `select` goes through the player's own selection, the path a key press takes, so the
+ * HUD belt shows it and `tool()` returns it.
+ */
+export function playerHookPart(player: PlayerLike, camera: () => CameraPose): Pick<MarinaTestHook, 'view' | 'select' | 'camera'> {
+  return {
+    view: (eye, target) => player.view(eye, target),
+    select: (tool) => {
+      if (!BELT.some((b) => b.id === tool)) throw new Error(`select: unknown tool "${String(tool)}"`);
+      player.select(tool);
+    },
+    camera,
+  };
+}
+
 // ---- readiness and the hook ------------------------------------------------------------------------------------------
 
 export interface Readiness {
@@ -552,8 +658,11 @@ export function ir2HookPart(mirror: () => SparseGrid, debris: Debris): Pick<Mari
  */
 export function createGameHook(readiness: Readiness, textures?: Pick<MarinaTestHook, 'textures'>): {
   hook: MarinaTestHook;
-  /** `selected` is the player's current tool (for `hook.tool()`); without it `tool()` stays "not wired". */
-  wire(game: Game, loop: GameLoop, selected?: () => ToolId): void;
+  /**
+   * `selected` is the player's current tool (for `hook.tool()`); without it `tool()` stays "not wired". `extra` are
+   * parts for what only main.ts owns (the player, camera, audio, start screen, HUD); they are added last.
+   */
+  wire(game: Game, loop: GameLoop, selected?: () => ToolId, extra?: Partial<MarinaTestHook>[]): void;
 } {
   const parts: Partial<MarinaTestHook>[] = [
     {
@@ -567,7 +676,7 @@ export function createGameHook(readiness: Readiness, textures?: Pick<MarinaTestH
   const hook = createHook(parts);
   return {
     hook,
-    wire(game, loop, selected) {
+    wire(game, loop, selected, extra) {
       parts.push(
         toolsHookPart(game.tools),
         // stats: the game's counters plus the debris part's `bodies` and `impactCarves`
@@ -584,6 +693,7 @@ export function createGameHook(readiness: Readiness, textures?: Pick<MarinaTestH
         },
       );
       if (selected) parts.push({ tool: selected });
+      if (extra) parts.push(...extra);
     },
   };
 }
