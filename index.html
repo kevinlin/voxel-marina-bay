@@ -14,10 +14,10 @@
       if (location.hostname === 'voxel-marina-bay.vercel.app') {
         const measurementId = 'G-MN8K3Y8K80';
         window.dataLayer = window.dataLayer || [];
-        function gtag() { window.dataLayer.push(arguments); }
+        window.gtag = function () { window.dataLayer.push(arguments); };
 
-        gtag('js', new Date());
-        gtag('config', measurementId, {
+        window.gtag('js', new Date());
+        window.gtag('config', measurementId, {
           allow_google_signals: false,
           allow_ad_personalization_signals: false,
         });

@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { createStartScreen, REASON_LOST, REASON_REFUSED } from '../../src/ui/start-screen';
 import { FakeCanvas, FakeDialog, FakeDocument, FakeElement } from './fake-dom';
 
-const setup = (onPlay?: () => void) => {
-  const doc = new FakeDocument();
+const setup = (onPlay?: () => void, gtag?: Window['gtag']) => {
+  const doc = Object.assign(new FakeDocument(), { defaultView: { gtag } });
   const canvas = new FakeCanvas();
   const screen = createStartScreen({
     doc: doc as unknown as Document,
@@ -64,6 +64,23 @@ describe('start screen content', () => {
 });
 
 describe('start screen play and pointer lock', () => {
+  it('reports one game_start per play click, including retries', () => {
+    const gtag = vi.fn();
+    const { doc, button, screen } = setup(undefined, gtag);
+
+    expect(gtag).not.toHaveBeenCalled();
+    button.dispatch('click');
+    doc.dispatch('pointerlockerror');
+    button.dispatch('click');
+    screen.dispose();
+    button.dispatch('click');
+
+    expect(gtag.mock.calls).toEqual([
+      ['event', 'game_start'],
+      ['event', 'game_start'],
+    ]);
+  });
+
   it('click runs onPlay (audio unlock), requests lock from the click, then closes', () => {
     const order: string[] = [];
     const { button, canvas, dialog } = setup(() => order.push('play'));

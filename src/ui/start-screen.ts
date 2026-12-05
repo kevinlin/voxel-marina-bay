@@ -107,6 +107,7 @@ export function createStartScreen(opts: StartScreenOptions): StartScreen {
     }
     if (dialog.open) dialog.close();
   };
+  const trackPlay = () => doc.defaultView?.gtag?.('event', 'game_start');
   const onLockError = () => {
     locked = false;
     show(REASON_REFUSED);
@@ -122,6 +123,7 @@ export function createStartScreen(opts: StartScreenOptions): StartScreen {
 
   dialog.addEventListener('cancel', onCancel);
   button.addEventListener('click', onClick);
+  button.addEventListener('click', trackPlay);
   doc.addEventListener('pointerlockerror', onLockError);
   doc.addEventListener('pointerlockchange', onLockChange);
 
@@ -136,6 +138,7 @@ export function createStartScreen(opts: StartScreenOptions): StartScreen {
     dispose() {
       dialog.removeEventListener('cancel', onCancel);
       button.removeEventListener('click', onClick);
+      button.removeEventListener('click', trackPlay);
       doc.removeEventListener('pointerlockerror', onLockError);
       doc.removeEventListener('pointerlockchange', onLockChange);
       if (dialog.open) dialog.close();

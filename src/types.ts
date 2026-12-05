@@ -212,5 +212,6 @@ export interface MarinaTestHook {
 declare global {
   interface Window {
     __marina?: MarinaTestHook;
+    gtag?: (command: 'event', name: string) => void;
   }
 }
