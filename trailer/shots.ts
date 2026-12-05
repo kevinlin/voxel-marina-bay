@@ -12,7 +12,10 @@ import { project } from '../src/geo/project';
 import { IR2 } from '../src/landmarks/ir2';
 import type { ToolId } from '../src/types';
 import { ALL_LANDMARKS, centroidOf } from '../src/world/registry';
-import { SATCHEL } from '../src/game/tools';
+import { AIRSTRIKE, METEOR, ROCKET, SATCHEL } from '../src/game/tools';
+import { ARTSCIENCE_PETALS } from '../src/landmarks/artscience';
+import type { Surface } from '../src/voxel/materials';
+import { SURFACES } from '../src/voxel/surfaces/index';
 import {
   add, cross, dot, inCentralView, lookPose, normalize, orbitKeys, sampleCamera, scale, sub,
   type CameraPath, type Key, type Vec3,
@@ -45,11 +48,20 @@ export type ShotAction =
 /** A payoff check, recorded per window in stats.json; a required one that fails fails the run. */
 export type CheckSpec =
   /** At least one of `names` logged inside the window, projecting inside the central 80% of that frame's view. */
-  | { kind: 'blast'; names: readonly string[]; required: boolean }
+  | {
+    kind: 'blast';
+    names: readonly string[];
+    required: boolean;
+    /** Also: at least `minHits` (default 1) of those blasts fall in the cut, in the central view, no farther than this many metres from that frame's camera. */
+    within?: number;
+    minHits?: number;
+  }
   /** `trackedTop` of a tower, or the IR2 crown, fell by at least `min` metres between the window's first and last frame. */
   | { kind: 'drop'; what: 'T1' | 'ir2-crown'; min: number }
   /** `stats().awake === 0` on the window's first and last frame. */
-  | { kind: 'settled' };
+  | { kind: 'settled' }
+  /** Of the `points`, those solid in the grid on the window's first frame are all (at least 80% of them) air on its last, and at least `min` were solid to begin with. */
+  | { kind: 'gone'; points: Vec3[]; min: number; required: boolean };
 
 export interface ShotWindow extends Timed<ShotAction> {
   id: ShotId;
@@ -116,8 +128,44 @@ function buildPlaces() {
 /** Named places, read from the registry on first use. */
 export const places = (): ReturnType<typeof buildPlaces> => (cache ??= buildPlaces());
 
-/** Metres above land of the SkyPark deck, the orbit's target height. */
-const SKYPARK_Y = 188;
+/** Height of the SkyPark deck, the orbit's target: the deck's top sits near 200 m, so the orbit looks a little down at it. */
+const SKYPARK_Y = 200;
+
+/** A logo painted on a wall, in world metres: the centre of the rectangle, the unit horizontal normal out of the wall, and the unit direction along it. */
+export interface LogoWall { centre: Vec3; out: Vec3; along: Vec3; width: number; height: number }
+
+/** The first logo of a hero tower (`logo:<tower id>:0`), from the same rectangles `paintLogo` and the shader use. */
+export function logoWall(towerId: string): LogoWall {
+  const s = (SURFACES as Surface[]).find((x) => x.logo && x.name.startsWith(`logo:${towerId}:0@`));
+  if (!s?.logo) throw new Error(`no logo surface for tower "${towerId}"`);
+  const { origin: [ox, oy, oz], width, height, outward: [nx, nz] } = s.logo;
+  return { centre: [ox + (width * nz) / 2, oy + height / 2, oz - (width * nx) / 2], out: [nx, 0, nz], along: [nz, 0, -nx], width, height };
+}
+
+/** The outer ring of a named building in the committed footprints, as [x, z] pairs. */
+export function footprintOf(name: string): [number, number][] {
+  const raw = JSON.parse(readFileSync(new URL('../public/data/buildings.json', import.meta.url), 'utf8')) as { name?: string; outer: [number, number][] }[];
+  const f = raw.find((b) => b.name === name);
+  if (!f) throw new Error(`no footprint named "${name}" in public/data/buildings.json`);
+  return f.outer;
+}
+
+/** Where a horizontal ray from `from` along `dir` first crosses the ring's outline, as a distance in metres; Infinity when it misses. */
+export function rayHitsRing(from: [number, number], dir: [number, number], ring: readonly [number, number][]): number {
+  const len = Math.hypot(dir[0], dir[1]);
+  const d: [number, number] = [dir[0] / len, dir[1] / len];
+  let best = Infinity;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i], b = ring[(i + 1) % ring.length];
+    const e: [number, number] = [b[0] - a[0], b[1] - a[1]];
+    const den = d[0] * e[1] - d[1] * e[0];
+    if (Math.abs(den) < 1e-9) continue;
+    const t = ((a[0] - from[0]) * e[1] - (a[1] - from[1]) * e[0]) / den;
+    const u = ((a[0] - from[0]) * d[1] - (a[1] - from[1]) * d[0]) / den;
+    if (t > 0 && u >= 0 && u <= 1 && t < best) best = t;
+  }
+  return best;
+}
 
 // ---- aiming ------------------------------------------------------------------------------------------------------
 
@@ -155,14 +203,19 @@ export const PLAN = {
   hiddenGap: 12,
   /** Farthest out along its click axis a hidden charge's ray starts. */
   hiddenReach: 12,
-  firstAt: 40,
+  /** The first visible placement: the window's first second and a half is the walk in. */
+  firstAt: 120,
   gap: 24,
-  /** Farthest out along its click axis the camera stands to place a visible charge. */
-  standoff: 10,
+  /** How far out along its click axis the player stands to place a visible charge (the brief asks for 15 to 25 m). */
+  standoff: 16,
+  /** Eye height of the player on foot, metres (land is y = 2, the eye 1.62 m above it; a little higher for a hover). */
+  eyeY: 4,
+  /** How far before the first charge's standing point the walk in starts, along the click axis. */
+  approach: 50,
   /** Nearest the ray or camera may start to a site, when something blocks the way out. */
   minReach: 3,
-  /** Frames between the last placement and G. */
-  detonateDelay: 48,
+  /** Frames between the last placement and G: time to step back and frame the leg before it goes. */
+  detonateDelay: 60,
   /** Nearest and farthest the pulled-back view that holds the blast stands from the ring's centre. */
   pullBack: 34,
   pullBackMax: 110,
@@ -235,7 +288,13 @@ export function planCharges(
   }
   const sees = (s: RingSite) => dot(horizontal(s.n), facing) >= PLAN.cone;
   const angleOf = (s: RingSite) => Math.atan2(cross(facing, horizontal(s.n))[1], dot(facing, horizontal(s.n)));
-  const seen = ring.filter(sees).sort((a, b) => angleOf(a) - angleOf(b));
+  let seen = ring.filter(sees).sort((a, b) => angleOf(a) - angleOf(b));
+  // When every seen face is clicked along the same line direction the player walks that way, charge after charge
+  // (from the first one's side to the last), instead of backing away from where the crosshair points.
+  if (seen.length > 1) {
+    const axis = clickAxis(seen[0].n);
+    if (seen.every((x) => { const a = clickAxis(x.n); return a[0] === axis[0] && a[2] === axis[2]; })) seen = [...seen].sort((a, b) => dot(a.p, axis) - dot(b.p, axis));
+  }
   const unseen = ring.filter((s) => !sees(s));
 
   const reach = (site: RingSite, cap: number) => Math.max(PLAN.minReach, Math.min(cap, clearOf(site) - 0.5));
@@ -244,7 +303,10 @@ export function planCharges(
     const r = reach(site, cap);
     return { dir, from: [site.p[0] - dir[0] * r, site.p[1], site.p[2] - dir[2] * r] };
   };
-  const visible = seen.map((site, k): PlannedCharge => ({ site, at: PLAN.firstAt + PLAN.gap * k, ...start(site, PLAN.standoff) }));
+  const visible = seen.map((site, k): PlannedCharge => {
+    const s0 = start(site, PLAN.standoff);
+    return { site, at: PLAN.firstAt + PLAN.gap * k, dir: s0.dir, from: [s0.from[0], Math.max(PLAN.eyeY, 0), s0.from[2]] };
+  });
   const hidden = unseen.map((site, k): PlannedCharge => ({ site, at: PLAN.hiddenFirst + PLAN.hiddenGap * k, ...start(site, PLAN.hiddenReach) }));
   if (hidden.length && PLAN.hiddenFirst + PLAN.hiddenGap * (hidden.length - 1) >= -PLAN.hiddenGap) throw new RangeError(`${hidden.length} hidden charges do not fit before the window`);
 
@@ -269,7 +331,8 @@ export function planCharges(
   }
   const first = visible[0];
   const keys: (Key & { frame: number })[] = [
-    { frame: 0, eye: add(first.from, [-first.dir[0] * 10, 2, -first.dir[2] * 10]), target: add(first.site.p, [0, 1, 0]) },
+    // the walk in: out along the first charge's click line, looking at it
+    { frame: 0, eye: add(first.from, [-first.dir[0] * PLAN.approach, 0, -first.dir[2] * PLAN.approach]), target: first.site.p },
     ...visible.map((v) => ({ frame: v.at, ...aimAt(v) })),
     { frame: last.at + 10, ...aimAt(last) },
     { frame: detonateAt - 6, ...pulled },
@@ -297,7 +360,174 @@ export function syntheticContext(): RunContext {
   return { t1West: syntheticRing(p.t1, 22, 8), ir2: syntheticRing(p.ir2, 30, 24) };
 }
 
+// ---- the weapons montage (S7) ------------------------------------------------------------------------------------
+//
+// Weapon effects are small (a rocket hole is a few metres, a cannon bore 1.2 m, a satchel 6 m, an air strike 8 m, a
+// meteor 12 m), so every shot stands 25 to 120 m from what it hits and hits are stacked inside the cut. Setup (tool
+// selection, priming a backdrop tower, hidden throws, calling a strike in) happens in unsaved frames before the window.
+
+type TimedAction = Timed<ShotAction>['actions'][number];
+
+export interface WeaponShot {
+  camera: CameraPath;
+  actions: TimedAction[];
+  checks: CheckSpec[];
+  /** Window frames the hits land on, and the world points they land on, in firing order. */
+  impacts: { at: number; p: Vec3 }[];
+}
+
+const FIRST_IN_CUT = 30; // = HANDLE: the window frame the cut starts on
+
+const blastWithin = (within: number, minHits: number, glass = false): CheckSpec => ({
+  kind: 'blast', names: glass ? [...BLAST_SOUNDS, 'glass_shatter'] : BLAST_SOUNDS, required: true, within, minHits,
+});
+
+/**
+ * S7a: three rockets 20 frames apart into a hero tower's logo wall, the first landing inside the cut. The player flies in
+ * to three logo widths out (a logo then fills about 18% of the frame) at logo height, the crosshair on each aim point as
+ * it fires. A rocket into a backdrop tower first has to wait for the tower to be built into the grid, so one unseen
+ * rocket well above the logo goes in before the window.
+ */
+export function planRocketLogo(frames: number, towerId = 'maybank-tower'): WeaponShot & { logo: LogoWall; standoff: number } {
+  const logo = logoWall(towerId);
+  const standoff = Math.min(70, Math.max(50, logo.width * 3));
+  const reach = logo.width * 0.32;
+  const wall = (k: number): Vec3 => add(logo.centre, scale(logo.along, k));
+  const eye = (d: number, k = 0, dy = 0): Vec3 => add(add(logo.centre, scale(logo.out, d)), add(scale(logo.along, k), [0, dy, 0]));
+  const fire = [20, 40, 60];
+  const aims = [-reach, 0, reach].map(wall);
+  const camera: CameraPath = {
+    frames,
+    keys: [
+      { frame: 0, eye: eye(standoff + 24, -10), target: logo.centre },
+      { frame: fire[0], eye: eye(standoff, -6), target: aims[0] },
+      { frame: fire[1], eye: eye(standoff - 1, -3), target: aims[1] },
+      { frame: fire[2], eye: eye(standoff - 2, 0), target: aims[2] },
+      { frame: 100, eye: eye(standoff - 6, 2), target: logo.centre },
+      { frame: frames - 1, eye: eye(standoff - 12, 6), target: logo.centre },
+    ],
+  };
+  const primerAt = add(logo.centre, [0, 45, 0]);
+  const actions: TimedAction[] = [
+    { at: -100, do: { kind: 'select', tool: 'rocket' } },
+    { at: -90, do: { kind: 'use', tool: 'rocket', aim: primerAt, from: eye(standoff, 0, 45) } },
+    // no `expect`: a rocket is in the air for ~30 frames, so `lastHit()` has nothing new to report on the frame it is fired
+    ...fire.map((at): TimedAction => ({ at, do: { kind: 'use', tool: 'rocket', aim: 'view' } })),
+  ];
+  const flight = Math.round((standoff / ROCKET.speed) * 60);
+  return { camera, actions, checks: [blastWithin(standoff + 14, 3)], impacts: fire.map((at, i) => ({ at: at + flight, p: aims[i] })), logo, standoff };
+}
+
+/** Where the satchels go round ArtScience's stem, as offsets from its placement: four faces and four corners of the base. */
+export const STEM_SITES: readonly [number, number][] = [[-18, 0], [18, 0], [0, -15], [0, 15], [-15, -12], [15, -12], [-15, 12], [15, 12]];
+const STEM_Y = 8;
+
+/**
+ * S7b: eight satchels stuck round the stem of the ArtScience lotus (thrown in unsaved frames), then G inside the cut. Four
+ * of them took out the middle and left four struts standing (measured); eight bring the whole lotus down. The camera
+ * stands 33 m from the west face's satchel, looking up at the stem and the bowl above it.
+ */
+export function planStemSatchels(frames: number): WeaponShot & { petalTips: Vec3[] } {
+  const art = places().artscience;
+  const sites = STEM_SITES.map(([dx, dz]) => ({ p: off(art, dx, STEM_Y, dz), out: normalize([dx, 0, dz]) as Vec3 }));
+  // 33 m off the west face, looking at the stem and the bowl; once G goes the lotus falls outward, so the camera backs off
+  // over the water and up, 40 to 50 m/s, and watches it come down
+  const camera: CameraPath = {
+    frames,
+    keys: [
+      { frame: 0, eye: off(art, -51, 9, 0), target: off(art, -12, 16, 0) },
+      { frame: 40, eye: off(art, -51, 9, 0), target: off(art, -12, 18, 0) },
+      { frame: 75, eye: off(art, -76, 16, 0), target: off(art, -8, 30, 0) },
+      { frame: 120, eye: off(art, -115, 34, 0), target: off(art, 0, 28, 0) },
+      { frame: frames - 1, eye: off(art, -135, 42, 0), target: off(art, 0, 26, 0) },
+    ],
+  };
+  const actions: TimedAction[] = [
+    { at: -130, do: { kind: 'select', tool: 'satchel' } },
+    ...sites.map((s, i): TimedAction => ({ at: -112 + 12 * i, do: { kind: 'use', tool: 'satchel', aim: s.p, from: add(s.p, add(scale(s.out, 7), [0, 0.2, 0])) } })),
+    { at: 40, do: { kind: 'detonate' } },
+  ];
+  // probe points: 2 m past each petal's tip and 1.5 m below it, which the grid has as solid for all ten petals
+  const petalTips = ARTSCIENCE_PETALS.map((t): Vec3 => off(art, (t.reach + 2) * Math.cos(t.angle), t.top - 3, (t.reach + 2) * Math.sin(t.angle)));
+  return {
+    camera, actions, petalTips,
+    checks: [blastWithin(45, 1), { kind: 'gone', points: petalTips, min: 6, required: true }],
+    impacts: [{ at: 40, p: sites[0].p }],
+  };
+}
+
+/** `from`: where the strike is called from (the camera's eye by default); the bombs walk away from it along the line to `aim`. */
+interface StrikeCall { aim: Vec3; hitAt: number; from?: Vec3 }
+
+/**
+ * A strike called in from the camera's eye in unsaved frames, so that it lands on window frame `hitAt` (an air strike's
+ * first bomb 2 s after the call, a meteor 3 s). The camera drifts from the first view to the second.
+ */
+export function planStrike(
+  tool: 'airstrike' | 'meteor', calls: readonly StrikeCall[], view0: Key, view1: Key, frames: number, checks: CheckSpec[],
+): WeaponShot {
+  const lead = Math.round((tool === 'airstrike' ? AIRSTRIKE.delay : METEOR.fall) * 60);
+  const first = Math.min(...calls.map((c) => c.hitAt)) - lead;
+  const actions: TimedAction[] = [
+    { at: first - 20, do: { kind: 'select', tool } },
+    ...calls.map((c): TimedAction => ({ at: c.hitAt - lead, do: { kind: 'use', tool, aim: c.aim, ...(c.from ? { from: c.from } : {}) } })),
+  ];
+  const impacts = calls.flatMap((c) => tool === 'airstrike'
+    ? Array.from({ length: AIRSTRIKE.bombs }, (_, i) => ({ at: c.hitAt + Math.round(AIRSTRIKE.interval * 60 * i), p: along2(c.aim, c.from ?? view0.eye, AIRSTRIKE.spacing * i) }))
+    : [{ at: c.hitAt, p: c.aim }]);
+  return { camera: { frames, keys: [view0, view1] }, actions, checks, impacts };
+}
+
+/** `p` moved `d` metres horizontally away from `eye`. */
+function along2(p: Vec3, eye: Vec3, d: number): Vec3 {
+  const h = Math.hypot(p[0] - eye[0], p[2] - eye[2]);
+  return [p[0] + ((p[0] - eye[0]) / h) * d, p[1], p[2] + ((p[2] - eye[2]) / h) * d];
+}
+
+/**
+ * S7d: the cannon sweeping across the face of The Sail (the Marina Bay Tower): twelve shots 10 frames apart along one row of
+ * glass, 28 m off the face, the crosshair on each as it fires. The aim points come from the footprint's outline. The
+ * tower is a backdrop item, so one unseen shot lower down builds it into the grid first.
+ */
+export function planCannonSweep(frames: number): WeaponShot & { eye: Vec3; standoff: number } {
+  const ring = footprintOf('Marina Bay Tower');
+  const zc = ring.reduce((s, q) => s + q[1], 0) / ring.length;
+  const xc = ring.reduce((s, q) => s + q[0], 0) / ring.length;
+  const standoff = 28, y = 118, shots = 12, gap = 10;
+  const xFace = xc + 150 - rayHitsRing([xc + 150, zc], [-1, 0], ring);
+  const eye: Vec3 = [xFace + standoff, y, zc];
+  const lateral = (k: number) => (k - (shots - 1) / 2) * 2.4;
+  // each aim point is where a line running west along that row of the face first meets the outline
+  const aimOf = (k: number): Vec3 => {
+    const z = zc + lateral(k);
+    const t = rayHitsRing([xc + 150, z], [-1, 0], ring);
+    if (!Number.isFinite(t)) throw new RangeError(`row ${k} of the cannon sweep misses The Sail's outline`);
+    return [xc + 150 - t, y, z];
+  };
+  const aims = Array.from({ length: shots }, (_, k) => aimOf(k));
+  const at = (k: number) => FIRST_IN_CUT + gap * k;
+  const eyeAt = (k: number): Vec3 => [eye[0], y, eye[2] + lateral(k) * 0.5];
+  const camera: CameraPath = {
+    frames,
+    keys: [
+      { frame: 0, eye: add(eyeAt(0), [12, 0, -4]), target: aims[0] },
+      ...aims.map((a, k) => ({ frame: at(k), eye: eyeAt(k), target: a })),
+      { frame: frames - 1, eye: add(eyeAt(shots - 1), [-3, 1, 3]), target: add(aims[shots - 1], [0, 0, 5]) },
+    ],
+  };
+  const actions: TimedAction[] = [
+    { at: -100, do: { kind: 'select', tool: 'cannon' } },
+    { at: -90, do: { kind: 'use', tool: 'cannon', aim: [xFace, y - 30, zc], from: eye } },
+    ...aims.map((_, k): TimedAction => ({ at: at(k), do: { kind: 'use', tool: 'cannon', aim: 'view' } })),
+  ];
+  return { camera, actions, checks: [blastWithin(standoff + 25, 6, true)], impacts: aims.map((p, k) => ({ at: at(k), p })), eye, standoff };
+}
+
 // ---- the shots ---------------------------------------------------------------------------------------------------
+
+/** The postcard (S4, S9): metres from MBS's centre to the eye, and the point it looks at. */
+export const POSTCARD_DISTANCE = 450;
+export const POSTCARD_TARGET: Vec3 = [0, 110, 20];
 
 /** Unsaved frames left between consecutive windows of session D, so a camera cut never lands on a saved frame. */
 const GAP_D = 6;
@@ -310,16 +540,19 @@ export const START_M: Record<Exclude<ShotId, 'S1' | 'S2' | 'S3a' | 'S3b' | 'S3c'
   S5: 150, // G at window frame 136 = session frame 286
   S6a: 516, // right after S5 (ends 509): T1's top starts to move 4 frames after G, is 2 m down after 144 to 164 and 20 m down after 224 (probe, three runs)
   S6b: 882, // the same fall, later: 150 bodies airborne until ~900
+  // S7: each window starts 138 or more frames after the previous one ends, so its setup (the earliest action is 155 frames
+  // before a meteor window, 130 before the satchels) stays in unsaved frames; the world is still moving from S6 here, the
+  // satchels and meteors do not depend on it standing still
   S7a: 1380,
   S7b: 1710,
   S7c: 2040,
   S7d: 2370,
   S7e: 2700,
-  'S7f-1': 3030,
-  'S7f-2': 3300,
-  'S7f-3': 3570,
-  S8: 3850, // G at window frame 45 (session 3895); the crown moves 55 frames after G, is 2 m down after 65 and 50 m down after 285 to 445 (the window's cut ends 465 after G)
-  S9: 4396, // earliest; the runner waits for awake === 0 (seen at frames 6055, 6401, 7183, 9677 and not within 11596: one straggler body can stay awake for minutes)
+  'S7f-1': 3060,
+  'S7f-2': 3360,
+  'S7f-3': 3690,
+  S8: 3910, // G at window frame 45 (session 3955); the crown moves 55 frames after G, is 2 m down after 65 and 50 m down after 285 to 445 (the window's cut ends 465 after G)
+  S9: 4456, // earliest; the runner waits for awake === 0 (seen at frames 6055, 6401, 7183, 9677 and not within 11596: one straggler body can stay awake for minutes)
 };
 
 const drift = (eye: Vec3, target: Vec3, dEye: Vec3, dTarget: Vec3 = [0, 0, 0], frames = 2): CameraPath => ({
@@ -334,7 +567,6 @@ const frames = (seconds: number): number => windowFrames(cutFrames(seconds));
 /** Session D, S1..S4 in order, with starts. */
 export function windowsD(): ShotWindow[] {
   const p = places();
-  const dirMerlionToMbs = normalize(sub(p.mbs, p.merlion));
 
   const s1: CameraPath = {
     frames: frames(4),
@@ -347,7 +579,7 @@ export function windowsD(): ShotWindow[] {
     frames: frames(12),
     easeIn: 0.06,
     easeOut: 0.06,
-    keys: orbitKeys({ centre: p.mbs, radius: 200, height: 215, heightEnd: 228, startDeg: 20, sweepDeg: 380, count: 17, targetY: SKYPARK_Y }),
+    keys: orbitKeys({ centre: p.mbs, radius: 200, height: 240, heightEnd: 250, startDeg: 20, sweepDeg: 380, count: 17, targetY: SKYPARK_Y }),
   };
   const bayMid = scale(add(p.merlion, p.fullerton), 0.5);
   const s3a: CameraPath = {
@@ -387,12 +619,17 @@ export function windowsD(): ShotWindow[] {
       { eye: off(p.supertrees, 63, 34, -82), target: off(p.flowerDome, 0, 25, 0) },
     ],
   };
-  const eyeS4 = add(off(p.merlion, 0, 14, 0), scale(dirMerlionToMbs, 110));
+  // The postcard: static, from the Merlion side of the bay, 450 m out on the line from MBS to the Merlion and 25 m up. MBS
+  // fills about 36% of the frame's width. ArtScience (to the left) and IR2 (to the right) are 86 degrees apart seen from
+  // here, a hair more than the 85 degree view: IR2 is kept whole and ArtScience's east side shows at the left edge (the
+  // aim point is 20 m south of MBS's centre). S9 uses the very same camera.
+  const toMerlion = normalize([p.merlion[0] - p.mbs[0], 0, p.merlion[2] - p.mbs[2]]);
+  const eyeS4 = add(off(p.mbs, 0, 25, 0), scale(toMerlion, POSTCARD_DISTANCE));
   const s4: CameraPath = {
     frames: frames(3),
     keys: [
-      { eye: eyeS4, target: off(p.mbs, 0, 95, 0) },
-      { eye: add(eyeS4, add(scale(dirMerlionToMbs, 10), [0, 0.5, 0])), target: off(p.mbs, 0, 95, 0) },
+      { eye: eyeS4, target: POSTCARD_TARGET },
+      { eye: eyeS4, target: POSTCARD_TARGET },
     ],
   };
 
@@ -425,49 +662,50 @@ export function windowsM(ctx: RunContext, starts: Record<string, number> = START
   // S5: the plan builds both the camera and the actions
   const plan = planCharges(ctx.t1West, frames(5), undefined, ctx.clearReachOf);
 
-  // S6a: high drone south-south-west of the tower, following its top as it goes. The tower falls WNW, so it falls across
-  // the frame, and Towers 2 and 3 stay out of the way. The spec says "from the north-east", but every north-east eye
-  // puts Towers 2 and 3 (in line with Tower 1 from there) between the lens and Tower 1.
-  const s6aEye = off(t1, -45, 175, 256);
+  // S6a: high drone west-south-west of the tower over the bay, 280 m out, looking at its middle. The tower falls WNW, so it
+  // falls toward the lens and to the left; Towers 2 and 3 and the SkyPark run off to the left behind it, so the deck tearing
+  // reads, and IR2 (south, out of frame) and the CBD stay clear of it. The spec says "from the north-east", but every
+  // north-east eye puts Towers 2 and 3 between the lens and Tower 1, and the south-south-west is IR2's.
+  const s6aEye = off(t1, -270, 135, 72);
   const s6a: CameraPath = {
     frames: frames(5),
     keys: [
-      { eye: s6aEye, target: off(t1, -15, 120, -5) },
-      { eye: add(s6aEye, [-10, -15, 10]), target: off(t1, -80, 60, -30) },
+      { eye: s6aEye, target: off(t1, 0, 95, 0) },
+      { eye: add(s6aEye, [-14, -12, 10]), target: off(t1, -60, 60, -25) },
     ],
   };
-  // S6b: ground level south-west of the base, looking up at the fall (the tower falls WNW)
-  const s6bEye: Vec3 = off(t1, -37, 6, 82);
-  const s6b = drift(s6bEye, off(t1, -85, 60, -60), [-8, -1, -12], [-50, -10, -30], frames(5));
+  // S6b: ground level on the bay side, west-south-west of the base, looking up at the fall; nothing taller than a tree between
+  const s6bEye: Vec3 = [t1[0] - 80, 3.6, t1[2] + 40];
+  const s6b = drift(s6bEye, off(t1, -45, 55, -15), [-6, 0, 4], [-45, -10, -20], frames(5));
 
-  const povFrames = frames(2.2);
-  // S7a: rocket into a CBD tower face
-  const mbfcAim = off(p.mbfcT1, 0, 62, 0);
-  const s7a = drift(off(p.mbfcT1, 161, 62, -47), mbfcAim, [-6, 1, 4], [0, 0, 0], povFrames);
-  // S7b: satchel at ArtScience
-  const s7b = drift(off(p.artscience, -22, 7, -52), off(p.artscience, -6, 12, -14), [1, 0, 1], [0, 0, 0], povFrames);
-  // S7c: high drone over the bayfront; the air strike walks away from the camera
-  const s7c = drift(off(p.fbh, 235, 170, -20), off(p.fbh, -10, 8, 0), [-30, -10, 8], [0, 0, 0], povFrames);
-  // S7d: cannon into the Sail's glass; the aim sweeps down the face at every shot, so the camera's target does too
-  const cannonShots = 9, cannonFirst = 30, cannonEvery = 15;
-  const s7dEye: Vec3 = off(p.sail, 169, 70, -67);
-  const toSail = normalize(sub(p.sail, s7dEye));
-  const side = normalize(cross(toSail, [0, 1, 0]));
-  const sweep = Array.from({ length: cannonShots }, (_, k): Vec3 => add(off(p.sail, 0, 100 - 8 * k, 0), scale(side, [0, 5, -5][k % 3])));
-  const s7d: CameraPath = {
-    frames: povFrames,
-    keys: [
-      { frame: 0, eye: s7dEye, target: sweep[0] },
-      ...sweep.map((t, k) => ({ frame: cannonFirst + cannonEvery * k, eye: add(s7dEye, [k * 0.6, 0, k * 0.3]), target: t })),
-      { frame: povFrames - 1, eye: add(s7dEye, [6, 0, 3]), target: sweep[cannonShots - 1] },
-    ],
-  };
-  // S7e: wide on the Helix, meteor aimed at its deck
-  const s7e = drift(off(p.helix, -435, 150, 344), off(p.helix, 0, 40, 0), [-20, 10, 10], [0, 0, 0], povFrames);
-  // S7f: three quick alternates
-  const f1 = drift(off(p.oueBayfront, 137, 55, 30), off(p.oueBayfront, 0, -25, 0), [-4, 0, 4], [0, 0, 0], frames(1.5));
-  const f2 = drift(off(p.customs, 116, 45, 43), off(p.customs, 0, 15, 0), [-4, 0, -2], [0, 0, 0], frames(1.5));
-  const f3 = drift(off(p.oueTower, 111, 60, -22), off(p.oueTower, 0, 60, 0), [-3, 0, 1], [0, 0, 0], frames(1.5));
+  const povFrames = frames(2.2), quickFrames = frames(1.5);
+  const s7a = planRocketLogo(povFrames);
+  const s7b = planStemSatchels(povFrames);
+  // S7c: the Shoppes' podium edge. The strike is called from the south, so the bombs walk north along the edge, 15 m and 0.4 s
+  // apart; the camera stands south-west of the line, 90 m out and 30 m over the roof, so the three hits land one after
+  // another across the frame instead of stacking along the line of sight
+  const edgeAim: Vec3 = [-186, 27, -20];
+  const s7c = planStrike('airstrike', [{ aim: edgeAim, hitAt: 40, from: [-186, 62, 60] }],
+    { eye: [-262, 56, 25], target: [-186, 27, -35] }, { eye: [-258, 58, 14], target: [-186, 27, -40] }, povFrames, [blastWithin(125, 3)]);
+  const s7d = planCannonSweep(povFrames);
+  // S7e: two meteors a third of a second apart onto the Helix, seen from the west bank 175-185 m out; the camera looks at 61 m so
+  // the falling meteor is in frame for the last second before each hit (133 m up a second out) and the span is at the foot
+  const helixAt = (x: number): Vec3 => [p.helix[0] + 0.0237 * x, 3, p.helix[2] - 0.9997 * x];
+  const s7e = planStrike('meteor', [{ aim: helixAt(0), hitAt: 105 }, { aim: helixAt(38), hitAt: 125 }],
+    { eye: off(p.helix, -180, 58, 14), target: off(p.helix, 0, 61, -19) }, { eye: off(p.helix, -172, 59, 8), target: off(p.helix, 0, 60, -22) }, povFrames, [blastWithin(250, 2)]);
+  // S7f: three more big hits, each close: two meteors on the SkyPark deck, an air strike along the Shoppes' ridge, two
+  // meteors on the face of Tower 3
+  // the deck's top is at 192 m and about 40 m wide; the aim points sit on its middle (read off the grid with `voxelAt`)
+  const deckA: Vec3 = [22, 192.3, -32], deckB: Vec3 = [32, 192.3, -70];
+  const f1 = planStrike('meteor', [{ aim: deckA, hitAt: 45 }, { aim: deckB, hitAt: 65 }],
+    { eye: [-54, 214, -77], target: [27, 194, -51] }, { eye: [-46, 212, -70], target: [27, 194, -51] }, quickFrames, [blastWithin(160, 2)]);
+  // along the ridge of the Shoppes' roof (about 30 m up) from the north, bombs walking south, seen from the west across the terraces
+  const ridgeAim: Vec3 = [-122, 30, -105];
+  const f2 = planStrike('airstrike', [{ aim: ridgeAim, hitAt: 45, from: [-122, 72, -150] }],
+    { eye: [-178, 52, -92], target: [-122, 31, -90] }, { eye: [-174, 51, -88], target: [-122, 31, -88] }, quickFrames, [blastWithin(130, 3)]);
+  const t3 = mbsTower(3);
+  const f3 = planStrike('meteor', [{ aim: off(t3, 0, 34, 0), hitAt: 45 }, { aim: off(t3, 6, 52, -8), hitAt: 65 }],
+    { eye: [120, 50, -150], target: off(t3, 10, 42, -8) }, { eye: [114, 52, -144], target: off(t3, 10, 44, -8) }, quickFrames, [blastWithin(110, 2)]);
   // S8: wide hero shot from the bay
   const ir2Top = off(p.ir2, 0, 115, 0);
   const s8: CameraPath = {
@@ -493,14 +731,14 @@ export function windowsM(ctx: RunContext, starts: Record<string, number> = START
     w('S5', 'pov', 5, 'POV charges, MBS Tower 1 west leg', plan.camera, plan.actions, [blast(true)]),
     w('S6a', 'drone', 5, 'Tower falls, wide', s6a, [], [{ kind: 'drop', what: 'T1', min: 20 }]),
     w('S6b', 'drone', 5, 'Tower falls, low', s6b, [], []),
-    w('S7a', 'pov', 2.2, 'Rocket', s7a, [select(-60, 'rocket'), use(40, 'rocket')], [blast(true)]),
-    w('S7b', 'pov', 2.2, 'Satchel', s7b, [select(-60, 'satchel'), use(-40, 'satchel', 'arc'), detonate(85)], [blast(true)]),
-    w('S7c', 'drone', 2.2, 'Air strike', s7c, [select(-120, 'airstrike'), use(-84, 'airstrike')], [blast(true)]),
-    w('S7d', 'pov', 2.2, 'Cannon', s7d, [select(-60, 'cannon'), ...Array.from({ length: cannonShots }, (_, k) => use(cannonFirst + cannonEvery * k, 'cannon'))], [blast(true, true)]),
-    w('S7e', 'drone', 2.2, 'Meteor', s7e, [select(-120, 'meteor'), use(-60, 'meteor')], [blast(true)]),
-    w('S7f-1', 'pov', 1.5, 'Quick hit: rocket, OUE Bayfront', f1, [select(-60, 'rocket'), use(15, 'rocket')], [blast(false)]),
-    w('S7f-2', 'pov', 1.5, 'Quick hit: rocket, Customs House', f2, [select(-60, 'rocket'), use(25, 'rocket')], [blast(false)]),
-    w('S7f-3', 'pov', 1.5, 'Quick hit: cannon, OUE Tower', f3, [select(-60, 'cannon'), ...[30, 45, 60, 75, 90, 105].map((at) => use(at, 'cannon'))], [blast(false, true)]),
+    w('S7a', 'pov', 2.2, 'Rocket, logo wall', s7a.camera, s7a.actions, s7a.checks),
+    w('S7b', 'pov', 2.2, 'Satchels, ArtScience stem', s7b.camera, s7b.actions, s7b.checks),
+    w('S7c', 'drone', 2.2, 'Air strike, podium edge', s7c.camera, s7c.actions, s7c.checks),
+    w('S7d', 'pov', 2.2, 'Cannon, The Sail', s7d.camera, s7d.actions, s7d.checks),
+    w('S7e', 'drone', 2.2, 'Meteors, Helix', s7e.camera, s7e.actions, s7e.checks),
+    w('S7f-1', 'drone', 1.5, 'Quick hit: meteors, SkyPark deck', f1.camera, f1.actions, f1.checks),
+    w('S7f-2', 'drone', 1.5, 'Quick hit: air strike, Shoppes ridge', f2.camera, f2.actions, f2.checks),
+    w('S7f-3', 'pov', 1.5, 'Quick hit: meteors, Tower 3', f3.camera, f3.actions, f3.checks),
     w('S8', 'drone', 8, 'IR2 falls', s8, [...ctx.ir2.map((s): Timed<ShotAction>['actions'][number] => ({ at: -60, do: { kind: 'place', p: s.p, n: s.n } })), detonate(45)], [{ kind: 'drop', what: 'ir2-crown', min: 50 }]),
     w('S9', 'drone', 4, 'Postcard, after (S4 camera path)', s4, [], [{ kind: 'settled' }], { start: s9Start, startsWhenSettled: { minStart: s9Start } }),
   ];
