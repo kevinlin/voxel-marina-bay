@@ -29,6 +29,10 @@ export interface LoopOptions {
  * `STEP`s out of it, then renders once. `advance(seconds)` runs exactly round(seconds x 60) steps back to back,
  * awaiting the worker whenever a step's reply is still in flight, and keeps the real-time loop from stepping at the
  * same time. The frame-time ring buffer records the raw rAF deltas.
+ *
+ * `capture()` switches to the capture clock for the rest of the page's life: rAF then neither steps nor renders, and
+ * every `stepFrame()` is one fixed step and one render with a frame delta of exactly `STEP`. Until `capture()` is
+ * called, nothing here behaves differently.
  */
 export class GameLoop {
   /** Fixed steps run so far, real-time and advance() together. */
@@ -42,6 +46,8 @@ export class GameLoop {
   private running = false;
   private rafId = 0;
   private holds = 0;
+  private capturing = false;
+  private frames: Promise<void> = Promise.resolve(); // tail of the stepFrame() queue
 
   constructor(private readonly opts: LoopOptions) {}
 
@@ -83,6 +89,31 @@ export class GameLoop {
     }
   }
 
+  /** Hands the clock to `stepFrame()`: from now on the rAF callback only records its delta. There is no way back. */
+  capture(): void {
+    this.capturing = true;
+    this.acc = 0;
+  }
+
+  /**
+   * One capture frame: wait for any worker reply still outstanding, run one fixed step, wait for the replies that
+   * step queued, then render once with a frame delta of exactly `STEP`. Resolves after the render. Calls queue up and
+   * run one at a time. Rejects (and runs nothing) before `capture()`.
+   */
+  stepFrame(): Promise<void> {
+    if (!this.capturing) return Promise.reject(new Error('stepFrame() needs capture() first'));
+    const run = async () => {
+      const { busy, settle, render } = this.opts;
+      if (busy?.()) await settle?.();
+      this.runStep();
+      if (busy?.()) await settle?.();
+      render?.(STEP, performance.now());
+    };
+    const done = this.frames.then(run);
+    this.frames = done.catch(() => undefined); // a failed frame must not block the next one
+    return done;
+  }
+
   private raf(): (cb: (t: number) => void) => number {
     return this.opts.raf ?? ((cb) => requestAnimationFrame(cb));
   }
@@ -101,7 +132,9 @@ export class GameLoop {
       this.times[this.head] = delta;
       this.head = (this.head + 1) % FRAME_HISTORY;
       if (this.count < FRAME_HISTORY) this.count++;
-      if (this.holds === 0) {
+      if (this.capturing) {
+        // the capture clock owns stepping and rendering: this callback only keeps the real rAF deltas
+      } else if (this.holds === 0) {
         this.acc = Math.min(this.acc + delta / 1000, STEP * MAX_STEPS_PER_FRAME);
         while (this.acc >= STEP - EPS) {
           this.acc -= STEP;
@@ -112,6 +145,7 @@ export class GameLoop {
       }
     }
     this.last = now;
+    if (this.capturing) return;
     this.opts.render?.(Math.min(delta / 1000, MAX_FRAME), now);
   };
 }

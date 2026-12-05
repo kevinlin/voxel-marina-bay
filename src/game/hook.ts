@@ -24,6 +24,12 @@ const METHODS = [
   'tool',
   'voxelAt',
   'textures',
+  'view',
+  'select',
+  'capture',
+  'stepFrame',
+  'camera',
+  'sounds',
 ] as const;
 
 const FIELDS = ['ready', 'readyAt'] as const;

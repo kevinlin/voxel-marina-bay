@@ -48,6 +48,7 @@ export class Quality {
   private sinceUp = Infinity;
   private upDelay = UP_DELAY_MIN_S;
   private aoOn = true;
+  private pinned = false;
 
   constructor(
     private readonly renderer: PixelRatioTarget,
@@ -69,7 +70,19 @@ export class Quality {
     return this.aoOn;
   }
 
+  /**
+   * Capture: ambient occlusion on, the render scale exactly `ratio` (not clamped to the display's ratio), and no
+   * adaptation from now on. `sample()` then does nothing, for the life of this object.
+   */
+  pin(ratio = 1): void {
+    this.pinned = true;
+    if (!this.aoOn) this.setAo(true);
+    this.ratio = ratio;
+    this.renderer.setPixelRatio(ratio);
+  }
+
   sample(dt: number): void {
+    if (this.pinned) return;
     this.sinceChange += dt;
     this.sinceUp += dt;
     this.acc += dt;

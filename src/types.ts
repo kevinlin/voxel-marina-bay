@@ -170,6 +170,21 @@ export interface TextureStatus {
   ground?: 'loading' | 'bound' | 'missing';
 }
 
+/** A camera in world metres (Y up, x east, z south). `forward` and `up` are unit vectors. */
+export interface CameraPose {
+  eye: Vec3;
+  forward: Vec3;
+  up: Vec3;
+}
+
+/** One sound the game asked for after `capture()`. `frame` is the number of finished `stepFrame()` calls at that moment. */
+export interface SoundEntry {
+  name: string;
+  p?: Vec3; // world position; absent for a sound with no place
+  gain?: number;
+  frame: number;
+}
+
 export interface MarinaTestHook {
   ready: Promise<void>; // resolves when zone meshes + all backdrop tiles are uploaded AND input is enabled
   readyAt: number; // ms since navigation start when ready resolved
@@ -207,6 +222,20 @@ export interface MarinaTestHook {
   voxelAt(p: Vec3): number; // material id in the mirror grid at world point p (0 = air)
   textures(): TextureStatus;
   activated(): BackdropItemId[]; // backdrop items made breakable so far (sorted); empty after reset()
+  // --- capture controls (docs/specs/design_marketing-trailer.md, "Capture"). Real-time play is unchanged until capture() is called. ---
+  view(eye: Vec3, target: Vec3): void; // flying player's eye at `eye`, looking at `target`; the rendered camera follows at once. Throws if the points coincide
+  select(tool: ToolId): void; // same path as a belt key press: the HUD shows it and tool() returns it. Throws for an unknown tool
+  /**
+   * Switches to the 60 Hz capture clock for the rest of the page's life: rAF neither steps nor renders, `stepFrame()`
+   * does. Also pins quality (AO on, render scale 1, no adaptation), hides the start screen and controls panel, and
+   * hides the HUD unless `hud: true`. Calling it again only changes the HUD flag.
+   */
+  capture(opts?: { hud?: boolean }): void;
+  /** One capture frame: one fixed step, waits for the sim worker's replies, one render with a frame delta of exactly 1/60 s. Resolves after the render. Rejects before capture(). */
+  stepFrame(): Promise<void>;
+  camera(): CameraPose; // the rendered camera
+  /** Every sound the game asked for since capture(), whether or not audio is unlocked. `frame` counts stepFrame() calls finished before it was asked for (0 until the first one ends). */
+  sounds(): SoundEntry[];
 }
 
 declare global {
