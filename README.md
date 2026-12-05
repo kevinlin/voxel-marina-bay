@@ -23,13 +23,23 @@ npm run build && npm run preview
 
 | Key | Action |
 | --- | --- |
+| WASD or arrow keys | Move |
+| Space | Jump (in fly mode: go up) |
+| `C` or left Ctrl | Go down in fly mode |
+| Shift | Move faster |
+| `F` | Toggle fly mode |
 | `1` | Rocket |
 | `2` | Cutting charge |
-| Left click | Fire, or place a charge |
-| Detonate key (shown on the start screen) | Set off every placed charge |
+| `3` | Satchel |
+| `4` | Air strike |
+| `5` | Cannon |
+| `6` | Meteor |
+| Mouse wheel | Next or previous tool |
+| `Q` | Swap back to the last tool |
+| Left click | Use the tool |
+| `G` | Set off every placed charge and satchel |
 | `R` | Rebuild the world |
-| `F` | Toggle fly mode |
-| WASD, Space | Move (Shift goes faster in fly mode) |
+| `H` | Show or hide the controls panel |
 | Esc | Menu |
 
 To drop a tower, ring one of its legs with about 8 charges near the base and detonate. Cut one leg and the tower tips over. Cut both and it drops straight down.

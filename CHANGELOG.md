@@ -4,6 +4,12 @@ All notable changes to Voxel Marina Bay. The format follows [Keep a Changelog](h
 
 Versions 0.1.0 to 0.5.0 were numbered after the fact, one per development round. The game is still in initial development (0.x), so any release can change anything. Each release links the design spec it was built from.
 
+## [0.5.1] - 2026-12-05
+
+### Changed
+
+- The README controls table lists every control in the game: all six tools, the mouse wheel, Q, G, H and the fly keys. Before, it showed only the 0.1.0 controls.
+
 ## [0.5.0] - 2026-12-04
 
 IR2 and street ground. Design: [design_ir2-and-streets.md](docs/specs/design_ir2-and-streets.md).
@@ -125,6 +131,7 @@ First playable version. Design: [design_voxel-marina-bay.md](docs/specs/design_v
 - Playwright acceptance gate (MB-01 to MB-09 and MB-04b).
 - `npm run build` writes `public/version.json` with the commit it was built from.
 
+[0.5.1]: https://github.com/kevinlin/voxel-marina-bay/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/kevinlin/voxel-marina-bay/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/kevinlin/voxel-marina-bay/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/kevinlin/voxel-marina-bay/compare/v0.2.0...v0.3.0
