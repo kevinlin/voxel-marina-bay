@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Thumbnail overlay</title>
+<!--
+  The thumbnail's typography layer (docs/specs/design_marketing-trailer.md, "Thumbnail and YouTube package"). trailer/thumb.ts opens it
+  in headless Chrome at 1280x720 with ?spec=<JSON> and screenshots it on a transparent background; the tool then composites that PNG
+  over a real frame of the footage in code. The frame is never drawn here, so the page is only the title, its wordmark and, where the
+  title needs one, a scrim.
+
+  spec = {
+    lines:   [{ text, color: 'ink' | 'accent' | 'navy' }]       big words, one per line, uppercase
+    box:     { x, y, width }                                     px at 1280x720: the title block's left edge, top edge and width
+    align:   'left' | 'right'
+    fit:     'justify' | 'uniform'                               justify: every line scaled to the box width; uniform: one size, the longest line fits
+    outline: 'navy' | 'ink' | 'none'                             an outside stroke round the letters
+    scrim:   { corner: 'tl'|'tr'|'bl'|'br', alpha, reachX, reachY }   optional: navy at `alpha` in that corner, easing out over reachX/reachY (fractions of the page)
+    wordmark:{ color: 'ink' | 'navy', at?: { x, y } }            the small "Voxel Marina Bay": under the title, or at (x, y) when `at` is given
+  }
+
+  Inter SemiBold is the only heavy weight in trailer/assets/fonts, and font-synthesis is off, so the weight comes from the stroke.
+-->
+<style>
+  @font-face {
+    font-family: "Inter";
+    font-style: normal;
+    font-weight: 400;
+    font-display: block;
+    src: url("../assets/fonts/Inter-Regular.woff2") format("woff2");
+  }
+  @font-face {
+    font-family: "Inter";
+    font-style: normal;
+    font-weight: 600;
+    font-display: block;
+    src: url("../assets/fonts/Inter-SemiBold.woff2") format("woff2");
+  }
+
+  :root {
+    --ink: #f4f1ea;
+    --accent: #ffb347;
+    --navy: #0b1220;
+    color-scheme: dark;
+  }
+
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  body {
+    position: relative;
+    font-family: "Inter", system-ui, sans-serif;
+    font-weight: 600;
+    font-synthesis: none;
+    font-kerning: normal;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .scrim { position: absolute; inset: 0; background: rgb(11 18 32 / var(--alpha, 0.5)); }
+
+  .title {
+    position: absolute;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: var(--align, flex-start);
+  }
+  .line {
+    display: block;
+    width: max-content;
+    white-space: nowrap;
+    text-transform: uppercase;
+    line-height: 0.86;
+    letter-spacing: -0.015em;
+    color: var(--c);
+    /* paint-order puts the stroke under the fill, so only its outer half shows: the glyph's own shape stays as drawn. */
+    -webkit-text-stroke: calc(var(--fs) * var(--stroke, 0)) var(--outline, transparent);
+    paint-order: stroke fill;
+    stroke-linejoin: round;
+    text-shadow: 0 calc(var(--fs) * 0.035) calc(var(--fs) * 0.11) rgb(0 0 0 / var(--shadow, 0.4));
+  }
+  .line + .line { margin-top: calc(var(--fs) * 0.02); }
+
+  .wordmark {
+    margin: 22px 0 0;
+    font-size: 30px;
+    line-height: 1.1;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    color: var(--wm);
+    -webkit-text-stroke: calc(30px * var(--wm-stroke, 0)) var(--outline, transparent);
+    paint-order: stroke fill;
+    stroke-linejoin: round;
+    text-shadow: 0 1px 10px rgb(0 0 0 / var(--wm-shadow, 0.5));
+  }
+  /* A wordmark placed on its own, away from the title (spec.wordmark.at). */
+  .wordmark.apart { position: absolute; margin: 0; }
+</style>
+</head>
+<body>
+  <div class="scrim" hidden></div>
+  <div class="title"></div>
+<script>
+  const COLORS = { ink: 'var(--ink)', accent: 'var(--accent)', navy: 'var(--navy)' };
+  const spec = JSON.parse(new URLSearchParams(location.search).get('spec') ?? 'null');
+  if (!spec) throw new Error('the thumbnail template needs ?spec=<JSON>');
+
+  const width = window.innerWidth, height = window.innerHeight;
+
+  // The scrim: navy at `alpha` in one corner, fading out over two eased ramps (across and up or down) multiplied together.
+  if (spec.scrim) {
+    const { corner, alpha, reachX, reachY } = spec.scrim;
+    const ramp = (dir, reach) =>
+      `linear-gradient(to ${dir}, #000 0, rgb(0 0 0 / 0.844) ${reach * 0.25}px, rgb(0 0 0 / 0.5) ${reach * 0.5}px, rgb(0 0 0 / 0.156) ${reach * 0.75}px, transparent ${reach}px)`;
+    const scrim = document.querySelector('.scrim');
+    scrim.hidden = false;
+    scrim.style.setProperty('--alpha', String(alpha));
+    scrim.style.maskImage = `${ramp(corner[1] === 'l' ? 'right' : 'left', reachX * width)}, ${ramp(corner[0] === 't' ? 'bottom' : 'top', reachY * height)}`;
+    scrim.style.maskComposite = 'intersect';
+  }
+
+  const title = document.querySelector('.title');
+  title.style.left = `${spec.box.x}px`;
+  title.style.top = `${spec.box.y}px`;
+  title.style.width = `${spec.box.width}px`;
+  title.style.setProperty('--align', spec.align === 'right' ? 'flex-end' : 'flex-start');
+  title.style.textAlign = spec.align;
+
+  const outline = { navy: 'var(--navy)', ink: 'var(--ink)', none: 'transparent' }[spec.outline ?? 'navy'];
+  const lines = spec.lines.map((l) => {
+    const el = document.createElement('div');
+    el.className = 'line';
+    el.textContent = l.text;
+    el.style.setProperty('--c', COLORS[l.color] ?? COLORS.ink);
+    el.style.setProperty('--outline', outline);
+    el.style.setProperty('--stroke', spec.outline === 'none' ? '0' : '0.16');
+    el.style.setProperty('--shadow', spec.outline === 'none' ? '0' : '0.4');
+    el.style.setProperty('--fs', '100px');
+    el.style.fontSize = 'var(--fs)';
+    title.append(el);
+    return el;
+  });
+
+  const wordmark = document.createElement('p');
+  wordmark.className = 'wordmark';
+  wordmark.textContent = 'Voxel Marina Bay';
+  wordmark.style.setProperty('--wm', spec.wordmark?.color === 'navy' ? 'var(--navy)' : 'var(--ink)');
+  if (spec.wordmark?.color === 'navy') {
+    wordmark.style.setProperty('--wm-shadow', '0'); // navy ink on a pale sky needs no outline or shadow
+  } else {
+    wordmark.style.setProperty('--outline', outline);
+    wordmark.style.setProperty('--wm-stroke', spec.outline === 'none' ? '0' : '0.16');
+  }
+  if (spec.wordmark?.at) {
+    wordmark.classList.add('apart');
+    wordmark.style.left = `${spec.wordmark.at.x}px`;
+    wordmark.style.top = `${spec.wordmark.at.y}px`;
+    document.body.append(wordmark);
+  } else {
+    title.append(wordmark);
+  }
+
+  const fit = () => {
+    const natural = lines.map((el) => el.getBoundingClientRect().width); // at 100 px
+    const uniform = 100 * Math.min(...natural.map((w) => spec.box.width / w));
+    lines.forEach((el, i) => el.style.setProperty('--fs', `${spec.fit === 'uniform' ? uniform : (100 * spec.box.width) / natural[i]}px`));
+  };
+
+  const rect = (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; };
+
+  // Resolves once the fonts are loaded and every line is scaled; window.thumbLayout() then reports where things landed.
+  window.thumbReady = (async () => {
+    await Promise.all([document.fonts.load('600 100px Inter'), document.fonts.load('400 30px Inter')]);
+    await document.fonts.ready;
+    fit();
+    return true;
+  })();
+  window.thumbLayout = () => ({
+    title: rect(title),
+    lines: lines.map((el) => ({ text: el.textContent, fontSize: parseFloat(getComputedStyle(el).fontSize), ...rect(el) })),
+    wordmark: rect(wordmark),
+  });
+</script>
+</body>
+</html>

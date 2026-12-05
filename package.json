@@ -21,7 +21,8 @@
     "trailer:capture": "tsx trailer/capture.ts",
     "trailer:edit": "tsx trailer/edit.ts",
     "trailer:music": "tsx trailer/music.ts",
-    "trailer:mix": "tsx trailer/mix.ts"
+    "trailer:mix": "tsx trailer/mix.ts",
+    "trailer:thumb": "tsx trailer/thumb.ts"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",
