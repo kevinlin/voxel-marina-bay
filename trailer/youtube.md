@@ -1,21 +1,40 @@
-# YouTube package: Voxel Marina Bay trailer
+# YouTube upload script: Voxel Marina Bay trailer
 
-Everything to paste into YouTube Studio, plus notes for whoever uploads. The video and thumbnail files are not in git. These are the approved files:
+Follow this top to bottom in YouTube Studio. It goes screen by screen in the order Studio shows them (Details, Video elements, Checks, Visibility) and gives a value for every field. Field names follow YouTube's help page "Upload YouTube videos" (https://support.google.com/youtube/answer/57407, read 2026-12-06); Studio may word a few of them slightly differently.
 
-- Video: `trailer/build/final/trailer.mp4`, 2560×1440, 60 fps, 78 s. SHA-256: `7a038c87819b3e28b2c95ed1a382ebc43f7f9e43cf20d1d7c028c4b92a88a6eb`. Approved by the user on 2026-12-05.
-- Thumbnail: `trailer/build/thumbs/A5.jpg`, 1280×720. SHA-256: `84adfc22e2e254c9067a948b2e59eb927e4007675efb6e01fb78e25c953041e4`. Picked by the user on 2026-12-05.
+## Before you start
 
-## Title
+The video and the thumbnail are not in git. These are the approved files:
 
-Pick one. YouTube shows about 70 characters before it cuts a title off.
+| File | Path | SHA-256 |
+|---|---|---|
+| Video | `trailer/build/final/trailer.mp4` (2560×1440, 60 fps, 78 s) | `7a038c87819b3e28b2c95ed1a382ebc43f7f9e43cf20d1d7c028c4b92a88a6eb` |
+| Thumbnail | `trailer/build/thumbs/A5.jpg` (1280×720, 877 KB) | `84adfc22e2e254c9067a948b2e59eb927e4007675efb6e01fb78e25c953041e4` |
 
-1. Voxel Marina Bay: fly over Singapore, then blow it up
-2. Bring down Marina Bay Sands in your browser | Voxel Marina Bay
-3. Every building breaks | Voxel Marina Bay, a free browser game
+Check you have the approved files:
 
-## Description
+```bash
+shasum -a 256 trailer/build/final/trailer.mp4 trailer/build/thumbs/A5.jpg
+```
 
-Paste the block below as it is.
+Then in YouTube Studio: **Create → Upload videos**, and pick `trailer.mp4`. Upload the 1440p file as it is: YouTube serves 1440p uploads in VP9, which keeps block edges sharper than its 1080p encode.
+
+## 1. Details
+
+### Title
+
+```text
+Voxel Marina Bay: fly over Singapore, then blow it up
+```
+
+53 characters (the limit is 100; about 70 show before a title is cut off). Alternatives if you prefer:
+
+- `Bring down Marina Bay Sands in your browser | Voxel Marina Bay` (62)
+- `Every building breaks | Voxel Marina Bay, a free browser game` (61)
+
+### Description
+
+Paste this block as it is (1,269 of 5,000 characters). The timestamps make the chapters.
 
 ```text
 Fly over Marina Bay, then take it apart. Voxel Marina Bay is a free browser game where the bay is built from blocks, and a tower you cut can tip over and crush the one next to it.
@@ -41,16 +60,83 @@ Fan-made. Not affiliated with Marina Bay Sands.
 Map data © OpenStreetMap contributors: https://www.openstreetmap.org/copyright
 ```
 
-## Tags
+The chapters meet YouTube's rules: at least three, each 10 s or longer, the first at 00:00. These three run 26, 18 and 34 s.
 
+### Thumbnail
+
+Upload `trailer/build/thumbs/A5.jpg`. The game frame is a real capture; only the voxel lettering was AI-generated. If the upload button is greyed out, the channel needs to be verified (phone verification) before it can use custom thumbnails.
+
+### Playlists
+
+Optional. If you plan more videos about the game, create a playlist called `Voxel Marina Bay` and add this one. Otherwise leave it empty.
+
+### Audience
+
+**No, it's not made for kids.** It's a demolition game trailer with explosions and collapsing buildings, aimed at a general and gaming audience. This answer is a legal setting (COPPA), so set it on purpose rather than leaving it.
+
+### Age restriction (advanced)
+
+**No, don't restrict my video to viewers over 18.** No people, injuries or gore appear.
+
+### Related Video
+
+Leave empty. There is no other video to link yet.
+
+## 1b. Details → Show more
+
+| Field | Set it to | Why |
+|---|---|---|
+| Branded content | Leave unticked | It's your own game, not a paid placement, sponsorship or endorsement. |
+| Altered content | **Yes** | A judgement call, see the note below. |
+| Automatic chapters | Leave ticked | The description's timestamps already set the chapters. |
+| Featured places | **Untick** "Allow automatic Featured places" | A place card for Marina Bay Sands could read as affiliation; the video says it's fan-made. |
+| Tags | Paste the line below (136 characters) | |
+| Video language | English | |
+| Title and description language | English | |
+| Caption certification | Leave empty, or pick the option saying it has never aired on US television | It never aired on TV. |
+| Recording date | 2026-12-05 | The day it was captured. |
+| Video location | Leave empty | It's game footage, not filmed on location. |
+| License | Standard YouTube License | Creative Commons would let others reuse the AI score, which its licence doesn't allow (see below). |
+| Allow embedding | Ticked | So the game's own site and posts can embed it. |
+| Publish to subscriptions feed and notify subscribers | Ticked | |
+| Shorts remixing | Pick the option that does **not** allow others to use the audio | The score's licence is "For Individual Use Only". Video-only remixing is fine. |
+| Category | **Gaming** | If Studio asks for a game title, leave it empty: the game won't be in YouTube's list. |
+| Comments | On | Keep Studio's default comment moderation. |
+| Show how many viewers like this video | Ticked | |
+
+Tags:
+
+```text
 voxel, voxel game, browser game, destruction game, demolition, physics sandbox, Marina Bay, Marina Bay Sands, Singapore, three.js, WebGL
+```
 
-## Notes for the uploader
+**Note on Altered content.** YouTube's disclosure page (https://support.google.com/youtube/answer/14328491, read 2026-12-05) lists "Gameplay footage from video games" as content that needs no disclosure, but its examples of content to disclose include "AI generated music". The score is background music, not the focus of the video, so "No" can be defended too. "Yes" is the safe side; the description already says the footage is real gameplay and names the music source.
 
-Don't paste these.
+## 2. Video elements
 
-- **AI disclosure.** YouTube's help page lists "Gameplay footage from video games" as content that needs no disclosure, but its examples of content to disclose include "AI generated music" (https://support.google.com/youtube/answer/14328491, read 2026-12-05). The score is background music, not the focus of the video, so this is a judgement call. I'd answer "yes" to "altered or synthetic content" to stay on the safe side; the description already says the footage is real.
-- **Music licence.** The score was made on the ElevenLabs Starter plan. The music terms allow "All online and offline commercial use … except film, TV, radio, and Studio Games", with "No Attribution Required". The plan is "For Individual Use Only", and the score must not go to music streaming services on its own. Full quotes: `.handoff/evidence/T5/terms.md`. The plan's cancellation is pending for 2026-12-24; music made before then stays under the terms it was made with.
-- **Upload the 1440p file.** YouTube serves 1440p and higher uploads in VP9, which keeps block edges sharper than its 1080p encode.
-- **Chapters** need at least three, each 10 s or longer, the first at 00:00. These three are 26, 18 and 34 s long.
-- **Thumbnail**: upload `trailer/build/thumbs/A5.jpg` (1280×720, under 2 MB). The game frame is a real capture; only the voxel lettering was AI-generated.
+| Element | What to do |
+|---|---|
+| Subtitles | Skip. There is no speech, and the four on-screen lines are burned into the picture. |
+| End screen | Optional. The video is long enough (78 s; end screens need at least 25 s). The last 5 s are the end card with the URL and the credit line, so if you add one, use a single **Subscribe** element and keep it in the top corners, clear of the text. |
+| Cards | Skip until there's a second video to point to. |
+
+## 3. Checks
+
+Wait for the copyright check. Nothing in the video should match: the footage is your own capture, the sound effects are the game's own, and the score was generated for this video. If a claim on the music appears anyway, the evidence is the ElevenLabs terms quotes in `.handoff/evidence/T5/terms.md` and the generation request ids in `.handoff/evidence/T5/spend.jsonl` (score A: `c4KJQvJjYVhxPu52TuCG`).
+
+## 4. Visibility
+
+1. Save as **Unlisted** first.
+2. Wait until processing has finished for every quality. The 1440p60 version arrives last, sometimes an hour after the lower ones. Check it in the player's settings menu.
+3. Watch it once there. Check that the chapters show in the progress bar and that the description links work.
+4. Switch to **Public**, or set **Schedule** for the time you want it to go live. Scheduling also offers a Premiere if you want a live countdown.
+
+## After it's public
+
+- Pin a comment with the play link: `Play it free in your browser: https://voxel-marina-bay.vercel.app`
+- Share the video link where you announce the game.
+
+## Licence notes for the uploader
+
+- **Music.** The score was made on the ElevenLabs Starter plan. The music terms allow "All online and offline commercial use … except film, TV, radio, and Studio Games", with "No Attribution Required". The plan is "For Individual Use Only", and the score must not go to music streaming services on its own. Full quotes: `.handoff/evidence/T5/terms.md`. The plan's cancellation is pending for 2026-12-24; music made before then stays under the terms it was made with.
+- **Map data.** OpenStreetMap needs the credit and the copyright link, both in the description and on the end card.
