@@ -1,0 +1,413 @@
+// The trailer's sound effects, as pure functions (docs/specs/design_marketing-trailer.md, "Audio"): which logged sounds the
+// cut plays and when, their gain and pan the way the game gives them, the 24-voice cap, and the sum into WAV. No I/O and
+// no ffmpeg here; trailer/mix.ts decodes the game's mp3s and calls these.
+import { VOICE_CAP } from '../src/audio/audio';
+import { FPS } from './timeline';
+
+export { VOICE_CAP };
+export type Vec3 = [number, number, number];
+
+export const RATE = 48000;
+/** Sounds that started shortly before a range's in-point still play from part-way through: these two are long enough to. */
+export const CARRY_NAMES: readonly string[] = ['collapse_rumble', 'steel_groan'];
+export const CARRY_SECONDS = 3;
+/** The game's own inverse-distance model (src/audio/audio.ts): full volume inside 25 m, 1/distance beyond, no further change past 10 km. */
+const REF_DISTANCE = 25;
+const MAX_DISTANCE = 10000;
+/** Sounds that make the music duck. */
+export const BIG_IMPACTS: readonly string[] = ['charge_detonate', 'explosion_near', 'explosion_far', 'meteor_impact'];
+
+// ---- gain and pan ------------------------------------------------------------------------------------------------
+
+/** `25 / clamp(distance, 25, 10000)`: the game's gain for a source `distance` metres from the listener (no source position: 0 m). */
+export function distanceGain(distance: number): number {
+  return REF_DISTANCE / Math.min(Math.max(distance, REF_DISTANCE), MAX_DISTANCE);
+}
+
+const dot = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const scale = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k];
+const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const length = (a: Vec3): number => Math.hypot(a[0], a[1], a[2]);
+const unit = (a: Vec3): Vec3 => {
+  const l = length(a);
+  return l < 1e-12 ? [0, 0, 0] : scale(a, 1 / l);
+};
+
+/**
+ * Pan in -1 (left) .. 1 (right) of a source `p` heard from a camera. Right is forward x up. Like the Web Audio equal-power
+ * panner the game uses: the azimuth of the source in the plane square to up, a source behind the listener folded to the
+ * side it is on, scaled so 90 degrees is hard left or right. A source on the camera or straight overhead is centred.
+ */
+export function panOf(eye: Vec3, forward: Vec3, up: Vec3, p: Vec3): number {
+  const u = unit(up);
+  const flat = (v: Vec3): Vec3 => sub(v, scale(u, dot(v, u)));
+  const d = flat(sub(p, eye));
+  if (length(d) < 1e-9) return 0;
+  const front = unit(flat(forward));
+  const right = unit(cross(front, u));
+  let theta = Math.atan2(dot(d, right), dot(d, front));
+  if (Math.abs(theta) > Math.PI / 2) theta = Math.sign(theta) * Math.PI - theta;
+  return theta / (Math.PI / 2);
+}
+
+/** Left and right gains for a pan in -1..1: equal power, so each is 1/sqrt(2) in the middle. */
+export function equalPowerGains(pan: number): [number, number] {
+  const x = (Math.min(1, Math.max(-1, pan)) + 1) / 2;
+  return [Math.cos((x * Math.PI) / 2), Math.sin((x * Math.PI) / 2)];
+}
+
+// ---- mapping the capture's sound log onto the cut ------------------------------------------------------------------
+
+/** An entry of a window's sounds.json: `rel` is the window frame, `session` the session frame (60 Hz). */
+/** `gain` is absent when the game played the sound at its default (`play(name, p, gain = 1)`): the capture's JSON drops `undefined`. */
+export interface SoundLog { name: string; p?: Vec3; gain?: number; rel: number; session: number }
+/** An entry of a window's camera.json: the saved frames only (every `stride`-th window frame). */
+export interface CameraSample { rel: number; eye: Vec3; forward: Vec3; up: Vec3 }
+
+export interface WindowSidecar {
+  id: string;
+  session: string;
+  /** Session frame of the window's first saved frame. */
+  start: number;
+  stride: number;
+  sounds: SoundLog[];
+  camera: CameraSample[];
+}
+
+/** A stretch of a window that the cut plays: window frames `first` .. `end - 1`, starting at output frame `outFirst`. */
+export interface UsedRange { segment: string; windowId: string; first: number; end: number; outFirst: number }
+
+export interface SoundSource { window: string; rel: number; session: number }
+
+export interface PlacedSound {
+  name: string;
+  /** Seconds into the film the file starts playing. */
+  time: number;
+  /** Seconds into the file it starts from (a carried sound). */
+  offset: number;
+  /** Linear gain applied: the logged gain times the distance gain. */
+  gain: number;
+  logGain: number;
+  /** Metres from the camera to the source (0 when the log has no position). */
+  distance: number;
+  pan: number;
+  /** Seconds it plays for from `offset`, unless the voice cap stops it. */
+  duration: number;
+  /** Set by the voice cap: the film time it was stopped at. */
+  stopAt?: number;
+  source: SoundSource & { segment: string; carried: boolean; cameraRel: number };
+}
+
+export interface DroppedSound { name: string; reason: string; source: SoundSource }
+
+export interface MapOptions {
+  /** Seconds of each decoded sound file. */
+  durations: ReadonlyMap<string, number>;
+  carryNames?: readonly string[];
+  carrySeconds?: number;
+}
+
+function cameraAt(w: WindowSidecar, rel: number): CameraSample {
+  let best: CameraSample | undefined;
+  for (const c of w.camera) {
+    if (c.rel <= rel && (!best || c.rel > best.rel)) best = c;
+  }
+  const found = best ?? w.camera[0];
+  if (!found) throw new Error(`window ${w.id} has no camera.json frames`);
+  return found;
+}
+
+/**
+ * Places every logged sound the cut plays. A sound whose window frame lies inside a used range plays at the matching cut
+ * time. `collapse_rumble` and `steel_groan` that started up to `carrySeconds` before a range's in-point (in that window or
+ * an earlier window of the same session, by session frame) play from the in-point, starting part-way through the file, as
+ * heard from the camera at the in-point. Every other logged sound is dropped, with the reason.
+ */
+export function mapSounds(ranges: readonly UsedRange[], windows: ReadonlyMap<string, WindowSidecar>, opts: MapOptions): { placed: PlacedSound[]; dropped: DroppedSound[] } {
+  const carryNames = opts.carryNames ?? CARRY_NAMES;
+  const carryFrames = (opts.carrySeconds ?? CARRY_SECONDS) * FPS;
+  const placed: PlacedSound[] = [];
+  const used = new Set<SoundLog>();
+  const reasons = new Map<SoundLog, string>();
+
+  /** Places `s` (logged in window `owner`) into range `r`, heard from window `w`'s camera at `cameraRel`, `rel` being the window frame it maps to. */
+  const place = (owner: WindowSidecar, w: WindowSidecar, s: SoundLog, r: UsedRange, rel: number, cameraRel: number, offsetFrames: number): void => {
+    const fileSeconds = opts.durations.get(s.name);
+    if (fileSeconds === undefined) {
+      reasons.set(s, `no file for ${s.name} (public/audio/${s.name}.mp3 was not decoded)`);
+      return;
+    }
+    const offset = offsetFrames / FPS;
+    if (offset >= fileSeconds) {
+      reasons.set(s, `ended before the in-point: the file is ${fileSeconds.toFixed(2)} s and the in-point is ${offset.toFixed(2)} s after it started`);
+      return;
+    }
+    const cam = cameraAt(w, cameraRel);
+    const distance = s.p ? length(sub(s.p, cam.eye)) : 0;
+    const logGain = s.gain ?? 1;
+    placed.push({
+      name: s.name,
+      time: (r.outFirst + (rel - r.first)) / FPS,
+      offset,
+      gain: logGain * distanceGain(distance),
+      logGain,
+      distance,
+      pan: s.p ? panOf(cam.eye, cam.forward, cam.up, s.p) : 0,
+      duration: fileSeconds - offset,
+      source: { window: owner.id, rel: s.rel, session: s.session, segment: r.segment, carried: offsetFrames > 0, cameraRel: cam.rel },
+    });
+    used.add(s);
+  };
+
+  for (const r of ranges) {
+    const w = windows.get(r.windowId);
+    if (!w) throw new Error(`range ${r.segment} names window ${r.windowId}, which has no sidecars`);
+    for (const s of w.sounds) {
+      if (s.rel >= r.first && s.rel < r.end) place(w, w, s, r, s.rel, s.rel, 0);
+    }
+    const inPoint = w.start + r.first;
+    for (const v of windows.values()) {
+      if (v.session !== w.session) continue;
+      for (const s of v.sounds) {
+        if (!carryNames.includes(s.name) || s.session >= inPoint || s.session < inPoint - carryFrames) continue;
+        place(v, w, s, r, r.first, r.first, inPoint - s.session);
+      }
+    }
+  }
+
+  const dropped: DroppedSound[] = [];
+  for (const v of windows.values()) {
+    for (const s of v.sounds) {
+      if (used.has(s)) continue;
+      const reason = reasons.get(s)
+        ?? (carryNames.includes(s.name)
+          ? `outside the used source ranges (${s.name} carries in only from ${opts.carrySeconds ?? CARRY_SECONDS} s before an in-point)`
+          : 'outside the used source ranges');
+      dropped.push({ name: s.name, reason, source: { window: v.id, rel: s.rel, session: s.session } });
+    }
+  }
+  placed.sort((a, b) => a.time - b.time || a.name.localeCompare(b.name) || a.source.rel - b.source.rel);
+  return { placed, dropped };
+}
+
+// ---- voice cap ---------------------------------------------------------------------------------------------------
+
+/**
+ * At most `cap` sounds overlap, as in the game's `VoicePool`: when full, the quietest playing voice is stopped to admit a
+ * louder newcomer, and a newcomer that is not louder than the quietest is refused. A voice stopped at the instant it
+ * started is dropped.
+ */
+export function applyVoiceCap(voices: readonly PlacedSound[], cap: number = VOICE_CAP): { kept: PlacedSound[]; dropped: DroppedSound[] } {
+  const order = voices.map((v, i) => ({ v: { ...v }, i })).sort((a, b) => a.v.time - b.v.time || a.i - b.i);
+  const kept: PlacedSound[] = [];
+  const dropped: DroppedSound[] = [];
+  let active: PlacedSound[] = [];
+  const drop = (v: PlacedSound, reason: string) => dropped.push({ name: v.name, reason, source: { window: v.source.window, rel: v.source.rel, session: v.source.session } });
+  for (const { v } of order) {
+    active = active.filter((a) => (a.stopAt ?? a.time + a.duration) > v.time);
+    if (active.length >= cap) {
+      let q = active[0];
+      for (const a of active) if (a.gain < q.gain) q = a;
+      if (!(v.gain > q.gain)) {
+        drop(v, `voice cap: ${cap} voices were playing and this was the quietest`);
+        continue;
+      }
+      q.stopAt = v.time;
+      active = active.filter((a) => a !== q);
+      if (q.time >= v.time) {
+        kept.splice(kept.indexOf(q), 1);
+        drop(q, `voice cap: stopped at its first frame by a louder sound (${cap} voices)`);
+      }
+    }
+    active.push(v);
+    kept.push(v);
+  }
+  kept.sort((a, b) => a.time - b.time);
+  return { kept, dropped };
+}
+
+// ---- summing ------------------------------------------------------------------------------------------------------
+
+/** Length of the fade a voice gets when the voice cap stops it, so it does not click. */
+const STOP_FADE_SECONDS = 0.005;
+
+/** Sums the placed sounds into a stereo bus of `totalSeconds`. `buffers` hold each sound as mono samples at `rate`. */
+export function mixSfx(placed: readonly PlacedSound[], buffers: ReadonlyMap<string, Float32Array>, totalSeconds: number, rate: number = RATE): { left: Float32Array; right: Float32Array } {
+  const total = Math.round(totalSeconds * rate);
+  const left = new Float32Array(total), right = new Float32Array(total);
+  for (const v of placed) {
+    const buf = buffers.get(v.name);
+    if (!buf) throw new Error(`no decoded buffer for ${v.name}`);
+    if (!Number.isFinite(v.gain) || !Number.isFinite(v.pan) || !Number.isFinite(v.time) || !Number.isFinite(v.offset)) {
+      throw new Error(`${v.name} from ${v.source.window} frame ${v.source.rel} has a non-finite gain, pan or time (gain ${v.gain}, pan ${v.pan}, time ${v.time}, offset ${v.offset})`);
+    }
+    const start = Math.round(v.time * rate);
+    const from = Math.round(v.offset * rate);
+    let count = buf.length - from;
+    if (v.stopAt !== undefined) count = Math.min(count, Math.round((v.stopAt - v.time) * rate));
+    count = Math.min(count, total - start);
+    if (count <= 0 || start < 0) continue;
+    const [gl, gr] = equalPowerGains(v.pan);
+    const fade = v.stopAt !== undefined ? Math.min(count, Math.max(1, Math.round(STOP_FADE_SECONDS * rate))) : 0;
+    for (let i = 0; i < count; i++) {
+      const w = fade && i >= count - fade ? (count - i) / fade : 1;
+      const x = buf[from + i] * v.gain * w;
+      left[start + i] += x * gl;
+      right[start + i] += x * gr;
+    }
+  }
+  return { left, right };
+}
+
+/** A 32-bit float, two-channel WAV. */
+export function encodeWav(left: Float32Array, right: Float32Array, rate: number = RATE): Buffer {
+  const frames = left.length;
+  const out = Buffer.alloc(44 + frames * 8);
+  out.write('RIFF', 0, 'ascii');
+  out.writeUInt32LE(36 + frames * 8, 4);
+  out.write('WAVE', 8, 'ascii');
+  out.write('fmt ', 12, 'ascii');
+  out.writeUInt32LE(16, 16);
+  out.writeUInt16LE(3, 20); // IEEE float
+  out.writeUInt16LE(2, 22);
+  out.writeUInt32LE(rate, 24);
+  out.writeUInt32LE(rate * 8, 28);
+  out.writeUInt16LE(8, 32);
+  out.writeUInt16LE(32, 34);
+  out.write('data', 36, 'ascii');
+  out.writeUInt32LE(frames * 8, 40);
+  for (let i = 0; i < frames; i++) {
+    out.writeFloatLE(left[i], 44 + i * 8);
+    out.writeFloatLE(right[i], 48 + i * 8);
+  }
+  return out;
+}
+
+// ---- beds ---------------------------------------------------------------------------------------------------------
+
+export interface Region { from: number; to: number }
+
+/**
+ * Where the beds play, in seconds, from the placed segments: the bay ambience from the start to S4, the wind under S1 and
+ * S2 (one stretch) and under S7c.
+ */
+export function bedRegions(segs: readonly { id: string; outFirst: number; outEnd: number }[]): { ambience: Region[]; wind: Region[] } {
+  const seg = (id: string) => {
+    const s = segs.find((x) => x.id === id);
+    if (!s) throw new Error(`no segment ${id}`);
+    return s;
+  };
+  const wind: Region[] = [];
+  for (const id of ['S1', 'S2', 'S7c']) {
+    const s = seg(id);
+    const r = { from: s.outFirst / FPS, to: s.outEnd / FPS };
+    const last = wind[wind.length - 1];
+    if (last && last.to === r.from) last.to = r.to;
+    else wind.push(r);
+  }
+  return { ambience: [{ from: 0, to: seg('S4').outFirst / FPS }], wind };
+}
+
+/** `n` samples made of `src` repeated, each repeat overlapping the last by `crossfade` samples with an equal-power fade. */
+export function loopFill(src: Float32Array, n: number, crossfade: number): Float32Array {
+  const out = new Float32Array(n);
+  const xf = Math.min(crossfade, Math.floor(src.length / 2));
+  const step = src.length - xf;
+  for (let k = 0; k * step < n; k++) {
+    const base = k * step;
+    const next = (k + 1) * step < n;
+    for (let j = 0; j < src.length && base + j < n; j++) {
+      let w = 1;
+      if (xf > 0 && k > 0 && j < xf) w = Math.sin(((j + 0.5) / xf) * (Math.PI / 2));
+      else if (xf > 0 && next && j >= src.length - xf) w = Math.cos(((j - (src.length - xf) + 0.5) / xf) * (Math.PI / 2));
+      out[base + j] += src[j] * w;
+    }
+  }
+  return out;
+}
+
+export interface BedOptions {
+  gain: number;
+  /** Seconds of linear fade at each end of a region. */
+  fade: number;
+  totalSeconds: number;
+  rate?: number;
+  /** Seconds the repeats of the loop overlap. */
+  crossfade: number;
+}
+
+/** A bed: the loop repeated under each region, faded at its edges, silent elsewhere. */
+export function renderBed(loop: { left: Float32Array; right: Float32Array }, regions: readonly Region[], o: BedOptions): { left: Float32Array; right: Float32Array } {
+  const rate = o.rate ?? RATE;
+  const total = Math.round(o.totalSeconds * rate);
+  const out = { left: new Float32Array(total), right: new Float32Array(total) };
+  for (const r of regions) {
+    const start = Math.round(r.from * rate);
+    const n = Math.min(Math.round((r.to - r.from) * rate), total - start);
+    if (n <= 0) continue;
+    const fade = Math.min(Math.round(o.fade * rate), Math.floor(n / 2));
+    const xf = Math.round(o.crossfade * rate);
+    for (const ch of ['left', 'right'] as const) {
+      const looped = loopFill(loop[ch], n, xf);
+      for (let i = 0; i < n; i++) {
+        let w = o.gain;
+        if (fade > 0 && i < fade) w *= i / fade;
+        if (fade > 0 && i >= n - fade) w *= (n - i) / fade;
+        out[ch][start + i] += looped[i] * w;
+      }
+    }
+  }
+  return out;
+}
+
+// ---- reading ffmpeg's measurements -----------------------------------------------------------------------------------
+
+export interface Ebur128 { integrated: number; lra: number; truePeak: number }
+
+const num = (s: string): number => (/inf/i.test(s) ? (s.startsWith('-') ? -Infinity : Infinity) : Number(s));
+
+/** The Summary block of `ffmpeg -af ebur128=peak=true`: integrated LUFS, loudness range, true peak (dBTP). */
+export function parseEbur128(text: string): Ebur128 {
+  const at = text.lastIndexOf('Summary:');
+  if (at < 0) throw new Error('no ebur128 Summary in the ffmpeg output');
+  const tail = text.slice(at);
+  const i = /\bI:\s+(-?[\d.]+|-?inf)\s+LUFS/.exec(tail);
+  const lra = /\bLRA:\s+(-?[\d.]+)\s+LU/.exec(tail);
+  const peak = /\bPeak:\s+(-?[\d.]+|-?inf)\s+dBFS/.exec(tail);
+  if (!i || !lra || !peak) throw new Error('the ebur128 Summary lacks I, LRA or the true peak (was peak=true set?)');
+  return { integrated: num(i[1]), lra: num(lra[1]), truePeak: num(peak[1]) };
+}
+
+export type LoudnormMeasure = Record<'input_i' | 'input_tp' | 'input_lra' | 'input_thresh' | 'target_offset', string> & Record<string, string>;
+
+/** The JSON block `loudnorm=print_format=json` prints. */
+export function parseLoudnorm(text: string): LoudnormMeasure {
+  const end = text.lastIndexOf('}');
+  const start = text.lastIndexOf('{', end);
+  if (start < 0 || end < start) throw new Error('no loudnorm JSON in the ffmpeg output');
+  const json = JSON.parse(text.slice(start, end + 1)) as Record<string, string>;
+  for (const k of ['input_i', 'input_tp', 'input_lra', 'input_thresh', 'target_offset']) {
+    if (typeof json[k] !== 'string') throw new Error(`the loudnorm JSON lacks ${k}`);
+  }
+  return json as LoudnormMeasure;
+}
+
+// ---- the duck check ------------------------------------------------------------------------------------------------
+
+/** How long before an impact (the 0.5 s window plus time for the release to fade) and after it no other big impact may sound. */
+export const DUCK_QUIET_BEFORE = 1.25;
+export const DUCK_QUIET_AFTER = 0.5;
+
+/**
+ * The loudest big impacts that stand alone, for checking the duck: no other big impact in the 1.25 s before or 0.5 s after,
+ * and room for a 0.5 s window on each side inside the film. Loudest first.
+ */
+export function pickDuckImpacts(placed: readonly PlacedSound[], count: number, filmSeconds = 78): PlacedSound[] {
+  const big = placed.filter((p) => BIG_IMPACTS.includes(p.name));
+  return big
+    .filter((p) => p.time >= 0.5 && p.time + 0.5 <= filmSeconds)
+    .filter((p) => !big.some((o) => o !== p && o.time >= p.time - DUCK_QUIET_BEFORE && o.time <= p.time + DUCK_QUIET_AFTER))
+    .sort((a, b) => b.gain - a.gain || a.time - b.time)
+    .slice(0, count);
+}

@@ -56,7 +56,8 @@ Look:
 
 - Footage as the game renders it: late-morning sun, AO on, render scale pinned at 1.
 - Drone shots: game FOV 55°, smooth Catmull-Rom camera paths with ease in and out, no handheld shake. POV shots keep the HUD (belt, crosshair, charge count) and show the tool actually in use.
-- Type: Inter (OFL), one family. Cards 96 px semibold, ink `#f4f1ea` with a soft shadow, lower-left at 120 px margins. Small print 28 px. The bill number in the game's accent `#ffb347`. End card on the game's navy `#0b1220` with `public/img/title.webp`.
+- Type: Inter (OFL), one family. Cards 96 px semibold, ink `#f4f1ea` with a soft shadow, lower-left: 120 px from the left, 260 px from the bottom so they clear the game's tool belt in POV shots. Small print 28 px. The bill number in the game's accent `#ffb347`.
+- End card: a real frame from S8 under the game's navy `#0b1220` at about 75%, with a "Voxel Marina Bay" wordmark. Not the painted key art in `public/img/title.webp`: it looks nothing like the game, so it would set a false expectation.
 - Cards fade in and out over 12 frames. Cuts are hard cuts on the music's beats. One wipe only (S4 to S9).
 
 ## Sessions and shots
@@ -92,7 +93,7 @@ Coordinates are world metres (x east, z south, y up). MBS sits at the origin. Ot
 | S8 | 0:58–1:06 | M | IR2 falls | Wide hero shot from the bay. | Ring of charges through IR2's base (as MB-17). Payoff: `ir2CrownTop()` falling through the window. | — |
 | S9 | 1:06–1:10 | M | Postcard, after | S4's camera path exactly. Opens with a 0.5 s wipe from the S4 footage. | After the debris settles (`awake` = 0). Payoff: MBS and IR2 down, CBD and ArtScience damage visible. | — |
 | S10 | 1:10–1:13 | Editorial | The bill | Card over S9's last frame. | The S9 window's final `stats().bill`, counting up. | "Damage bill S$…" |
-| S11 | 1:13–1:18 | Editorial | End card | Navy, title art. | — | "Play free in your browser", the URL, the credit line |
+| S11 | 1:13–1:18 | Editorial | End card | Navy over a dimmed S8 frame, wordmark. | — | "Play free in your browser", the URL, the credit line |
 
 The live URL is `https://voxel-marina-bay.vercel.app` (answered 200 on 2026-12-05).
 
