@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LIMITER, dbToLinear, limiterFilter, predictedPeak, solveCeiling, type Measurement } from '../../trailer/limiter';
+import { LIMITER, dbToLinear, limiterFilter, lraTarget, predictedPeak, solveCeiling, type Measurement } from '../../trailer/limiter';
 
 const target = { lufs: -14, truePeakDb: -1.5, headroomDb: 0.15 };
 
@@ -59,5 +59,16 @@ describe('solving the ceiling', () => {
     const { steps } = await solveCeiling(premix(-18.3, 0.5), target);
     expect(steps.length).toBeGreaterThan(1);
     for (const s of steps) expect(Object.keys(s).sort()).toEqual(['ceilingDb', 'gainDb', 'lufs', 'predictedPeakDb', 'truePeakDb']);
+  });
+});
+
+describe('lraTarget', () => {
+  it('sits above the measured loudness range so loudnorm stays linear', () => {
+    expect(lraTarget(13.6)).toBe(15);
+    expect(lraTarget(11.2)).toBe(13);
+  });
+  it('keeps the usual 11 LU for a narrow mix and never exceeds loudnorm’s 50 LU maximum', () => {
+    expect(lraTarget(4)).toBe(11);
+    expect(lraTarget(70)).toBe(50);
   });
 });

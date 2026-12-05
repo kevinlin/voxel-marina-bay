@@ -11,7 +11,7 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sha256 } from './encode';
-import { LIMITER, limiterFilter, solveCeiling } from './limiter';
+import { LIMITER, limiterFilter, lraTarget, solveCeiling } from './limiter';
 import { durationOf, ffmpeg, hms } from './media';
 import { checkScoreLength, FILM_SECONDS, SCORE_FADE_SECONDS } from './score';
 import {
@@ -255,7 +255,7 @@ async function main(): Promise<void> {
   ]);
 
   // true-peak limiter on the premix, with its ceiling solved so that loudnorm can stay linear (trailer/limiter.ts), then two-pass loudnorm
-  const ln = `I=${TARGET.lufs}:TP=${TARGET.truePeak}:LRA=11`;
+  const ln = `I=${TARGET.lufs}:TP=${TARGET.truePeak}:LRA=11`; // pass 1 only measures; pass 2 sets the LRA target from the measurement
   const measureLoudnorm = async (file: string): Promise<LoudnormMeasure> =>
     parseLoudnorm((await ffmpeg(['-i', file, '-af', `loudnorm=${ln}:print_format=json`, '-f', 'null', '-'])).stderr);
   const unlimited = await measureLoudnorm(premix);
@@ -271,7 +271,7 @@ async function main(): Promise<void> {
   const mixFile = path.join(stems, 'mix.wav');
   const p2 = parseLoudnorm((await ffmpeg([
     '-i', limitedFile, '-af',
-    `loudnorm=${ln}:measured_I=${p1.input_i}:measured_TP=${p1.input_tp}:measured_LRA=${p1.input_lra}:measured_thresh=${p1.input_thresh}:offset=${p1.target_offset}:linear=true:print_format=json,aresample=${RATE}`,
+    `loudnorm=I=${TARGET.lufs}:TP=${TARGET.truePeak}:LRA=${lraTarget(Number(p1.input_lra))}:measured_I=${p1.input_i}:measured_TP=${p1.input_tp}:measured_LRA=${p1.input_lra}:measured_thresh=${p1.input_thresh}:offset=${p1.target_offset}:linear=true:print_format=json,aresample=${RATE}`,
     '-c:a', 'pcm_f32le', mixFile,
   ])).stderr);
   const normalizationType = p2.normalization_type;

@@ -71,3 +71,9 @@ export async function solveCeiling(measureAt: (ceilingDb: number) => Promise<Mea
 }
 
 const round = (x: number): number => Number(x.toFixed(2));
+
+/**
+ * loudnorm's LRA target for the linear pass. ffmpeg falls back to dynamic mode when the input's loudness range exceeds the
+ * target, and a trailer (near silence next to tower collapses) runs 11-14 LU, so the target sits above what was measured.
+ */
+export const lraTarget = (measuredLra: number): number => Math.min(50, Math.max(11, Math.ceil(measuredLra) + 1));
