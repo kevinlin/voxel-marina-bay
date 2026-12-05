@@ -36,6 +36,11 @@ const num = (x: number): string => String(+x.toFixed(6));
 const RGB_TO_709 = 'scale=out_color_matrix=bt709:out_range=tv';
 const FADE = FADE_FRAMES / FPS;
 
+/** The filter chain for a text card's picture (its scrim included, since that is part of the picture): 12-frame fades in and out of its alpha, BT.709, placed `from` (60 Hz frames) into the film. */
+export function cardChain(seconds: number, from: number): string {
+  return `format=rgba,fade=t=in:st=0:d=${num(FADE)}:alpha=1,fade=t=out:st=${num(seconds - FADE)}:d=${num(FADE)}:alpha=1,${RGB_TO_709},format=yuva420p,setpts=PTS+${from}/(${FPS}*TB)`;
+}
+
 export function buildVideoArgs(g: GraphInput): { args: string[]; filter: string; frames: number } {
   const { plan, stride, fps } = g;
   const inputs: string[][] = [];
@@ -102,7 +107,7 @@ export function buildVideoArgs(g: GraphInput): { args: string[]; filter: string;
         const frames = (c.to - c.from) / stride;
         const secs = (c.to - c.from) / FPS;
         const i = loopInput(path.join(g.cards.dir, g.cards.textFile(c.id)), frames);
-        filters.push(`[${i}:v]format=rgba,fade=t=in:st=0:d=${num(FADE)}:alpha=1,fade=t=out:st=${num(secs - FADE)}:d=${num(FADE)}:alpha=1,${settle(c.from)}[card${k}]`);
+        filters.push(`[${i}:v]${cardChain(secs, c.from)}[card${k}]`);
         return `card${k}`;
       },
     });

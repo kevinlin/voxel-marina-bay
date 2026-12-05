@@ -38,6 +38,7 @@ export async function renderCards(dir: string, size: CardSize, jobs: readonly Ca
       await page.goto(url.href);
       await page.evaluate(() => (window as unknown as { cardReady: Promise<boolean> }).cardReady);
       if (job.kind === 'bill') {
+        await page.evaluate((t) => (window as unknown as { reserveBill(t: string): void }).reserveBill(t), job.texts[job.texts.length - 1]);
         for (let i = 0; i < job.texts.length; i++) {
           await page.evaluate((t) => (window as unknown as { setBill(t: string): void }).setBill(t), job.texts[i]);
           const file = path.join(dir, billFrameFile(job.file, i));

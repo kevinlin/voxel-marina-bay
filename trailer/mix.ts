@@ -15,7 +15,8 @@ import { LIMITER, limiterFilter, solveCeiling } from './limiter';
 import { durationOf, ffmpeg, hms } from './media';
 import { checkScoreLength, FILM_SECONDS, SCORE_FADE_SECONDS } from './score';
 import {
-  RATE, VOICE_CAP, applyVoiceCap, bedRegions, encodeWav, mapSounds, mixSfx, parseEbur128, parseLoudnorm, pickDuckImpacts, renderBed,
+  RATE, VOICE_CAP, applyVoiceCap, bedRegions, encodeWav, mapSounds, mixSfx, parseEbur128, parseLoudnorm, renderBed,
+  DUCK_MIN_IMPACTS, DUCK_QUIET_AFTER, DUCK_QUIET_BEFORE, DUCK_WINDOW, duckCandidates, duckVerdict, type DuckSkipKind,
   type CameraSample, type DroppedSound, type PlacedSound, type SoundLog, type UsedRange, type WindowSidecar, type Ebur128, type LoudnormMeasure,
 } from './sfx';
 
@@ -302,12 +303,12 @@ async function main(): Promise<void> {
   }, null, 1));
   log(`encoded file: ${loud.integrated} LUFS, true peak ${loud.truePeak} dBTP (${lufsOk && peakOk ? 'in spec' : 'OUT OF SPEC'})`);
 
-  // duck check: on the ducked music stem, 0.5 s before and after three standalone big impacts, with the un-ducked stem as a control
-  const picks = pickDuckImpacts(placed, 3, total);
-  const WIN = 0.5;
-  const rows = await Promise.all(picks.map(async (p) => {
+  // duck check: on the ducked music stem, 0.5 s before and after every big impact that stands alone, with the un-ducked stem as a control.
+  // It passes when at least two qualify and every one of them ducks.
+  const { qualifying, skipped } = duckCandidates(placed, total);
+  const rows = await Promise.all(qualifying.map(async (p) => {
     const [before, after, cBefore, cAfter] = await Promise.all([
-      measure(duckedFile, p.time - WIN, WIN), measure(duckedFile, p.time, WIN), measure(musicFile, p.time - WIN, WIN), measure(musicFile, p.time, WIN),
+      measure(duckedFile, p.time - DUCK_WINDOW, DUCK_WINDOW), measure(duckedFile, p.time, DUCK_WINDOW), measure(musicFile, p.time - DUCK_WINDOW, DUCK_WINDOW), measure(musicFile, p.time, DUCK_WINDOW),
     ]);
     return {
       impact: p.name, filmSeconds: fixed(p.time, 3), source: p.source,
@@ -316,13 +317,20 @@ async function main(): Promise<void> {
       ducked: after.integrated < before.integrated && before.integrated - after.integrated - (cBefore.integrated - cAfter.integrated) >= DUCK_MIN_LU,
     };
   }));
-  const duckPass = picks.length === 3 && rows.every((r) => r.ducked);
+  const verdict = duckVerdict(rows.map((r) => r.ducked));
+  const skippedBy = (kind: DuckSkipKind) => skipped.filter((k) => k.kind === kind).length;
+  const bigImpacts = qualifying.length + skipped.length;
   await writeFile(path.join(outDir, 'duck-check.json'), JSON.stringify({
-    measuredOn: opts.fixture ? 'the fixture bed after sidechaincompress, before it is summed with the effects (momentary loudness of 0.5 s windows)' : 'the score after sidechaincompress, before it is summed with the effects',
-    window: WIN, minDropBeyondControlLu: DUCK_MIN_LU, params: DUCK, impacts: rows, pass: duckPass,
+    measuredOn: opts.fixture ? 'the fixture bed after sidechaincompress, before it is summed with the effects (loudness of 0.5 s windows)' : 'the score after sidechaincompress, before it is summed with the effects',
+    window: DUCK_WINDOW, minDropBeyondControlLu: DUCK_MIN_LU, minQualifyingImpacts: DUCK_MIN_IMPACTS, quietBeforeSeconds: DUCK_QUIET_BEFORE, quietAfterSeconds: DUCK_QUIET_AFTER, params: DUCK,
+    rule: 'pass when at least minQualifyingImpacts big impacts stand alone and every one of them ducks the music beyond the control',
+    bigImpacts, qualified: qualifying.length,
+    skipped: skipped.map((k) => ({ impact: k.sound.name, filmSeconds: fixed(k.sound.time, 3), kind: k.kind, reason: k.reason, source: k.sound.source })),
+    impacts: rows, pass: verdict.pass, reason: verdict.reason,
   }, null, 1));
-  for (const r of rows) log(`duck: ${r.impact} at ${r.filmSeconds}s: ${r.beforeLufs} -> ${r.afterLufs} LUFS (${r.dropLu} LU; control ${r.controlDropLu} LU)`);
-  log(`duck check ${duckPass ? 'passes' : 'FAILS'} (${picks.length} impacts)`);
+  log(`duck: ${qualifying.length} of ${bigImpacts} big impacts qualified; skipped ${skipped.length} (${skippedBy('before')} with another big impact under ${DUCK_QUIET_BEFORE} s before, ${skippedBy('after')} with one under ${DUCK_QUIET_AFTER} s after or at the same instant, ${skippedBy('start')} too near the start, ${skippedBy('end')} too near the end)`);
+  for (const r of rows) log(`duck: ${r.impact} at ${r.filmSeconds}s: ${r.beforeLufs} -> ${r.afterLufs} LUFS (${r.dropLu} LU; control ${r.controlDropLu} LU)${r.ducked ? '' : ' DID NOT DUCK'}`);
+  log(`duck check ${verdict.pass ? 'passes' : 'FAILS'}: ${verdict.reason}`);
 
   await writeFile(path.join(outDir, 'mix.json'), JSON.stringify({
     version: 1, createdAt: new Date().toISOString(),
@@ -345,7 +353,7 @@ async function main(): Promise<void> {
   }, null, 1));
   log(`done in ${hms((Date.now() - t0) / 1000)}`);
   if (!lufsOk || !peakOk) throw new Error(`loudness out of spec: ${loud.integrated} LUFS, ${loud.truePeak} dBTP`);
-  if (!duckPass) throw new Error('the duck check failed');
+  if (!verdict.pass) throw new Error(`the duck check failed: ${verdict.reason}`);
 }
 
 const isMain = process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

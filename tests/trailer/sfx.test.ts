@@ -6,6 +6,8 @@ import {
   applyVoiceCap,
   bedRegions,
   distanceGain,
+  duckCandidates,
+  duckVerdict,
   encodeWav,
   equalPowerGains,
   loopFill,
@@ -14,7 +16,6 @@ import {
   panOf,
   parseEbur128,
   parseLoudnorm,
-  pickDuckImpacts,
   renderBed,
   type PlacedSound,
   type SoundLog,
@@ -406,32 +407,66 @@ describe('loudness parsing', () => {
 
 // ---- the duck check -------------------------------------------------------------------------------------------------
 
-describe('picking impacts for the duck check', () => {
-  const imp = (name: string, time: number, gain: number): PlacedSound => ({ ...voice(Math.round(time * 10), time, gain), name });
-  it('takes the loudest big impacts that stand alone', () => {
-    const placed = [
+describe('sorting the big impacts for the duck check', () => {
+  const imp = (name: string, time: number, gain = 0.5): PlacedSound => ({ ...voice(Math.round(time * 10), time, gain), name });
+  const times = (placed: PlacedSound[], film = 78) => duckCandidates(placed, film).qualifying.map((p) => p.time);
+
+  it('qualifies every big impact that stands alone, in film order, and says why it skipped the rest', () => {
+    const { qualifying, skipped } = duckCandidates([
       imp('charge_detonate', 31.3, 0.9),
-      imp('explosion_near', 31.8, 0.8), // too close behind the first: neither is alone
+      imp('explosion_near', 31.7, 0.8), // 0.4 s behind the first: neither is alone
       imp('explosion_far', 40, 0.3),
       imp('meteor_impact', 54, 0.6),
-      imp('crumble_small', 60, 1), // not a big impact
+      imp('crumble_small', 60, 1), // not a big impact: not a candidate at all
       imp('explosion_near', 62, 0.5),
       imp('explosion_far', 75, 0.2),
-      imp('charge_detonate', 0.2, 1), // no room for a 0.5 s window before it
-    ];
-    const picked = pickDuckImpacts(placed, 3);
-    expect(picked.map((p) => p.time)).toEqual([54, 62, 40]);
+      imp('charge_detonate', 0.2, 1),
+      imp('explosion_near', 77.8, 1),
+    ]);
+    expect(qualifying.map((p) => p.time)).toEqual([40, 54, 62, 75]); // film order, not loudest first, and not capped at three
+    expect(skipped.map((s) => [s.sound.time, s.kind])).toEqual([[0.2, 'start'], [31.3, 'after'], [31.7, 'before'], [77.8, 'end']]);
+    expect(skipped.find((s) => s.sound.time === 31.3)!.reason).toBe('explosion_near 0.40 s after it (needs 0.5 s clear)');
+    expect(skipped.find((s) => s.sound.time === 31.7)!.reason).toBe('charge_detonate 0.40 s before it (needs 1.25 s clear)');
+    expect(skipped.find((s) => s.sound.time === 0.2)!.reason).toMatch(/no room for a 0.5 s window before it/);
+    expect(skipped.find((s) => s.sound.time === 77.8)!.reason).toMatch(/no room for a 0.5 s window after it/);
   });
+
   it('keeps an impact 1.3 s behind another, and refuses one 1.2 s behind, or 0.4 s ahead of, another', () => {
-    const times = (placed: PlacedSound[]) => pickDuckImpacts(placed, 5).map((p) => p.time).sort((a, b) => a - b);
-    expect(times([imp('explosion_near', 10, 0.5), imp('explosion_near', 11.3, 0.4)])).toEqual([10, 11.3]);
-    expect(times([imp('explosion_near', 10, 0.5), imp('explosion_near', 11.2, 0.4)])).toEqual([10]); // 10 is alone: 11.2 is well after it
-    expect(times([imp('explosion_near', 10, 0.5), imp('explosion_near', 10.4, 0.4)])).toEqual([]); // 10.4 is inside 10's 0.5 s window
-    // 10.6 follows 10 too closely; 10 is alone, since 10.6 is more than 0.5 s after it
-    expect(times([imp('explosion_near', 10, 0.5), imp('explosion_near', 10.6, 0.4)])).toEqual([10]);
+    expect(times([imp('explosion_near', 10), imp('explosion_near', 11.3)])).toEqual([10, 11.3]);
+    expect(times([imp('explosion_near', 10), imp('explosion_near', 11.2)])).toEqual([10]); // 10 is alone: 11.2 is well after it
+    expect(times([imp('explosion_near', 10), imp('explosion_near', 10.4)])).toEqual([]); // each is inside the other's window
+    expect(times([imp('explosion_near', 10), imp('explosion_near', 10.6)])).toEqual([10]); // 10.6 follows 10 too closely; 10 is alone
   });
-  it('returns fewer when there are fewer', () => {
-    expect(pickDuckImpacts([imp('explosion_near', 20, 0.5)], 3)).toHaveLength(1);
-    expect(pickDuckImpacts([], 3)).toEqual([]);
+
+  it('skips two sounds at the same instant, saying so', () => {
+    const { qualifying, skipped } = duckCandidates([imp('explosion_far', 54.2833), imp('meteor_impact', 54.2833)]);
+    expect(qualifying).toEqual([]);
+    expect(skipped).toHaveLength(2);
+    expect(skipped.every((s) => s.kind === 'after' && /at the same instant/.test(s.reason))).toBe(true);
+  });
+
+  it('skips nothing and qualifies nothing when there is nothing big', () => {
+    expect(duckCandidates([])).toEqual({ qualifying: [], skipped: [] });
+    expect(duckCandidates([imp('crumble_small', 20)]).qualifying).toEqual([]);
+  });
+});
+
+describe('the duck check verdict', () => {
+  it('passes when every qualifying impact ducked and at least two qualified', () => {
+    expect(duckVerdict([true, true])).toEqual({ pass: true, reason: 'all 2 qualifying impacts ducked the music' });
+    expect(duckVerdict([true, true, true, true]).pass).toBe(true);
+  });
+  it('fails on fewer than two qualifying impacts, with the count', () => {
+    expect(duckVerdict([true])).toEqual({ pass: false, reason: 'only 1 impact qualified, and at least 2 are needed' });
+    expect(duckVerdict([])).toEqual({ pass: false, reason: 'only 0 impacts qualified, and at least 2 are needed' });
+  });
+  it('fails on any impact that did not duck, however many did', () => {
+    expect(duckVerdict([true, true, false])).toEqual({ pass: false, reason: '1 of the 3 qualifying impacts did not duck the music' });
+    expect(duckVerdict([false, false]).pass).toBe(false);
+    expect(duckVerdict([true, false]).pass).toBe(false);
+  });
+  it('takes the minimum as a parameter, two by default', () => {
+    expect(duckVerdict([true], 1).pass).toBe(true);
+    expect(duckVerdict([true, true], 3).pass).toBe(false);
   });
 });

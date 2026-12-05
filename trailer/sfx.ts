@@ -395,19 +395,60 @@ export function parseLoudnorm(text: string): LoudnormMeasure {
 
 // ---- the duck check ------------------------------------------------------------------------------------------------
 
-/** How long before an impact (the 0.5 s window plus time for the release to fade) and after it no other big impact may sound. */
+/** Length of the windows before and after an impact that the duck check compares. */
+export const DUCK_WINDOW = 0.5;
+/** How long before an impact (the window plus time for the release to fade) and after it no other big impact may sound. */
 export const DUCK_QUIET_BEFORE = 1.25;
 export const DUCK_QUIET_AFTER = 0.5;
+/** The duck check needs at least this many impacts that qualify. */
+export const DUCK_MIN_IMPACTS = 2;
+
+export type DuckSkipKind = 'start' | 'end' | 'before' | 'after';
+export interface DuckSkip { sound: PlacedSound; kind: DuckSkipKind; reason: string }
+export interface DuckCandidates { qualifying: PlacedSound[]; skipped: DuckSkip[] }
 
 /**
- * The loudest big impacts that stand alone, for checking the duck: no other big impact in the 1.25 s before or 0.5 s after,
- * and room for a 0.5 s window on each side inside the film. Loudest first.
+ * Sorts every big impact the cut plays into those the duck check can use and those it cannot, with the reason. One
+ * qualifies when it stands alone (no other big impact in the 1.25 s before it or the 0.5 s after) and has room for a 0.5 s
+ * window on each side inside the film. Both lists are in film order.
  */
-export function pickDuckImpacts(placed: readonly PlacedSound[], count: number, filmSeconds = 78): PlacedSound[] {
-  const big = placed.filter((p) => BIG_IMPACTS.includes(p.name));
-  return big
-    .filter((p) => p.time >= 0.5 && p.time + 0.5 <= filmSeconds)
-    .filter((p) => !big.some((o) => o !== p && o.time >= p.time - DUCK_QUIET_BEFORE && o.time <= p.time + DUCK_QUIET_AFTER))
-    .sort((a, b) => b.gain - a.gain || a.time - b.time)
-    .slice(0, count);
+export function duckCandidates(placed: readonly PlacedSound[], filmSeconds = 78): DuckCandidates {
+  const big = placed.filter((p) => BIG_IMPACTS.includes(p.name)).sort((a, b) => a.time - b.time || a.name.localeCompare(b.name));
+  const qualifying: PlacedSound[] = [];
+  const skipped: DuckSkip[] = [];
+  for (const p of big) {
+    const skip = (kind: DuckSkipKind, reason: string) => skipped.push({ sound: p, kind, reason });
+    if (p.time < DUCK_WINDOW) {
+      skip('start', `${p.time.toFixed(2)} s into the film: no room for a ${DUCK_WINDOW} s window before it`);
+      continue;
+    }
+    if (p.time + DUCK_WINDOW > filmSeconds) {
+      skip('end', `${(filmSeconds - p.time).toFixed(2)} s from the end of the film: no room for a ${DUCK_WINDOW} s window after it`);
+      continue;
+    }
+    const others = big.filter((o) => o !== p);
+    const before = others.filter((o) => o.time >= p.time - DUCK_QUIET_BEFORE && o.time < p.time).sort((a, b) => b.time - a.time)[0];
+    const after = others.filter((o) => o.time >= p.time && o.time <= p.time + DUCK_QUIET_AFTER).sort((a, b) => a.time - b.time)[0];
+    if (before && (!after || p.time - before.time <= after.time - p.time)) {
+      skip('before', `${before.name} ${(p.time - before.time).toFixed(2)} s before it (needs ${DUCK_QUIET_BEFORE} s clear)`);
+    } else if (after) {
+      const gap = after.time - p.time;
+      skip('after', gap === 0 ? `${after.name} at the same instant` : `${after.name} ${gap.toFixed(2)} s after it (needs ${DUCK_QUIET_AFTER} s clear)`);
+    } else {
+      qualifying.push(p);
+    }
+  }
+  return { qualifying, skipped };
+}
+
+/**
+ * The duck check passes when at least `min` impacts qualified and every one of them ducked the music. `ducked` has one
+ * entry per qualifying impact.
+ */
+export function duckVerdict(ducked: readonly boolean[], min = DUCK_MIN_IMPACTS): { pass: boolean; reason: string } {
+  const n = ducked.length;
+  if (n < min) return { pass: false, reason: `only ${n} impact${n === 1 ? '' : 's'} qualified, and at least ${min} are needed` };
+  const failed = ducked.filter((d) => !d).length;
+  if (failed) return { pass: false, reason: `${failed} of the ${n} qualifying impacts did not duck the music` };
+  return { pass: true, reason: `all ${n} qualifying impacts ducked the music` };
 }

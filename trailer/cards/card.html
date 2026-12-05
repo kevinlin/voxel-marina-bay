@@ -72,6 +72,27 @@
     bottom: calc(260 * var(--px));
     margin: 0;
     text-shadow: var(--shadow);
+    isolation: isolate;
+    --scrim-alpha: 0.45;
+    --reach: calc(900 * var(--px));
+  }
+
+  /* One soft scrim behind every lower-left card and the bill, so the ink reads over a bright sky or a busy facade. It is
+     part of the card's own picture, so it fades in and out with the card. Navy at 45% over the text and everything to the
+     picture's left and bottom edges (the corner is the darkest), easing to nothing 900 px (at 1440p) above and to the right
+     of the text. Two eased ramps multiplied together: one across, one up. */
+  .corner::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    left: calc(-120 * var(--px));
+    bottom: calc(-260 * var(--px));
+    top: calc(-1 * var(--reach));
+    right: calc(-1 * var(--reach));
+    background: rgb(11 18 32 / var(--scrim-alpha));
+    --ramp: #000 calc(100% - var(--reach)), rgb(0 0 0 / 0.844) calc(100% - 0.75 * var(--reach)), rgb(0 0 0 / 0.5) calc(100% - 0.5 * var(--reach)), rgb(0 0 0 / 0.156) calc(100% - 0.25 * var(--reach)), transparent 100%;
+    mask-image: linear-gradient(to right, var(--ramp)), linear-gradient(to top, var(--ramp));
+    mask-composite: intersect;
   }
   .title { font-size: calc(96 * var(--px)); line-height: 1.1; letter-spacing: -0.015em; white-space: nowrap; }
 
@@ -143,6 +164,17 @@
 
   // The renderer calls this once per frame of the count-up.
   window.setBill = (text) => { document.querySelector('.bill-number').textContent = text; };
+
+  // ...and this once before the first frame, with the final number: the block (and the scrim behind it) is as wide as
+  // that number from the first frame, instead of growing with the digits.
+  window.reserveBill = (text) => {
+    const number = document.querySelector('.bill-number');
+    const shown = number.textContent;
+    number.style.minWidth = '';
+    number.textContent = text;
+    number.style.minWidth = `${number.getBoundingClientRect().width}px`;
+    number.textContent = shown;
+  };
 
   // Resolves once the fonts (and the end card's backdrop frame) are ready to be screenshotted.
   window.cardReady = (async () => {
