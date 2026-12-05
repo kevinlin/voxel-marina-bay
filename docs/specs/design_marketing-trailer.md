@@ -90,7 +90,7 @@ Coordinates are world metres (x east, z south, y up). MBS sits at the origin. Ot
 | S7e | 0:52.8–0:55 | M | Meteor | Wide. | Marked 3 s before the hit, so the streak and the impact on the Helix both fall in the window. | — |
 | S7f | 0:55–0:58 | M | Quick hits | Three cuts of about 1 s. Source ranges picked from session M windows and frozen at the T3 lock. | — | — |
 | S8 | 0:58–1:06 | M | IR2 falls | Wide hero shot from the bay. | Ring of charges through IR2's base (as MB-17). Payoff: `ir2CrownTop()` falling through the window. | — |
-| S9 | 1:06–1:10 | M | Postcard, after | S4's camera path exactly. 0.6 s wipe from S4's last frame. | After the debris settles (`awake` = 0). Payoff: MBS and IR2 down, CBD and ArtScience damage visible. | — |
+| S9 | 1:06–1:10 | M | Postcard, after | S4's camera path exactly. Opens with a 0.5 s wipe from the S4 footage. | After the debris settles (`awake` = 0). Payoff: MBS and IR2 down, CBD and ArtScience damage visible. | — |
 | S10 | 1:10–1:13 | Editorial | The bill | Card over S9's last frame. | The S9 window's final `stats().bill`, counting up. | "Damage bill S$…" |
 | S11 | 1:13–1:18 | Editorial | End card | Navy, title art. | — | "Play free in your browser", the URL, the credit line |
 
@@ -141,7 +141,7 @@ The test hook `window.__marina` gets capture controls, so tests and capture shar
 `trailer/edit.ts` assembles the cut from captured windows and editorial segments.
 
 - It works without a score: cuts sit at the shot list's times. With a score, each cut moves to the nearest measured beat within ±6 frames, taken from the window's handles.
-- The S4 to S9 wipe takes 18 frames from S4's tail handle and S9's head handle.
+- The S4 to S9 wipe runs over S9's first 30 cut frames (0.5 s). The "before" side plays S4's 30 tail-handle frames, which continue S4's camera path, so both sides move together.
 - The score must be at least 78 s and at most 81 s. A longer one is trimmed with a 1.5 s fade at the end. A shorter one is rejected.
 - Writes `edit.json`: for each segment, the source clip, its SHA-256 and the source frame range used. Together with `manifest.json`, this proves every gameplay frame's origin.
 

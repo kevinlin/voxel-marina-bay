@@ -9,3 +9,4 @@ public/version.json
 .env*
 data/texture-refs/
 data/tex-src/
+trailer/build/
