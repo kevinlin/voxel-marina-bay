@@ -1,9 +1,9 @@
 # YouTube package: Voxel Marina Bay trailer
 
-Everything to paste into YouTube Studio, plus notes for whoever uploads. The video and thumbnail files are not in git; their paths and SHA-256 sums are filled in at sign-off.
+Everything to paste into YouTube Studio, plus notes for whoever uploads. The video and thumbnail files are not in git. These are the approved files:
 
-- Video: `trailer/build/<final>/trailer.mp4`, 2560×1440, 60 fps, 78 s. SHA-256: (at sign-off)
-- Thumbnail: (at sign-off)
+- Video: `trailer/build/final/trailer.mp4`, 2560×1440, 60 fps, 78 s. SHA-256: `7a038c87819b3e28b2c95ed1a382ebc43f7f9e43cf20d1d7c028c4b92a88a6eb`. Approved by the user on 2026-12-05.
+- Thumbnail: `trailer/build/thumbs/A5.jpg`, 1280×720. SHA-256: `84adfc22e2e254c9067a948b2e59eb927e4007675efb6e01fb78e25c953041e4`. Picked by the user on 2026-12-05.
 
 ## Title
 
@@ -53,4 +53,4 @@ Don't paste these.
 - **Music licence.** The score was made on the ElevenLabs Starter plan. The music terms allow "All online and offline commercial use … except film, TV, radio, and Studio Games", with "No Attribution Required". The plan is "For Individual Use Only", and the score must not go to music streaming services on its own. Full quotes: `.handoff/evidence/T5/terms.md`. The plan's cancellation is pending for 2026-12-24; music made before then stays under the terms it was made with.
 - **Upload the 1440p file.** YouTube serves 1440p and higher uploads in VP9, which keeps block edges sharper than its 1080p encode.
 - **Chapters** need at least three, each 10 s or longer, the first at 00:00. These three are 26, 18 and 34 s long.
-- **Thumbnail**: 1280×720 JPG under 2 MB. Pick from the versions in `trailer/build/thumbs/`.
+- **Thumbnail**: upload `trailer/build/thumbs/A5.jpg` (1280×720, under 2 MB). The game frame is a real capture; only the voxel lettering was AI-generated.
