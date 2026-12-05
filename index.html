@@ -10,6 +10,24 @@
     <meta property="og:description" content="Bring down the towers. Everything breaks, falls and piles up." />
     <meta property="og:image" content="./img/social.png" />
     <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      if (location.hostname === 'voxel-marina-bay.vercel.app') {
+        const measurementId = 'G-MN8K3Y8K80';
+        window.dataLayer = window.dataLayer || [];
+        function gtag() { window.dataLayer.push(arguments); }
+
+        gtag('js', new Date());
+        gtag('config', measurementId, {
+          allow_google_signals: false,
+          allow_ad_personalization_signals: false,
+        });
+
+        const script = document.createElement('script');
+        script.async = true;
+        script.src = `https://www.googletagmanager.com/gtag/js?id=${measurementId}`;
+        document.head.appendChild(script);
+      }
+    </script>
     <style>
       html, body { margin: 0; height: 100%; background: #0b1220; overflow: hidden; }
       canvas#game { display: block; width: 100%; height: 100%; }
