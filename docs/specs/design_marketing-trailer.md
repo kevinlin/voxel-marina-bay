@@ -81,14 +81,14 @@ Coordinates are world metres (x east, z south, y up). MBS sits at the origin. Ot
 | S3c | 0:21–0:23.5 | D | CBD canyon | Fly between MBFC and The Sail, logos in frame. | None | — |
 | S3d | 0:23.5–0:26 | D | Supertrees | Glide through the grove at canopy height, Flower Dome behind. | None | — |
 | S4 | 0:26–0:29 | D | Postcard, before | Near-static, from the Merlion side looking across the bay at MBS. | None | "Everything breaks." 0:27.5 |
-| S5 | 0:29–0:34 | M | POV charges | Player at the base of MBS Tower 1, HUD on, cutting charge selected on the belt. | Ring the west leg with 8 charges about 0.4 s apart through the click path (placement sound plays), detonate. Payoff: blast in frame. | HUD only |
-| S6a | 0:34–0:39 | M | Tower falls, wide | Drone from the north-east. | Payoff: Tower 1 visibly tips, `trackedTop` falling through the window. | — |
-| S6b | 0:39–0:44 | M | Tower falls, low | Ground level near the base, looking up. | Later in the same fall. Payoff: debris landing in frame. | — |
-| S7a | 0:44–0:46.2 | M | Rocket | POV, rocket selected. | Rocket into a CBD tower face. Payoff: first-hit blow-out in frame. | "Max mayhem." 0:44–0:46.5 |
-| S7b | 0:46.2–0:48.4 | M | Satchel | POV. | Satchel thrown in the unsaved frames 3.5 s before the window (fuse 3.5 s) or set off with `G`. Payoff: blast on ArtScience in frame. | — |
-| S7c | 0:48.4–0:50.6 | M | Air strike | High drone looking down at the bayfront. | Marked about 2 s before the window. Payoff: three hits 0.4 s apart in frame. | — |
-| S7d | 0:50.6–0:52.8 | M | Cannon | POV, cannon selected. | Four shots a second (every 15 steps) into The Sail's glass. Payoff: glass breaking in frame. | — |
-| S7e | 0:52.8–0:55 | M | Meteor | Wide. | Marked 3 s before the hit, so the streak and the impact on the Helix both fall in the window. | — |
+| S5 | 0:29–0:34 | M | POV charges | Player on foot 16 m from MBS Tower 1's west leg, HUD on, cutting charge selected. | Walk in, ring the leg with 8 charges about 0.4 s apart through the click path (placement sound plays), step back, detonate. Payoff: blast at the base in frame. | HUD only |
+| S6a | 0:34–0:39 | M | Tower falls, wide | Drone west-south-west over the bay (north-east is blocked by Towers 2 and 3, south-south-west by IR2). | Payoff: Tower 1 tips with the SkyPark tearing, `trackedTop` falling through the window. | — |
+| S6b | 0:39–0:44 | M | Tower falls, low | Ground level on the bay side, about 90 m from the base, looking up. | Later in the same fall. Payoff: chunks tumbling and landing in frame. | — |
+| S7a | 0:44–0:46.2 | M | Rocket | POV in fly mode, 66 m from the Maybank Tower logo. | Three rockets break the logo hole by hole (one unseen rocket before the window makes the tower breakable). | "Max mayhem." 0:44–0:46.5 |
+| S7b | 0:46.2–0:48.4 | M | Satchel | POV, 40 m from ArtScience, pulling back. | Eight satchels on the stem, thrown in unsaved frames, set off with `G`. Payoff: the lotus drops. | — |
+| S7c | 0:48.4–0:50.6 | M | Air strike | Drone 21 m up, about 55 m from the bomb line. | Three bombs walk along the NS Square stadium wall. Payoff: each blast about 15% of the frame width. | — |
+| S7d | 0:50.6–0:52.8 | M | Cannon | POV 18 m from The Sail's glass, backing off to 27 m. | Hold-fire cadence, one shot every 15 frames. Payoff: a row of nine bores across 45% of the frame. | — |
+| S7e | 0:52.8–0:55 | M | Meteor | From the ground, 105 m from The Sail. | Three meteors, streaks in frame for a second, then three blasts on the tower face. | — |
 | S7f | 0:55–0:58 | M | Quick hits | Three cuts of about 1 s. Source ranges picked from session M windows and frozen at the T3 lock. | — | — |
 | S8 | 0:58–1:06 | M | IR2 falls | Wide hero shot from the bay. | Ring of charges through IR2's base (as MB-17). Payoff: `ir2CrownTop()` falling through the window. | — |
 | S9 | 1:06–1:10 | M | Postcard, after | S4's camera path exactly. Opens with a 0.5 s wipe from the S4 footage. | After the debris settles (`awake` = 0). Payoff: MBS and IR2 down, CBD and ArtScience damage visible. | — |
