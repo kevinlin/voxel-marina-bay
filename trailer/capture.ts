@@ -18,15 +18,15 @@ import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import sharp from 'sharp';
 import type { CameraPose, SoundEntry, ToolId } from '../src/types';
-import { MAX_DRONE_SPEED, dist, peakSpeed, type Vec3 } from './camera';
+import { ASPECT, FOV_DEG, MAX_DRONE_SPEED, cross, dist, dot, peakSpeed, sub, type Vec3 } from './camera';
 import { FrameEncoder, contactSheet, sha256 } from './encode';
-import { blastInFrame, dropInWindow, settled, type CheckResult } from './payoff';
+import { BLAST_SOUNDS, blastInFrame, dropInWindow, settled, type CheckResult } from './payoff';
 import { describeProbe, summariseProbe, type ProbeSample } from './probe';
 import {
   clickAxis, hudAt, poseAt, resolveUse, resolveWindows, windowsD, type CheckSpec, type RingSite, type RunContext, type SessionId, type ShotAction, type ShotId, type ShotWindow,
 } from './shots';
 import {
-  WARMUP, clipFps, isSaved, scheduleActions, strideOf, toRelative, validateTimeline, windowAt, windowFrames, windowRange,
+  HANDLE, WARMUP, clipFps, isSaved, scheduleActions, strideOf, toRelative, validateTimeline, windowAt, windowFrames, windowRange,
 } from './timeline';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -217,6 +217,14 @@ interface WindowOutcome {
   failures: string[];
 }
 
+/** Where `q` lands across the frame of `pose` (FOV 55 degrees, 16:9): x from -1 (left edge) to 1 (right edge); undefined behind the lens. */
+function frameX(pose: CameraPose, q: Vec3): number | undefined {
+  const d = sub(q, pose.eye);
+  const depth = dot(d, pose.forward);
+  if (!(depth > 0.1)) return undefined;
+  return dot(d, cross(pose.forward, pose.up)) / (depth * Math.tan((FOV_DEG * Math.PI) / 360) * ASPECT);
+}
+
 function evaluateChecks(rec: Recorder, sounds: SoundEntry[]): { name: string; required: boolean; result: CheckResult }[] {
   const { w } = rec;
   const frames = windowFrames(w.cut);
@@ -240,6 +248,19 @@ function evaluateChecks(rec: Recorder, sounds: SoundEntry[]): { name: string; re
           required: c.required,
           result: { pass: frameCount >= need, detail: `${frameCount} blast frames (needs ${need}) of ${new Set(metres.map(({ h }) => h.rel)).size} in the central view in the cut; distances ${range}${near.length ? `; at window frames ${[...new Set(near.map(({ h }) => h.rel))].join(', ')}` : ''}` },
         });
+        if (c.spread !== undefined) {
+          // a line across the frame: the first and the last blast of the cut, seen from the camera of the cut's last frame
+          const blasts = base.hits.filter((h) => h.inCut && BLAST_SOUNDS.includes(h.name)).sort((a, b) => a.rel - b.rel);
+          const pose = rec.poses.get(HANDLE + w.cut - 1);
+          const xs = pose && blasts.length >= 2 ? [blasts[0], blasts[blasts.length - 1]].map((h) => frameX(pose, h.p)) : [];
+          const inFrame = xs.length === 2 && xs.every((x) => x !== undefined && Math.abs(x) <= 1);
+          const share = xs.length === 2 && xs[0] !== undefined && xs[1] !== undefined ? Math.abs(xs[1] - xs[0]) / 2 : 0;
+          out.push({
+            name: `blasts spread across the frame`,
+            required: c.required,
+            result: { pass: inFrame && share >= c.spread, detail: `first to last blast of the cut (window frames ${blasts.length ? `${blasts[0].rel} and ${blasts[blasts.length - 1].rel}` : 'none'}) span ${(share * 100).toFixed(0)}% of the frame's width on the cut's last frame (needs ${(c.spread * 100).toFixed(0)}%)${inFrame ? '' : '; an end is out of frame'}` },
+          });
+        }
       }
     } else if (c.kind === 'drop') {
       const series = c.what === 'T1' ? rec.series.top : rec.series.crown;

@@ -55,6 +55,11 @@ export type CheckSpec =
     /** Also: at least `minHits` (default 1) of those blasts fall in the cut, in the central view, no farther than this many metres from that frame's camera. */
     within?: number;
     minHits?: number;
+    /**
+     * Also: the first and the last of those blasts in the cut, projected through the camera of the cut's last frame, both in
+     * frame, stand at least this share of the frame's width apart (S7d: a line of bores across the glass).
+     */
+    spread?: number;
   }
   /** `trackedTop` of a tower, or the IR2 crown, fell by at least `min` metres between the window's first and last frame. */
   | { kind: 'drop'; what: 'T1' | 'ir2-crown'; min: number }
@@ -378,8 +383,8 @@ export interface WeaponShot {
 
 const FIRST_IN_CUT = 30; // = HANDLE: the window frame the cut starts on
 
-const blastWithin = (within: number, minHits: number, glass = false): CheckSpec => ({
-  kind: 'blast', names: glass ? [...BLAST_SOUNDS, 'glass_shatter'] : BLAST_SOUNDS, required: true, within, minHits,
+const blastWithin = (within: number, minHits: number, glass = false, spread?: number): CheckSpec => ({
+  kind: 'blast', names: glass ? [...BLAST_SOUNDS, 'glass_shatter'] : BLAST_SOUNDS, required: true, within, minHits, ...(spread !== undefined ? { spread } : {}),
 });
 
 /**
@@ -485,42 +490,108 @@ function along2(p: Vec3, eye: Vec3, d: number): Vec3 {
 }
 
 /**
- * S7d: the cannon sweeping across the face of The Sail (the Marina Bay Tower): twelve shots 10 frames apart along one row of
- * glass, 28 m off the face, the crosshair on each as it fires. The aim points come from the footprint's outline. The
- * tower is a backdrop item, so one unseen shot lower down builds it into the grid first.
+ * The north-east face of The Sail (the Marina Bay Tower, a crescent 25 m thick): the point `c` (x, z; y = 0) on its outline at the
+ * middle of the face, the unit tangent `t` along it and the unit normal `n` out of it, from outline vertices 2, 3 and 4.
  */
-export function planCannonSweep(frames: number): WeaponShot & { eye: Vec3; standoff: number } {
+export function sailFace(): { c: Vec3; t: Vec3; n: Vec3 } {
   const ring = footprintOf('Marina Bay Tower');
-  const zc = ring.reduce((s, q) => s + q[1], 0) / ring.length;
-  const xc = ring.reduce((s, q) => s + q[0], 0) / ring.length;
-  const standoff = 28, y = 118, shots = 12, gap = 10;
-  const xFace = xc + 150 - rayHitsRing([xc + 150, zc], [-1, 0], ring);
-  const eye: Vec3 = [xFace + standoff, y, zc];
-  const lateral = (k: number) => (k - (shots - 1) / 2) * 2.4;
-  // each aim point is where a line running west along that row of the face first meets the outline
-  const aimOf = (k: number): Vec3 => {
-    const z = zc + lateral(k);
-    const t = rayHitsRing([xc + 150, z], [-1, 0], ring);
-    if (!Number.isFinite(t)) throw new RangeError(`row ${k} of the cannon sweep misses The Sail's outline`);
-    return [xc + 150 - t, y, z];
-  };
-  const aims = Array.from({ length: shots }, (_, k) => aimOf(k));
+  if (ring.length < 5) throw new RangeError('the outline of The Sail changed: the north-east face is vertices 2 to 4');
+  const [a, m, b] = [ring[2], ring[3], ring[4]];
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const t: Vec3 = [(b[0] - a[0]) / len, 0, (b[1] - a[1]) / len];
+  return { c: [m[0], 0, m[1]], t, n: [t[2], 0, -t[0]] };
+}
+
+/**
+ * S7d: the cannon held down: nine shots, one every 15 frames (4 a second, the game's hold-to-fire cadence), swept in a row
+ * across the north-east face of The Sail 60 m up and 2.8 m apart (the bores are 2.4 m, so they stay separate holes). The
+ * player stands 18 m off the glass with the crosshair on each shot as it fires; over the last shots they back off to 27 m,
+ * so that at the cut's last frame the whole row is in frame. The tower is a backdrop item: one unseen shot lower down
+ * builds it into the grid first.
+ */
+export const SWEEP = { y: 60, shots: 9, gap: 15, spacing: 2.8, standoff: 18, backOff: [0, 0, 0, 0, 0, 0, 1.5, 4.5, 7] as readonly number[], endBackOff: 9 } as const;
+
+export function planCannonSweep(frames: number): WeaponShot & { eye: Vec3; standoff: number } {
+  const { c, t, n } = sailFace();
+  const { y, shots, gap, spacing, standoff } = SWEEP;
   const at = (k: number) => FIRST_IN_CUT + gap * k;
-  const eyeAt = (k: number): Vec3 => [eye[0], y, eye[2] + lateral(k) * 0.5];
+  const onFace = (u: number): Vec3 => [c[0] + t[0] * u, y, c[2] + t[2] * u];
+  const aimOf = (k: number): Vec3 => onFace((k - (shots - 1) / 2) * spacing);
+  const eyeOut = (d: number): Vec3 => [c[0] + n[0] * d, y, c[2] + n[2] * d];
+  const aims = Array.from({ length: shots }, (_, k) => aimOf(k));
+  const lastCut = at(shots - 1) + 11; // 161: the cut's last frame
   const camera: CameraPath = {
     frames,
     keys: [
-      { frame: 0, eye: add(eyeAt(0), [12, 0, -4]), target: aims[0] },
-      ...aims.map((a, k) => ({ frame: at(k), eye: eyeAt(k), target: a })),
-      { frame: frames - 1, eye: add(eyeAt(shots - 1), [-3, 1, 3]), target: add(aims[shots - 1], [0, 0, 5]) },
+      { frame: 0, eye: eyeOut(standoff + 10), target: aims[0] },
+      ...aims.map((a, k) => ({ frame: at(k), eye: eyeOut(standoff + SWEEP.backOff[k]), target: a })),
+      { frame: lastCut, eye: eyeOut(standoff + SWEEP.endBackOff), target: onFace(0) },
+      { frame: frames - 1, eye: eyeOut(standoff + SWEEP.endBackOff + 1), target: onFace(0) },
     ],
   };
   const actions: TimedAction[] = [
     { at: -100, do: { kind: 'select', tool: 'cannon' } },
-    { at: -90, do: { kind: 'use', tool: 'cannon', aim: [xFace, y - 30, zc], from: eye } },
+    { at: -90, do: { kind: 'use', tool: 'cannon', aim: [c[0], y - 30, c[2]] } },
     ...aims.map((_, k): TimedAction => ({ at: at(k), do: { kind: 'use', tool: 'cannon', aim: 'view' } })),
   ];
-  return { camera, actions, checks: [blastWithin(standoff + 25, 6, true)], impacts: aims.map((p, k) => ({ at: at(k), p })), eye, standoff };
+  return { camera, actions, checks: [blastWithin(40, 8, true, 0.3)], impacts: aims.map((p, k) => ({ at: at(k), p })), eye: eyeOut(standoff), standoff };
+}
+
+/**
+ * S7c: an air strike walking along the south face of the NS Square stadium, a vertical wall of fins and glass bands 28 to 36 m
+ * tall. The bombs land 15 m apart along a line 8 m up, the first on the wall at STADIUM.first (measured with `voxelAt` after
+ * the first hit builds the stadium into the grid) and the next two further east along it. The strike is called in from
+ * far to the west-south-west, low and almost along the wall, so the ray meets the wall where the bombs should start. A
+ * cannon shot far to the east primes the backdrop item first.
+ */
+export const STADIUM = {
+  from: [-317, 15, -459] as Vec3,
+  aim: [-240, 15, -481] as Vec3,
+  /** Where the first bomb lands (the wall at 15 m up). */
+  first: [-233, 15, -482.8] as Vec3,
+  /** The unseen priming shot's aim, on the wall's west curve, out of the frame to the left. */
+  primerAim: [-300, 15, -507] as Vec3,
+  hitAt: 56,
+};
+
+export function planStadiumStrike(frames: number): WeaponShot {
+  const { from, aim, first, hitAt } = STADIUM;
+  const h = Math.hypot(aim[0] - from[0], aim[2] - from[2]);
+  const dir: [number, number] = [(aim[0] - from[0]) / h, (aim[2] - from[2]) / h];
+  const bomb = (i: number): Vec3 => [first[0] + dir[0] * AIRSTRIKE.spacing * i, first[1], first[2] + dir[1] * AIRSTRIKE.spacing * i];
+  const strike = planStrike(
+    'airstrike', [{ aim, hitAt, from }],
+    { eye: [-226, 21, -432], target: [-225, 16, -487] }, { eye: [-212, 22, -434], target: [-205, 16, -487] }, frames, [blastWithin(70, 3)],
+  );
+  return {
+    ...strike,
+    actions: [
+      { at: -138, do: { kind: 'select', tool: 'cannon' } },
+      { at: -134, do: { kind: 'use', tool: 'cannon', aim: STADIUM.primerAim } },
+      ...strike.actions,
+    ],
+    impacts: Array.from({ length: AIRSTRIKE.bombs }, (_, i) => ({ at: hitAt + Math.round(AIRSTRIKE.interval * 60 * i), p: bomb(i) })),
+  };
+}
+
+/**
+ * S7e: three meteors stacked 12 frames apart on the north-east face of The Sail, 45 m up, seen from the ground 92 m out.
+ * The camera looks up at 39 degrees, so the impacts sit in the lower half of the frame and the meteor, 133 m up a second
+ * before each hit, is still in frame at the top. (Tried first: meteors on a tower's base to bring it down inside the window; they break the
+ * facade but the tower stays up for seconds, so this is the close framing.)
+ */
+export const METEORS_SAIL = { y: 45, offsets: [-15, 0, 15] as readonly number[], hitAt: [90, 102, 114] as readonly number[], standoff: 92, eyeY: 3, lookY: 78 };
+
+export function planMeteorsOnSail(frames: number): WeaponShot & { eye: Vec3 } {
+  const { c, t, n } = sailFace();
+  const { y, offsets, hitAt, standoff, eyeY, lookY } = METEORS_SAIL;
+  const aims = offsets.map((u): Vec3 => [c[0] + t[0] * u, y, c[2] + t[2] * u]);
+  const eye: Vec3 = [c[0] + n[0] * standoff, eyeY, c[2] + n[2] * standoff];
+  const look: Vec3 = [c[0], lookY, c[2]];
+  return {
+    ...planStrike('meteor', aims.map((aim, i) => ({ aim, hitAt: hitAt[i] })), { eye, target: look }, { eye: add(eye, [n[0] * 2, 0, n[2] * 2]), target: look }, frames, [blastWithin(110, 3)]),
+    eye,
+  };
 }
 
 // ---- the shots ---------------------------------------------------------------------------------------------------
@@ -681,18 +752,11 @@ export function windowsM(ctx: RunContext, starts: Record<string, number> = START
   const povFrames = frames(2.2), quickFrames = frames(1.5);
   const s7a = planRocketLogo(povFrames);
   const s7b = planStemSatchels(povFrames);
-  // S7c: the Shoppes' podium edge. The strike is called from the south, so the bombs walk north along the edge, 15 m and 0.4 s
-  // apart; the camera stands south-west of the line, 90 m out and 30 m over the roof, so the three hits land one after
-  // another across the frame instead of stacking along the line of sight
-  const edgeAim: Vec3 = [-186, 27, -20];
-  const s7c = planStrike('airstrike', [{ aim: edgeAim, hitAt: 40, from: [-186, 62, 60] }],
-    { eye: [-262, 56, 25], target: [-186, 27, -35] }, { eye: [-258, 58, 14], target: [-186, 27, -40] }, povFrames, [blastWithin(125, 3)]);
+  // S7c: an air strike walking along the NS Square stadium's south wall; S7d: the cannon's row of bores across The Sail's glass;
+  // S7e: three meteors stacked on The Sail's face (the planners above say how and why)
+  const s7c = planStadiumStrike(povFrames);
   const s7d = planCannonSweep(povFrames);
-  // S7e: two meteors a third of a second apart onto the Helix, seen from the west bank 175-185 m out; the camera looks at 61 m so
-  // the falling meteor is in frame for the last second before each hit (133 m up a second out) and the span is at the foot
-  const helixAt = (x: number): Vec3 => [p.helix[0] + 0.0237 * x, 3, p.helix[2] - 0.9997 * x];
-  const s7e = planStrike('meteor', [{ aim: helixAt(0), hitAt: 105 }, { aim: helixAt(38), hitAt: 125 }],
-    { eye: off(p.helix, -180, 58, 14), target: off(p.helix, 0, 61, -19) }, { eye: off(p.helix, -172, 59, 8), target: off(p.helix, 0, 60, -22) }, povFrames, [blastWithin(250, 2)]);
+  const s7e = planMeteorsOnSail(povFrames);
   // S7f: three more big hits, each close: two meteors on the SkyPark deck, an air strike along the Shoppes' ridge, two
   // meteors on the face of Tower 3
   // the deck's top is at 192 m and about 40 m wide; the aim points sit on its middle (read off the grid with `voxelAt`)
@@ -733,9 +797,9 @@ export function windowsM(ctx: RunContext, starts: Record<string, number> = START
     w('S6b', 'drone', 5, 'Tower falls, low', s6b, [], []),
     w('S7a', 'pov', 2.2, 'Rocket, logo wall', s7a.camera, s7a.actions, s7a.checks),
     w('S7b', 'pov', 2.2, 'Satchels, ArtScience stem', s7b.camera, s7b.actions, s7b.checks),
-    w('S7c', 'drone', 2.2, 'Air strike, podium edge', s7c.camera, s7c.actions, s7c.checks),
+    w('S7c', 'drone', 2.2, 'Air strike, NS Square wall', s7c.camera, s7c.actions, s7c.checks),
     w('S7d', 'pov', 2.2, 'Cannon, The Sail', s7d.camera, s7d.actions, s7d.checks),
-    w('S7e', 'drone', 2.2, 'Meteors, Helix', s7e.camera, s7e.actions, s7e.checks),
+    w('S7e', 'drone', 2.2, 'Meteors, The Sail', s7e.camera, s7e.actions, s7e.checks),
     w('S7f-1', 'drone', 1.5, 'Quick hit: meteors, SkyPark deck', f1.camera, f1.actions, f1.checks),
     w('S7f-2', 'drone', 1.5, 'Quick hit: air strike, Shoppes ridge', f2.camera, f2.actions, f2.checks),
     w('S7f-3', 'pov', 1.5, 'Quick hit: meteors, Tower 3', f3.camera, f3.actions, f3.checks),

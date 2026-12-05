@@ -4,10 +4,11 @@ import {
   type CameraPose, type Vec3,
 } from '../../trailer/camera';
 import {
-  PLAN, POSTCARD_DISTANCE, START_M, STEM_SITES, ballisticDir, clickAxis, footprintOf, hudAt, logoWall, planCannonSweep, planCharges, planRocketLogo,
-  planStemSatchels, places, poseAt, rayHitsRing, resolveUse, resolveWindows, syntheticRing, windowsD, windowsM, type CheckSpec, type RunContext, type ShotAction, type ShotWindow,
+  PLAN, POSTCARD_DISTANCE, START_M, STADIUM, STEM_SITES, ballisticDir, clickAxis, footprintOf, hudAt, logoWall, planCannonSweep, planCharges, planRocketLogo,
+  planStadiumStrike, planStemSatchels, sailFace, places, poseAt, rayHitsRing, resolveUse, resolveWindows, syntheticRing, windowsD, windowsM, type CheckSpec, type RunContext, type ShotAction, type ShotWindow,
 } from '../../trailer/shots';
 import { T1_WEST, t1WestClear } from './rings';
+import { AIRSTRIKE, METEOR } from '../../src/game/tools';
 import { HANDLE, cutFrames, scheduleActions, validateTimeline, windowFrames, windowRange } from '../../trailer/timeline';
 
 const ctx: RunContext = { t1West: T1_WEST, ir2: syntheticRing(places().ir2, 30, 24), clearReachOf: t1WestClear };
@@ -170,7 +171,7 @@ describe('payoff checks per window', () => {
   type Blast = Extract<CheckSpec, { kind: 'blast' }>;
   const blast = (id: string) => byId(M, id).checks.find((c) => c.kind === 'blast') as Blast;
   const HITS: Record<string, { within: number; minHits: number }> = {
-    S7a: { within: 80, minHits: 3 }, S7b: { within: 45, minHits: 1 }, S7c: { within: 125, minHits: 3 }, S7d: { within: 53, minHits: 6 }, S7e: { within: 250, minHits: 2 },
+    S7a: { within: 80, minHits: 3 }, S7b: { within: 45, minHits: 1 }, S7c: { within: 70, minHits: 3 }, S7d: { within: 40, minHits: 8 }, S7e: { within: 110, minHits: 3 },
     'S7f-1': { within: 160, minHits: 2 }, 'S7f-2': { within: 130, minHits: 3 }, 'S7f-3': { within: 110, minHits: 2 },
   };
 
@@ -185,6 +186,10 @@ describe('payoff checks per window', () => {
 
   it('asks every weapon shot for blasts in the cut within a stated distance of the camera, and for how many', () => {
     for (const [id, want] of Object.entries(HITS)) expect(blast(id), id).toMatchObject(want);
+  });
+
+  it('asks S7d for eight blasts within 40 m in the cut and a 30% spread of the first to the last across the frame', () => {
+    expect(blast('S7d')).toMatchObject({ within: 40, minHits: 8, spread: 0.3 });
   });
 
   it('asks S7b for the lotus to be gone: ten petal tips as probe points, at least six solid to begin with', () => {
@@ -281,80 +286,126 @@ describe('the weapons montage: close, stacked, inside the cut', () => {
     });
   }
 
-  it('S7c: air strike from 70-120 m out and 25-50 m over the roof, the bombs walking across the frame, all three hits in frame in the cut', () => {
+  /** Share of the frame's width a blast of radius `r` at `p` spans on the frame of `w` at `rel`. */
+  const widthShare = (w: ShotWindow, rel: number, p: Vec3, r: number) => {
+    const k = sampleCamera(w.camera, rel), pose = lookPose(k.eye, k.target);
+    const right = cross(pose.forward, pose.up);
+    const ends = [-1, 1].map((sgn) => ndc(pose, [p[0] + right[0] * r * sgn, p[1], p[2] + right[2] * r * sgn])[0]);
+    return Math.abs(ends[1] - ends[0]) / 2;
+  };
+
+  it('S7c: an air strike along the NS Square stadium wall, three bombs 0.4 s apart from 50-70 m, each at least 12% of the frame, walking across it, first one inside the cut', () => {
     const w = byId(M, 'S7c');
-    const hits = impactsOf(w, 'airstrike');
+    const plan = planStadiumStrike(frames);
+    const hits = plan.impacts;
     expect(hits).toHaveLength(3);
     expect(hits[1].at - hits[0].at).toBe(24);
     expect(hits[2].at - hits[1].at).toBe(24);
+    const line = normalize([hits[2].p[0] - hits[0].p[0], 0, hits[2].p[2] - hits[0].p[2]]);
     for (const h of hits) {
       expect(cutRel(h.at, w), `hit at ${h.at}`).toBe(true);
       expect(seen(w, h.at, h.p), `bomb at ${h.at}`).toBe(true);
       const e = eyeAt(w, h.at);
-      expect(Math.hypot(h.p[0] - e[0], h.p[2] - e[2])).toBeGreaterThanOrEqual(70);
-      expect(Math.hypot(h.p[0] - e[0], h.p[2] - e[2])).toBeLessThanOrEqual(120);
-      expect(e[1] - h.p[1]).toBeGreaterThanOrEqual(25);
-      expect(e[1] - h.p[1]).toBeLessThanOrEqual(50);
+      expect(dist(e, h.p), `distance at ${h.at}`).toBeLessThanOrEqual(70);
+      expect(e[1], 'eye height').toBeGreaterThanOrEqual(17); // 15-25 m over the land (y = 2)
+      expect(e[1]).toBeLessThanOrEqual(27);
+      // 50-70 m from the line the bombs walk along, and looking across it
+      const off = [e[0] - hits[0].p[0], e[2] - hits[0].p[2]];
+      expect(Math.abs(off[0] * line[2] - off[1] * line[0]), `distance from the line at ${h.at}`).toBeGreaterThanOrEqual(45);
+      expect(widthShare(w, h.at, h.p, AIRSTRIKE.radius), `share at ${h.at}`).toBeGreaterThanOrEqual(0.12);
     }
-    // the camera is oblique to the line the bombs walk (30-60 degrees off it), so the hits spread across the frame one after
-    // another instead of stacking along the line of sight: at the last hit the first crater is well to the side of the last
-    const k = sampleCamera(w.camera, hits[2].at);
-    const heading = normalize([k.target[0] - k.eye[0], 0, k.target[2] - k.eye[2]]);
-    const line = normalize([hits[2].p[0] - hits[0].p[0], 0, hits[2].p[2] - hits[0].p[2]]);
-    expect(dot(heading, line)).toBeLessThan(Math.cos((30 * Math.PI) / 180));
-    expect(dot(heading, line)).toBeGreaterThan(Math.cos((60 * Math.PI) / 180));
-    const pose = lookPose(k.eye, k.target);
-    expect(Math.abs(ndc(pose, hits[0].p)[0] - ndc(pose, hits[2].p)[0])).toBeGreaterThanOrEqual(0.25);
-    expect(uses(w, 'airstrike')[0].at).toBeLessThan(0); // called in during unsaved frames
+    // the hits walk through the frame: the first bomb is left of the last
+    const k = sampleCamera(w.camera, hits[2].at), pose = lookPose(k.eye, k.target);
+    expect(ndc(pose, hits[2].p)[0] - ndc(pose, hits[0].p)[0]).toBeGreaterThanOrEqual(0.25);
+    // called in during unsaved frames, after a priming shot far to the east that is out of every cut frame
+    expect(uses(w, 'airstrike')[0].at).toBeLessThan(0);
+    const primer = uses(w, 'cannon')[0];
+    expect(primer.at).toBeLessThanOrEqual(-100);
+    expect(uses(w, 'airstrike')[0].at - primer.at).toBeGreaterThanOrEqual(60);
+    for (const rel of [HANDLE, 60, 100, frames - 1]) expect(seen(w, rel, STADIUM.primerAim, 1), `primer hole at ${rel}`).toBe(false);
+    // the strike is called in from the camera side, nearly along the wall: the ray runs over open ground to the wall
+    const call = (uses(w, 'airstrike')[0].do as Extract<ShotAction, { kind: 'use' }>);
+    expect(call.from).toEqual(STADIUM.from);
+    expect(dist([STADIUM.from[0], 0, STADIUM.from[2]], [hits[0].p[0], 0, hits[0].p[2]])).toBeLessThan(120);
   });
 
-  it('S7d: the cannon sweeps twelve shots 10 frames apart in one row across The Sail\'s outline, mostly 25-50 m off, all inside the cut', () => {
+  /** True when the ground point `q` lies inside `ring` (even-odd rule). */
+  const inside = (q: Vec3, ring: readonly [number, number][]) => {
+    let c = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xi, zi] = ring[i], [xj, zj] = ring[j];
+      if ((zi > q[2]) !== (zj > q[2]) && q[0] < ((xj - xi) * (q[2] - zi)) / (zj - zi) + xi) c = !c;
+    }
+    return c;
+  };
+
+  it('S7d: the cannon held down on The Sail: nine shots 15 frames apart (4 a second), 2.8 m apart in one row, 18 m off the glass, all inside the cut', () => {
     const w = byId(M, 'S7d');
     const plan = planCannonSweep(frames);
     const shots = uses(w, 'cannon').filter((a) => a.at >= 0).map((a) => a.at);
-    expect(shots).toHaveLength(12);
-    for (let i = 1; i < shots.length; i++) expect(shots[i] - shots[i - 1]).toBe(10);
+    expect(shots).toHaveLength(9);
+    for (let i = 1; i < shots.length; i++) expect(shots[i] - shots[i - 1]).toBe(15);
     for (const s of shots) expect(cutRel(s, w)).toBe(true);
+    expect(shots[0]).toBe(HANDLE);
+    expect(plan.impacts.map((h) => h.at)).toEqual(shots);
     const ring = footprintOf('Marina Bay Tower');
-    const metres = plan.impacts.map((h) => dist(h.p, eyeAt(w, h.at)));
-    expect(metres.filter((d) => d >= 25 && d <= 50).length).toBeGreaterThanOrEqual(8);
-    expect(Math.max(...metres)).toBeLessThanOrEqual(60);
-    expect(new Set(plan.impacts.map((h) => h.p[1])).size).toBe(1); // one row of bores
-    const zs = plan.impacts.map((h) => h.p[2]);
-    expect(Math.max(...zs) - Math.min(...zs)).toBeGreaterThanOrEqual(24);
-    expect(new Set(plan.impacts.map((h) => h.p[0])).size).toBeGreaterThan(5); // along the face, not down one line
-    for (const h of plan.impacts) {
-      // the crosshair is on the shot and the shot is on the outline: a ray from the eye along the aim meets the ring at the point
-      const e = eyeAt(w, h.at);
-      const t = rayHitsRing([e[0], e[2]], [h.p[0] - e[0], h.p[2] - e[2]], ring);
-      expect(Math.abs(t - Math.hypot(h.p[0] - e[0], h.p[2] - e[2]))).toBeLessThan(0.5);
-      expect(seen(w, h.at, h.p, 0.1)).toBe(true);
+    // one row of bores along the face, each its own 2.4 m hole
+    expect(new Set(plan.impacts.map((h) => h.p[1])).size).toBe(1);
+    for (let i = 1; i < plan.impacts.length; i++) {
+      const gap = dist(plan.impacts[i].p, plan.impacts[i - 1].p);
+      expect(gap).toBeGreaterThanOrEqual(2.6);
+      expect(gap).toBeLessThanOrEqual(3);
     }
+    for (const [k, h] of plan.impacts.entries()) {
+      // the crosshair is on the shot as it fires, and the shot is on the outline (within 1.5 m of a ray from the eye)
+      const key = sampleCamera(w.camera, h.at);
+      expect(dist(key.target, h.p)).toBeLessThan(1e-6);
+      expect(inside(key.eye, ring), `eye at shot ${k}`).toBe(false);
+      const t = rayHitsRing([key.eye[0], key.eye[2]], [h.p[0] - key.eye[0], h.p[2] - key.eye[2]], ring);
+      expect(Math.abs(t - Math.hypot(h.p[0] - key.eye[0], h.p[2] - key.eye[2])), `shot ${k} meets the outline`).toBeLessThan(1.5);
+      // 15-20 m off the glass (along its normal) for the first shots, backing off to 27 m
+      const { n } = sailFace();
+      const d = dot(sub(key.eye, h.p), n);
+      expect(d, `off the glass at shot ${k}`).toBeGreaterThanOrEqual(15);
+      expect(d, `off the glass at shot ${k}`).toBeLessThanOrEqual(k <= 6 ? 20 : 28);
+    }
+    // at the cut's last frame the whole row is in frame, the first and last bore at least 30% of the frame's width apart
+    const last = HANDLE + w.cut - 1;
+    const kl = sampleCamera(w.camera, last), pose = lookPose(kl.eye, kl.target);
+    for (const h of [plan.impacts[0], plan.impacts[8]]) expect(seen(w, last, h.p), 'end bore in the central view').toBe(true);
+    expect(Math.abs(ndc(pose, plan.impacts[8].p)[0] - ndc(pose, plan.impacts[0].p)[0]) / 2).toBeGreaterThanOrEqual(0.3);
     // a priming shot well before the window, lower down
     const primer = uses(w, 'cannon').find((a) => a.at < 0)!;
     expect(primer.at).toBeLessThanOrEqual(-60);
     expect(((primer.do as Extract<ShotAction, { kind: 'use' }>).aim as Vec3)[1]).toBeLessThan(plan.impacts[0].p[1] - 20);
   });
 
-  it('S7e: two meteors on the Helix 150-250 m out, called in before the window, the streak in frame for a second before the first hit and the span in frame after', () => {
+  it('S7e: three meteors stacked 12 frames apart on The Sail from 100 m, each at least 12% of the frame, the streak in frame for a second before the first, all called in before the window', () => {
     const w = byId(M, 'S7e');
     const hits = impactsOf(w, 'meteor');
-    expect(hits).toHaveLength(2);
-    expect(hits[1].at - hits[0].at).toBe(20);
+    expect(hits).toHaveLength(3);
+    expect(hits[1].at - hits[0].at).toBe(12);
+    expect(hits[2].at - hits[1].at).toBe(12);
     for (const a of uses(w, 'meteor')) expect(a.at).toBeLessThan(0);
+    // the first hit leaves a second of streak inside the cut
+    expect(hits[0].at - HANDLE).toBeGreaterThanOrEqual(60);
     for (const h of hits) {
       expect(cutRel(h.at, w)).toBe(true);
-      const d = dist(eyeAt(w, h.at), h.p);
-      expect(d).toBeGreaterThanOrEqual(150);
-      expect(d).toBeLessThanOrEqual(250);
-      expect(seen(w, h.at + 10, h.p), 'crater').toBe(true);
+      const e = eyeAt(w, h.at);
+      expect(dist(e, h.p), 'distance').toBeLessThanOrEqual(110);
+      expect(dist(e, h.p), 'distance').toBeGreaterThanOrEqual(80);
+      expect(e[1]).toBeLessThan(10); // on the ground
+      expect(seen(w, h.at, h.p), 'impact in the central view').toBe(true);
+      expect(widthShare(w, h.at, h.p, METEOR.radius), `share at ${h.at}`).toBeGreaterThanOrEqual(0.12);
+      // the crater is still in frame afterwards
+      expect(seen(w, Math.min(h.at + 30, HANDLE + w.cut - 1), h.p, 1), 'crater in frame').toBe(true);
     }
-    // the meteor falls 400 m in 3 s: for the second before the first impact it is at 133 m or less above the mark
-    for (const before of [60, 50, 40, 20, 5]) {
-      const rel = hits[0].at - before;
-      expect(cutRel(rel, w), `frame ${rel}`).toBe(true);
-      const streak: Vec3 = [hits[0].p[0], hits[0].p[1] + (400 * before) / 180, hits[0].p[2]];
-      expect(seen(w, rel, streak, 0.98), `streak ${before} frames before the hit`).toBe(true);
+    // the meteor falls 400 m in 3 s: for the second before each impact it is at 133 m or less above it, and in frame
+    for (const h of hits) {
+      for (const before of [60, 50, 40, 20, 5]) {
+        const streak: Vec3 = [h.p[0], h.p[1] + (400 * before) / 180, h.p[2]];
+        expect(seen(w, h.at - before, streak, 0.98), `streak ${before} frames before the hit at ${h.at}`).toBe(true);
+      }
     }
   });
 
