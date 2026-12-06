@@ -1,14 +1,69 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_DRONE_SPEED, dist, inCentralView, lookPose, peakSpeed, sampleCamera, screenOf } from '../../trailer/camera';
+import { readFileSync } from 'node:fs';
+import { ASPECT, FOV_DEG, MAX_DRONE_SPEED, cross, dist, inCentralView, lookPose, normalize, peakSpeed, sampleCamera, screenOf } from '../../trailer/camera';
 import { clearanceProblems } from '../../trailer/clearance';
 import { evaluateSpread, validateExpectations } from '../../trailer/payoff';
+import { buildingFootprints } from '../../trailer/places';
 import {
-  C2_PLAN, C3_FALL_AZIMUTH, LAYOUTS, PODIUM_TOP, PRIMER, RING_Y, c1Route, candidate, dominoNeighbours, goneSamples, lyingCentre, planC2, primerAim, streetEye, toppleSites, windowsC,
+  C2_PLAN, C3_FALL_AZIMUTH, LAYOUTS, LYING_LENGTH, PODIUM_TOP, PRIMER, RING_Y, SUN_AT, c1Route, candidate, dominoNeighbours, goneSamples, lyingCentre, lyingMiddle, planC2, primerAim, streetEye, sunward, toppleSites, windowsC,
   type CandidateId,
 } from '../../trailer/shots-c';
-import { HANDLE, cutFrames, scheduleActions, validateTimeline, windowFrames, windowRange } from '../../trailer/timeline';
+import { HANDLE, cutFrames, cutRange, scheduleActions, validateTimeline, windowFrames, windowRange } from '../../trailer/timeline';
 
 const CANDIDATES: CandidateId[] = ['t3', 't2', 'one-shenton'];
+
+type V3 = [number, number, number];
+
+/**
+ * What a COLS x ROWS grid of rays through the frame hits first, as shares of the frame: each building's side walls (keyed by its
+ * footprint's index, so two unnamed buildings don't add up), the roofs, the ground at 2 m and the sky. The footprints are the OSM
+ * ones extruded from the ground to their height; only those within `range` m of the eye are cast against.
+ */
+function frameShares(eye: V3, forward: V3, up: V3, cols = 32, rows = 18, range = 800): { wall: number; roof: number; ground: number; sky: number; perBuilding: Map<number, number> } {
+  const right = cross(forward, up) as V3, tv = Math.tan((FOV_DEG * Math.PI) / 360), th = tv * ASPECT;
+  const all = buildingFootprints();
+  const near = all.flatMap((f, id) => {
+    const xs = f.outer.map((q) => q[0]), zs = f.outer.map((q) => q[1]);
+    const dx = Math.max(Math.min(...xs) - eye[0], 0, eye[0] - Math.max(...xs)), dz = Math.max(Math.min(...zs) - eye[2], 0, eye[2] - Math.max(...zs));
+    return Math.hypot(dx, dz) < range ? [{ f, id }] : [];
+  });
+  const out = { wall: 0, roof: 0, ground: 0, sky: 0, perBuilding: new Map<number, number>() };
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const nx = ((c + 0.5) / cols) * 2 - 1, ny = 1 - ((r + 0.5) / rows) * 2;
+    const d = normalize([forward[0] + right[0] * nx * th + up[0] * ny * tv, forward[1] + right[1] * nx * th + up[1] * ny * tv, forward[2] + right[2] * nx * th + up[2] * ny * tv] as V3);
+    let best = d[1] < 0 ? (2 - eye[1]) / d[1] : Infinity, kind: 'wall' | 'roof' | 'ground' | 'sky' = d[1] < 0 ? 'ground' : 'sky', hit = -1;
+    for (const { f, id } of near) {
+      const n = f.outer.length;
+      for (let i = 0; i < n; i++) {
+        const a = f.outer[i], b = f.outer[(i + 1) % n], ex = b[0] - a[0], ez = b[1] - a[1], den = d[0] * ez - d[2] * ex;
+        if (Math.abs(den) < 1e-9) continue;
+        const t = ((a[0] - eye[0]) * ez - (a[1] - eye[2]) * ex) / den;
+        if (t <= 0.5 || t >= best) continue;
+        const u = ((a[0] - eye[0]) * d[2] - (a[1] - eye[2]) * d[0]) / den, y = eye[1] + d[1] * t;
+        if (u < 0 || u > 1 || y < 2 || y > f.height) continue;
+        best = t; kind = 'wall'; hit = id;
+      }
+      if (d[1] < 0 && eye[1] > f.height) {
+        const t = (f.height - eye[1]) / d[1];
+        if (t > 0.5 && t < best) {
+          const px = eye[0] + d[0] * t, pz = eye[2] + d[2] * t;
+          let inside = false;
+          for (let i = 0, j = n - 1; i < n; j = i++) {
+            const [xi, zi] = f.outer[i], [xj, zj] = f.outer[j];
+            if (zi > pz !== zj > pz && px < ((xj - xi) * (pz - zi)) / (zj - zi) + xi) inside = !inside;
+          }
+          if (inside) { best = t; kind = 'roof'; hit = id; }
+        }
+      }
+    }
+    out[kind] += 1;
+    if (kind === 'wall') out.perBuilding.set(hit, (out.perBuilding.get(hit) ?? 0) + 1);
+  }
+  const total = rows * cols;
+  for (const k of ['wall', 'roof', 'ground', 'sky'] as const) out[k] /= total;
+  for (const [id, v] of out.perBuilding) out.perBuilding.set(id, v / total);
+  return out;
+}
 
 describe('the C2 plan', () => {
   const plan = planC2();
@@ -177,13 +232,13 @@ describe('session C', () => {
     it('turns left into Shenton Way, and ends about 90 m up over Robinson Road looking south-west', () => {
       expect(last.eye[1]).toBeGreaterThanOrEqual(85);
       expect(last.eye[1]).toBeLessThanOrEqual(95);
-      // Robinson Road's axis runs (-1261, 430) to (-1344, 563): the end is within 30 m of it, heading along it to the south-west
+      // Robinson Road's axis runs (-1261, 430) to (-1344, 563): the end is within 30 m of it, looking along it to the south-west
       const ax: [number, number] = [-83 / Math.hypot(83, 133), 133 / Math.hypot(83, 133)];
       const off = Math.abs((last.eye[0] + 1261) * ax[1] - (last.eye[2] - 430) * ax[0]);
       expect(off).toBeLessThan(30);
       const h = heading(c1, c1.camera.frames - 1);
-      expect(h).toBeGreaterThan(105); // south-west is about 122 degrees (atan2(z, x))
-      expect(h).toBeLessThan(135);
+      expect(h).toBeGreaterThan(105); // south-west is about 122 degrees (atan2(z, x)), Guoco Tower from here about 145
+      expect(h).toBeLessThan(150);
       expect(last.target[1]).toBeLessThan(last.eye[1]); // looking down the street
       // the heading turned left at Raffles Quay: from north-west (about 217 degrees) round to south-west
       const canyon = Array.from({ length: c1.camera.frames }, (_, f) => f).find((f) => { const e = sampleCamera(c1.camera, f).eye; return Math.hypot(e[0] + 1153, e[2] - 446) < 12; })!;
@@ -192,12 +247,37 @@ describe('session C', () => {
       expect(heading(c1, canyon)).toBeLessThan(135);
     });
 
+    it('holds the view south-west while the eye climbs over the block and comes back up Robinson Road', () => {
+      // from the canyon's end on, the heading stays between south and west-south-west whatever the eye does
+      const cut = cutRange(c1);
+      for (let f = cut.end - 160; f < cut.end; f += 10) expect(heading(c1, f), `heading at ${f}`).toBeGreaterThan(105), expect(heading(c1, f), `heading at ${f}`).toBeLessThan(150);
+      expect(sampleCamera(c1.camera, cut.end - 1).eye[1]).toBeGreaterThanOrEqual(85);
+    });
+
+    it('keeps every building wall under a third of the frame in the last 60 cut frames, with Guoco Tower and the street ahead', () => {
+      const cut = cutRange(c1);
+      let worst = 0;
+      for (let f = cut.end - 60; f < cut.end; f += 10) {
+        const k = sampleCamera(c1.camera, f), pose = lookPose(k.eye, k.target);
+        const s = frameShares(k.eye as V3, pose.forward as V3, pose.up as V3);
+        const top = Math.max(0, ...s.perBuilding.values());
+        worst = Math.max(worst, top);
+        expect(top, `biggest wall at ${f}`).toBeLessThan(1 / 3);
+        // Guoco Tower (180 m, about (-1669, 724)), its top included, and a stretch of Robinson Road at its south-west end are in the frame
+        for (const p of [[-1669, 120, 724], [-1669, 180, 724], [-1433, 2, 709]] as V3[]) {
+          const sc = screenOf(pose, p)!;
+          expect(Math.abs(sc.x) <= 0.95 && Math.abs(sc.y) <= 0.95, `${p} in view at ${f}`).toBe(true);
+        }
+      }
+      expect(worst).toBeGreaterThan(0); // the cast hits something
+    });
+
     it('fits the route in the cut at the flight speed, with the peak at or under 120 m/s', () => {
       const { length, cruise } = c1Route();
       expect(length).toBeGreaterThan(900);
-      expect(length).toBeLessThan(1100);
+      expect(length).toBeLessThan(1150);
       expect(cruise).toBeLessThanOrEqual(MAX_DRONE_SPEED);
-      expect(Math.abs(peakSpeed(c1.camera) - cruise) / cruise).toBeLessThan(0.03); // the spline's slack
+      expect(Math.abs(peakSpeed(c1.camera) - cruise) / cruise).toBeLessThan(0.06); // the spline's slack, most of it in the turn back over the block
     });
 
     it('leaves no roll, and has no actions or checks', () => {
@@ -346,18 +426,39 @@ describe('session C', () => {
       expect(c4.checks).toEqual([]);
     });
 
-    it('is a low wide drone from the street end opposite C3, with a 120 m tower spanning at least 40% of the frame width throughout', () => {
-      const eye3 = sampleCamera(c3.camera, 0).eye;
+    it('is a wide drone 30 to 60 m up and 150 to 300 m out on the sunlit side of the fallen tower, drifting slowly', () => {
+      const [mx, mz] = lyingMiddle(t3), [sx, sz] = sunward();
+      const eyes = Array.from({ length: c4.camera.frames }, (_, f) => sampleCamera(c4.camera, f).eye);
+      for (const e of eyes) {
+        const out = Math.hypot(e[0] - mx, e[2] - mz);
+        expect(e[1], 'height').toBeGreaterThanOrEqual(30);
+        expect(e[1], 'height').toBeLessThanOrEqual(60);
+        expect(out, 'out').toBeGreaterThanOrEqual(150);
+        expect(out, 'out').toBeLessThanOrEqual(300);
+        // within 30 degrees of the direction to the sun, seen from the tower's middle
+        expect(((e[0] - mx) * sx + (e[2] - mz) * sz) / out, 'sun side').toBeGreaterThan(Math.cos((30 * Math.PI) / 180));
+      }
+      // slow: the eye moves under 40 m over the 4 s cut
+      expect(dist(eyes[0], eyes[eyes.length - 1])).toBeLessThan(40);
+    });
+
+    it('keeps the 219 m lying tower spanning at least 40% of the frame width throughout, both ends in frame', () => {
+      const [mx, mz] = lyingMiddle(t3), az = (C3_FALL_AZIMUTH * Math.PI) / 180;
       for (let f = 0; f < c4.camera.frames; f += 30) {
-        const k = sampleCamera(c4.camera, f);
-        expect(k.eye[1], 'low').toBeLessThanOrEqual(90);
-        expect((k.eye[0] - lx) * (eye3[0] - lx) + (k.eye[2] - lz) * (eye3[2] - lz), 'opposite C3').toBeLessThan(0);
-        // the lying body's two ends, 60 m either side of its middle along the fall, 8 m up
-        const pose = lookPose(k.eye, k.target);
-        const [a, b] = [-60, 60].map((m) => screenOf(pose, [lx + t3.fall[0] * m, 8, lz + t3.fall[1] * m])!);
+        const k = sampleCamera(c4.camera, f), pose = lookPose(k.eye, k.target);
+        // the body's two ends, 8 m up
+        const [a, b] = [-LYING_LENGTH / 2, LYING_LENGTH / 2].map((m) => screenOf(pose, [mx + Math.cos(az) * m, 8, mz + Math.sin(az) * m])!);
         expect(Math.abs(a.x) <= 1 && Math.abs(b.x) <= 1, `both ends in frame at ${f}`).toBe(true);
         expect(Math.abs(b.x - a.x) / 2, `span at ${f}`).toBeGreaterThanOrEqual(0.4);
       }
+    });
+
+    it('uses the sun of the game', () => {
+      // src/render/scene.ts pulls in three's post-processing, so read the constant rather than import it
+      const src = readFileSync('src/render/scene.ts', 'utf8');
+      const m = /export const SUN = \{ elevationDeg: ([\d.]+), bearingDeg: ([\d.]+) \}/.exec(src)!;
+      expect([SUN_AT.elevationDeg, SUN_AT.bearingDeg]).toEqual([Number(m[1]), Number(m[2])]);
+      expect(Math.hypot(...sunward())).toBeCloseTo(1, 6);
     });
   });
 });

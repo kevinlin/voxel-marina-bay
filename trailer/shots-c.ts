@@ -7,7 +7,7 @@
 //   C2  max mayhem, POV, as probed (`planC2`): all six tools, the shot hovers 26 m off Tower 3's street face.
 //   C3  Tower 3 with `ring-s40`: 24 charges in the unsaved frames before the window, G at window frame 40, a street-level
 //       camera 150+ m up Central Boulevard that pushes in a little.
-//   C4  6 unsaved frames after C3: the tower lying across the boulevard, from the street's other end, 70 m up.
+//   C4  6 unsaved frames after C3: the tower lying across the boulevard, a wide hold from the sunlit side (east-south-east), 45 m up.
 //
 // Between C1 and C2 the gap holds a primer (see `PRIMER`), so that Tower 3 is a built item by the time its `gone` samples are
 // read, before C2's weapons.
@@ -501,11 +501,19 @@ const DEG = Math.PI / 180;
  */
 const C1_ROUTE: Vec3[] = [
   [-612, 35, 629], [-748, 35, 541], [-915, 38, 431], [-985, 40, 378], [-1040, 40, 336], [-1085, 40, 354], [-1118, 40, 396],
-  [-1153, 38, 446], [-1205, 38, 531], [-1235, 40, 580], [-1257, 50, 596], [-1283, 62, 592], [-1305, 72, 580], [-1325, 82, 574],
-  [-1348, 88, 572], [-1373, 90, 590], [-1388, 90, 615],
+  [-1153, 38, 446], [-1205, 38, 531], [-1235, 40, 580], [-1256, 54, 586], [-1281, 68, 574], [-1298, 80, 552], [-1309, 90, 535],
+  [-1303, 90, 509], [-1289, 90, 480], [-1273, 90, 452], [-1254, 90, 424],
 ];
-/** How far ahead along the route the camera looks (m), and its downward pitch (degrees): shallow in the street, steeper over Robinson Road. */
-const C1_LOOK = { ahead: 100, pitchStart: 6, pitchEnd: 15, blend: 360 };
+/**
+ * How far ahead along the route the camera looks (m), and its downward pitch (degrees) at shares `[m, pitch]` of the way from `hold`
+ * to the route's end: shallow in the street, steeply down on the block (the walls beside the climb stay out of the frame), then 13
+ * from 80% on so that Guoco Tower stands in the frame (its 180 m top is about 12 degrees up from 90 m, 440 m off, so it sits at
+ * about 0.9 of the half height). From `hold`
+ * metres along the route the heading stops following the route and settles on `yawEnd` (degrees, atan2(z, x): 122 is down the
+ * canyon and Robinson Road, 145 is towards Guoco Tower), so that the eye can turn back over the block while the view stays
+ * south-west.
+ */
+const C1_LOOK = { ahead: 100, hold: 780, yawEnd: 135, pitch: [[0, 6], [0.12, 34], [0.3, 47], [0.62, 17], [0.8, 13], [1, 13]] as [number, number][] };
 /** Share of the path over which the flight slows to rest at the end (the start eases over the handle). */
 const C1_EASE_OUT = 0.15;
 /** Metres between the keys of C1's path. */
@@ -552,12 +560,20 @@ function along(c: Curve, d: number): Vec3 {
 export function c1Path(frames = windowFrames(cutFrames(10))): CameraPath {
   const c = curve(C1_ROUTE), total = c.s[c.s.length - 1];
   const n = Math.ceil(total / C1_KEY_STEP) + 1;
+  const yawAt = (s: number): { yaw: number; reach: number } => {
+    const a = along(c, s), b = along(c, s + C1_LOOK.ahead);
+    return { yaw: Math.atan2(b[2] - a[2], b[0] - a[0]), reach: Math.hypot(b[0] - a[0], b[2] - a[2]) };
+  };
   const keys: Key[] = Array.from({ length: n }, (_, i) => {
     const d = (total * i) / (n - 1);
-    const eye = along(c, d), ahead = along(c, d + C1_LOOK.ahead);
-    const k = Math.min(1, Math.max(0, (d - (total - C1_LOOK.blend)) / C1_LOOK.blend));
-    const pitch = (C1_LOOK.pitchStart + (C1_LOOK.pitchEnd - C1_LOOK.pitchStart) * k * k * (3 - 2 * k)) * DEG;
-    return { eye, target: [ahead[0], eye[1] - Math.tan(pitch) * C1_LOOK.ahead, ahead[2]] };
+    const eye = along(c, d);
+    const { reach, yaw: routeYaw } = yawAt(Math.min(d, C1_LOOK.hold));
+    const m = Math.min(1, Math.max(0, (d - C1_LOOK.hold) / (total - C1_LOOK.hold)));
+    const yaw = routeYaw + (C1_LOOK.yawEnd * DEG - routeYaw) * m * m * (3 - 2 * m);
+    const j = Math.max(1, C1_LOOK.pitch.findIndex(([at]) => at >= m)), [m0, p0] = C1_LOOK.pitch[j - 1], [m1, p1] = C1_LOOK.pitch[j];
+    const t = Math.min(1, Math.max(0, (m - m0) / (m1 - m0)));
+    const pitch = (p0 + (p1 - p0) * t * t * (3 - 2 * t)) * DEG;
+    return { eye, target: [eye[0] + Math.cos(yaw) * reach, eye[1] - Math.tan(pitch) * reach, eye[2] + Math.sin(yaw) * reach] };
   });
   return { frames, keys, easeIn: HANDLE / (frames - 1), easeOut: C1_EASE_OUT };
 }
@@ -617,14 +633,35 @@ export function lyingCentre(c: Candidate): V2 {
   return [c.streetPoint[0] + c.fall[0] * 6, c.streetPoint[1] + c.fall[1] * 6];
 }
 
-/** C4: from the street's other end (opposite C3's eye), 70 m up, 140 m out, drifting in 30 m and up 8 m, looking at the lying tower 15 m up. */
-const C4_VIEW = { distance: 140, push: 30, height: 70, rise: 8, targetY: 15 };
+/** The fallen tower's length in metres: the 219 m rod the V3b crown fit gave (it falls from its base along `C3_FALL_AZIMUTH`). */
+export const LYING_LENGTH = 219;
+/** Where the fallen tower's middle lies, x z: half its length out from the tower's middle along the real fall azimuth. */
+export function lyingMiddle(c: Candidate): V2 {
+  const az = (C3_FALL_AZIMUTH * Math.PI) / 180;
+  return [c.centroid[0] + Math.cos(az) * LYING_LENGTH / 2, c.centroid[1] + Math.sin(az) * LYING_LENGTH / 2];
+}
+
+/** The game's sun, as `SUN` in src/render/scene.ts (compass bearing, 0 = north, 90 = east; elevation above the horizon), which a test keeps in sync. */
+export const SUN_AT = { bearingDeg: 112.5, elevationDeg: 50 };
+/** The sun's horizontal direction towards it, x z (x east, z south), a unit vector. */
+export function sunward(): V2 {
+  const b = (SUN_AT.bearingDeg * Math.PI) / 180;
+  return [Math.sin(b), -Math.cos(b)];
+}
+
+/**
+ * C4: a wide hold on the sunlit side. The sun stands east-south-east, so the camera is out over Marina Bay on the sun's side of the
+ * fallen tower (its sun-facing side is the one in the light, and the sun is behind the lens), 44 m up and 215 m out, drifting in 25 m
+ * and up 8 m. It aims 64 m up above the body's middle, a few degrees above the eye's level, so that the dark lawn and street take
+ * only the bottom quarter of the frame and the sky and the lit towers the rest (aimed 12 m up, the first V3c run's footage averaged
+ * luma 118 against C3's 134 in its last second; aimed 52 m up, 133). The 219 m body spans about 48% of the frame width at the start
+ * and 54% at the end.
+ */
+const C4_VIEW = { distance: 215, push: 25, height: 44, rise: 8, targetY: 64 };
 export function c4Camera(c: Candidate, frames = windowFrames(cutFrames(4))): CameraPath {
-  const [lx, lz] = lyingCentre(c), eye3 = streetEye(c);
-  const len = Math.hypot(lx - eye3[0], lz - eye3[2]);
-  const dx = (lx - eye3[0]) / len, dz = (lz - eye3[2]) / len; // away from C3's eye
-  const eyeAt = (d: number, y: number): Vec3 => [lx + dx * d, y, lz + dz * d];
-  const target: Vec3 = [lx, C4_VIEW.targetY, lz];
+  const [mx, mz] = lyingMiddle(c), [sx, sz] = sunward();
+  const eyeAt = (d: number, y: number): Vec3 => [mx + sx * d, y, mz + sz * d];
+  const target: Vec3 = [mx, C4_VIEW.targetY, mz];
   return {
     frames,
     keys: [
