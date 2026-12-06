@@ -12,7 +12,7 @@
 // Imports only leaf modules (no run-time import of ./shots, which imports this file).
 import { LEVELS } from '../src/config';
 import { AIRSTRIKE, METEOR } from '../src/game/tools';
-import { progress, sampleCamera, type CameraPath, type Key, type Vec3 } from './camera';
+import { inCentralView, lookPose, progress, sampleCamera, type CameraPath, type Key, type Vec3 } from './camera';
 import { nsStageCentre } from './clearance';
 import type { ExpectedImpact } from './payoff';
 import { lmPos } from './places';
@@ -99,18 +99,33 @@ function lapPath(frames: number): CameraPath {
 }
 
 /**
- * The bombardment: SLOTS air strikes, one every SLOT frames, each laid along the roof's edge in the direction the camera flies
- * (three bombs 15 m apart cover about 28 degrees of the ring), and between two strikes a meteor on the gap they leave, so the
- * whole closed arc is worked over. Meteors alternate between the roof's top and the facade's face. The first blast lands on
- * window frame FIRST, a quarter second into the cut; the last bomb at FIRST + SLOT * (SLOTS - 1) + 48, before the camera reaches the bowl's open arc.
+ * The bombardment, in order: 'M' is one meteor (r 12 m, the big orange flash and a crater), 'S' an air strike of three bombs laid
+ * along the roof's edge in the direction the camera flies. Eleven meteors and nine bombs: over half of the blasts are meteors, and the three strikes are spread out so no two dark smoke trails run into one another.
+ * Meteors alternate between the roof's middle and the facade's face; one that cannot be seen on the wall lands on the roof instead.
  */
-const SLOTS = 7, FIRST = 40, SLOT = 60;
-/** Degrees ahead of the camera a strike's first bomb lands. */
-const STRIKE_LEAD = 24;
-/** Frames after a strike's first bomb the meteor between it and the next one lands (bombs land at +0, +24, +48). */
-const METEOR_AFTER = 36;
-/** Degrees the three bombs of a strike cover from the first bomb's azimuth, bomb to bomb 15 m at r 96 is 8.95 degrees, each bomb 8 m (4.8 degrees) wide, and the gap to the next strike's reach. */
-const STRIKE_REACH = 27;
+const SEQUENCE = 'MSMMMSMMMSMMMM';
+/** Window frame of the first blast, six frames into the cut. */
+const FIRST = 36;
+/** Frames from one item's last blast to the next item's first (bombs inside a strike land 24 frames apart): a blast every 0.33 to 0.4 s. */
+const BEAT = 20;
+/** How far ahead of the camera, in degrees of azimuth, a blast may land: far enough to be seen coming, near enough to stay central. */
+const MIN_LEAD = 8, MAX_LEAD = 30;
+/** A strike's bombs walk slower than the camera flies (8.95 degrees per bomb against 14.4), so its lead shrinks by 5.5 degrees a bomb: it starts far enough ahead that its last bomb still lands ahead. */
+const STRIKE_MIN_LEAD = 17;
+/** The first blast's lead. */
+const FIRST_LEAD = 24;
+/** Degrees of the ring a meteor cuts to either side of where it lands (12 m at r 91), and a bomb to either side of its centre (8 m at r 96). */
+const METEOR_HALF = 7.5, BOMB_HALF = 4.8;
+/** Degrees between two bombs of a strike: 15 m at r 96. */
+const BOMB_STEP = (AIRSTRIKE.spacing / 96) / DEG;
+/** The last azimuth a blast may land on (azimuth as `azimuthOf` gives it, -180 to 180): the bowl is open from 90 degrees, and its wall is low in the last stretch. */
+const LAST_AZ = 84;
+/** The planner's own margin inside the checks' limits: the central share (check: 0.8) and the reach in metres (check: 129). */
+const PLAN_CENTRAL = 0.72, PLAN_REACH = 125;
+/** Degrees a facade meteor may land beyond its tiling lead to be seen. */
+const WALL_ROOM = 6;
+/** Metres below the facade's top a wall meteor lands: the blast (r 12) takes the wall there and the roof's lip above it. */
+const WALL_DROP = 5;
 
 /** Radius from the stage a strike's bombs walk along (the roof's outer part, so they take the facade's top too), and where a roof meteor lands (the slab's middle: its 12 m blast cuts the roof's whole width). */
 const STRIKE_R = 96, METEOR_R = 91;
@@ -134,30 +149,68 @@ function planLap(path: CameraPath): Plan {
   };
   const roofTop = (az: number, r: number): Vec3 => polar(r, az, roofBase(r, az) + 2 - 0.1);
   const dirs = (az: number): { out: Vec3; along: Vec3 } => ({ out: [Math.cos(az * DEG), 0, Math.sin(az * DEG)], along: [-Math.sin(az * DEG), 0, Math.cos(az * DEG)] });
-  for (let k = 0; k < SLOTS; k++) {
-    // the strike: three bombs along the roof's edge, walking the way the camera flies. The aim ray starts high and close behind
-    // the aim along the tangent (a long low run clipped the 83 m Mandarin Oriental and sent three bombs there instead).
-    const at = FIRST + SLOT * k;
-    const az0 = azAt(at) + STRIKE_LEAD; // the camera flies clockwise: ahead is a larger azimuth
-    const { along } = dirs(az0);
-    const aim = roofTop(az0, STRIKE_R);
-    calls.push({ at: at - BOMB_FRAMES(0), tool: 'airstrike', aim, from: add(aim, [-along[0] * STRIKE_RUN_UP, STRIKE_RUN_HEIGHT, -along[2] * STRIKE_RUN_UP]) });
-    for (let i = 0; i < AIRSTRIKE.bombs; i++) {
-      blast('airstrike', add(aim, [along[0] * AIRSTRIKE.spacing * i, 0, along[2] * AIRSTRIKE.spacing * i]), at + (BOMB_FRAMES(i) - BOMB_FRAMES(0)));
+  const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
+  /** Every blast stays well inside the central view (the check allows 0.8) and within reach (the check allows 129 m) on each frame of its window. */
+  const seen = (shots: readonly { p: Vec3; frame: number }[]): boolean =>
+    shots.every(({ p, frame }) => {
+      for (let f = frame - BLAST_SLACK; f <= frame + BLAST_SLACK; f++) {
+        const key = sampleCamera(path, f);
+        if (!inCentralView(lookPose(key.eye, key.target), p, { fraction: PLAN_CENTRAL })) return false;
+        if (Math.hypot(p[0] - key.eye[0], p[1] - key.eye[1], p[2] - key.eye[2]) > PLAN_REACH) return false;
+      }
+      return true;
+    });
+  /** The first lead from `lead` upwards (by at most `room` degrees, and to MAX_LEAD) that `make` turns into a plan every blast of which is seen. */
+  const place = <T extends { shots: { p: Vec3; frame: number }[] }>(what: string, lead: number, make: (lead: number) => T, room = MAX_LEAD): { lead: number; plan: T } => {
+    for (let l = lead; l <= Math.min(MAX_LEAD, lead + room) + 1e-9; l += 0.5) {
+      const plan = make(l);
+      if (seen(plan.shots)) return { lead: l, plan };
     }
-    // the meteor on the gap between this strike and the next (none after the last: that gap is the bowl's open arc)
-    if (k === SLOTS - 1) continue;
-    const gap = az0 + STRIKE_REACH, hit = at + METEOR_AFTER;
-    const { out } = dirs(gap);
-    if (k % 2 === 0) {
-      const top = roofTop(gap, METEOR_R);
-      calls.push({ at: hit - METEOR_FRAMES, tool: 'meteor', aim: top, from: add(top, [out[0] * 30, 45, out[2] * 30]) });
-      blast('meteor', top, hit);
+    throw new RangeError(`no lead puts the ${what} in the central view within reach`);
+  };
+  // The ring is worked from the camera's side onwards: `cursor` is the azimuth the next blast's cut should start at, so the
+  // blasts tile the ring where the lead allows and leave a gap where it does not. The camera flies clockwise: ahead is a larger azimuth.
+  let cursor = azAt(FIRST) + FIRST_LEAD - (SEQUENCE[0] === 'M' ? METEOR_HALF : BOMB_HALF);
+  let t = FIRST, meteors = 0;
+  for (const item of SEQUENCE) {
+    const cam = azAt(t);
+    if (item === 'M') {
+      const make = (onRoof: boolean) => (lead: number) => {
+        const az = Math.min(LAST_AZ, cam + lead);
+        const { out } = dirs(az);
+        // roof: the slab's middle. wall: the back facade's face, a third of the way down, so the blast takes the wall and the roof's lip above it.
+        const aim = onRoof ? roofTop(az, METEOR_R) : polar(R_FACADE - 0.3, az, Math.max(12, facadeTop(az) - WALL_DROP));
+        const from = onRoof ? add(aim, [out[0] * 30, 45, out[2] * 30]) : add(aim, [out[0] * 35, 30, out[2] * 35]);
+        return { az, aim, from, shots: [{ p: aim, frame: t }] };
+      };
+      const lead0 = clamp(cursor + METEOR_HALF - cam, MIN_LEAD, MAX_LEAD), what = `meteor at window frame ${t}`;
+      let plan;
+      if (meteors++ % 2 === 1) {
+        // every other meteor is on the facade's face, unless the wall there is too low to be seen from about this lead (the last stretch): then on the roof
+        try { plan = place(what, lead0, make(false), WALL_ROOM).plan; } catch { plan = place(what, lead0, make(true)).plan; }
+      } else plan = place(what, lead0, make(true)).plan;
+      calls.push({ at: t - METEOR_FRAMES, tool: 'meteor', aim: plan.aim, from: plan.from });
+      blast('meteor', plan.aim, t);
+      cursor = plan.az + METEOR_HALF;
+      t += BEAT;
     } else {
-      // the face of the back facade, a third of the way down: the blast takes the wall and the roof's lip above it
-      const wall = polar(R_FACADE - 0.3, gap, Math.max(12, facadeTop(gap) - 9));
-      calls.push({ at: hit - METEOR_FRAMES, tool: 'meteor', aim: wall, from: add(wall, [out[0] * 35, 30, out[2] * 35]) });
-      blast('meteor', wall, hit);
+      // three bombs along the roof's edge, walking the way the camera flies. The aim ray starts high and close behind the aim
+      // along the tangent (a long low run clipped the 83 m Mandarin Oriental and sent three bombs there instead).
+      const make = (lead: number) => {
+        const az0 = Math.min(LAST_AZ - (AIRSTRIKE.bombs - 1) * BOMB_STEP, cam + lead);
+        const { along } = dirs(az0);
+        const aim = roofTop(az0, STRIKE_R);
+        const bombs = Array.from({ length: AIRSTRIKE.bombs }, (_, i): { p: Vec3; frame: number } => ({
+          p: add(aim, [along[0] * AIRSTRIKE.spacing * i, 0, along[2] * AIRSTRIKE.spacing * i]),
+          frame: t + (BOMB_FRAMES(i) - BOMB_FRAMES(0)),
+        }));
+        return { az0, aim, bombs, shots: bombs, from: add(aim, [-along[0] * STRIKE_RUN_UP, STRIKE_RUN_HEIGHT, -along[2] * STRIKE_RUN_UP]) };
+      };
+      const { plan } = place(`strike at window frame ${t}`, clamp(cursor + BOMB_HALF - cam, STRIKE_MIN_LEAD, MAX_LEAD), make);
+      calls.push({ at: t - BOMB_FRAMES(0), tool: 'airstrike', aim: plan.aim, from: plan.from });
+      for (const b of plan.bombs) blast('airstrike', b.p, b.frame);
+      cursor = plan.az0 + (AIRSTRIKE.bombs - 1) * BOMB_STEP + BOMB_HALF;
+      t += BOMB_FRAMES(AIRSTRIKE.bombs - 1) - BOMB_FRAMES(0) + BEAT;
     }
   }
   calls.sort((a, b) => a.at - b.at);
@@ -192,8 +245,9 @@ function primerActions(): TimedAction[] {
 }
 
 /**
- * Share of the roof samples that must be air by the window's last frame. Set from the V2 probe (.handoff/evidence/V2/probe.md):
- * this plan turned 47 of 77 solid samples to air (61%) in each of four runs, so 50% leaves 11 points of margin.
+ * Share of the roof samples that must be air by the window's last frame. Measured (.handoff/evidence/V2/probe.md, V2b/probe.md):
+ * 47 of 77 solid samples (61%) with 7 strikes and 6 meteors, 45 of 77 (58%) with 3 strikes and 11 meteors, the same in every
+ * run of each plan. 50% leaves 8 points of margin under the current plan.
  */
 const ROOF_SHARE = 0.5;
 

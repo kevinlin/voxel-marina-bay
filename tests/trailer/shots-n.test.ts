@@ -175,6 +175,25 @@ describe('N2: the lap under fire', () => {
     expect(impacts.some((i) => i.tool === 'airstrike')).toBe(true);
   });
 
+  it('is about half meteors (45 to 60% of the blasts in the cut), the rest air-strike bombs, in three strikes at most', () => {
+    const meteors = impacts.filter((i) => i.tool === 'meteor').length;
+    expect(meteors / impacts.length, `${meteors} meteors of ${impacts.length} blasts`).toBeGreaterThanOrEqual(0.45);
+    expect(meteors / impacts.length, `${meteors} meteors of ${impacts.length} blasts`).toBeLessThanOrEqual(0.6);
+    expect(impacts.filter((i) => i.tool === 'airstrike').length / AIRSTRIKE.bombs, 'air strikes').toBeLessThanOrEqual(3);
+  });
+
+  it('keeps a blast every 0.3 to 0.6 s from the first to the last, and never more than three bombs in a row', () => {
+    const ordered = [...impacts].sort((a, b) => mid(a) - mid(b));
+    for (let k = 1; k < ordered.length; k++) {
+      const gap = mid(ordered[k]) - mid(ordered[k - 1]);
+      expect(gap, `blasts ${k - 1} and ${k}`).toBeGreaterThanOrEqual(18);
+      expect(gap, `blasts ${k - 1} and ${k}`).toBeLessThanOrEqual(36);
+    }
+    let run = 0, longest = 0;
+    for (const i of ordered) { run = i.tool === 'airstrike' ? run + 1 : 0; longest = Math.max(longest, run); }
+    expect(longest).toBeLessThanOrEqual(AIRSTRIKE.bombs);
+  });
+
   it('lands each on the back facade or the ring roof, never in the bowl\'s open arc (south to west)', () => {
     for (const [k, i] of impacts.entries()) {
       const r = radiusOf(i.p), az = azOf(i.p);
