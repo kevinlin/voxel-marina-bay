@@ -1,6 +1,18 @@
 # Design: trailer v2, three areas and more destruction
 
-Status: revised after spec review round 1, 2026-12-06. Plan: [plan_trailer-v2.md](plan_trailer-v2.md). Builds on [design_marketing-trailer.md](design_marketing-trailer.md) (v1, live at https://youtu.be/LbH_JtbsNlU). Where this doc is silent, v1 holds: rules for every frame, format, capture controls and clock, runner, edit and audio rules.
+Status: done, 2026-12-06. The user approved the final MP4 (sha256 `062fb0df…06931`) and thumbnail A14; see Outcome. Plan: [plan_trailer-v2.md](plan_trailer-v2.md). Builds on [design_marketing-trailer.md](design_marketing-trailer.md) (v1, live at https://youtu.be/LbH_JtbsNlU). Where this doc is silent, v1 holds: rules for every frame, format, capture controls and clock, runner, edit and audio rules.
+
+## Outcome (2026-12-06)
+
+What the build found, where it differs from the plan below:
+
+- **C3 topple.** Ground-level charges never felled an MBFC tower in the browser: the hollow MBFC podium (`landmark:mbfc-podium`, slabs up to its roof at y 17.5) holds the shaft. A ring of 24 charges at y 20.5, just above the podium roof, fells MBFC T3 across Central Boulevard. The crown crosses the street 57 frames after `G` in every probe run, and the tower falls at azimuth 88°, not the planned 123°.
+- **C4.** No domino happened: neighbours lost at most 11% of their samples. C4 is the fallback wide hold, which the user chose to make brighter and shoot from the sunlit side.
+- **N2.** At blocking the user found the smoke puffs samey. N2 now lands 11 meteors and 3 air-strike triples, 20 impacts in all, and 58% of the ring roof's samples turn to air (the threshold is 50%).
+- **C1.** A clean view down Robinson Road from 90 m is impossible: its south-west stretch is walled in by 150–250 m towers. C1 ends in a slow pull-back over Robinson Road, with no single building over 15% of the frame.
+- **Mix.** The duck check counts impacts that open a cluster, because v2's barrages left 1 of 48 big impacts standing alone. The mix loops on the encoded AAC's true peak, because AAC adds up to 1 dB.
+- **Beat snap.** v2's cuts snap to beats within ±15 frames and prefer the score's hits within ±24. All 17 cuts land on a beat or a hit.
+- **Spend.** US$1.10 of the US$10 cap: ElevenLabs US$0.97 for 4 generations (one lost to a killed process), OpenAI US$0.13 for 3 letterings.
 
 ## Goal
 
