@@ -18,7 +18,7 @@ export const TOTAL_MS = 80_000;
 export const HIT_BOUNDARIES_S = [26, 29, 44, 58, 70] as const;
 export const REQUIRED_NEGATIVES = ['vocals', 'singing', 'lyrics', 'choir'] as const;
 
-interface Section {
+export interface Section {
   name: string;
   ms: number;
   direction: string;
@@ -44,6 +44,45 @@ export const SECTIONS: readonly Section[] = [
     styles: ['resolving', 'sparse', 'long reverb tail'], avoid: ['heavy drums', 'distortion', 'abrupt ending'] },
 ];
 
+// ---- v2: the 95 s cut (docs/specs/design_trailer-v2.md, "Audio") ----------------------------------------------------------
+
+export type CutId = 'v1' | 'v2';
+
+const v1Section = (name: string): Section => {
+  const found = SECTIONS.find((s) => s.name === name);
+  if (!found) throw new Error(`v1 has no section "${name}"`);
+  return found;
+};
+
+/**
+ * Eight chunks: Flight 0-16, Tour 16-32, Hold 32-35, Drop 35-52.5, Orbit 52.5-62.5, Mayhem 62.5-79, Climax 79-87, Outro 87-97.
+ * The film is 95 s and takes a score of 95-98 s, so the last chunk runs two seconds past it, to be trimmed with the fade.
+ * Sections that v1 has keep v1's styles; only the length, and the Tour's quickening for the street run at 22 s, change.
+ */
+export const V2_SECTIONS: readonly Section[] = [
+  { ...v1Section('Flight'), ms: 16000 },
+  { ...v1Section('Tour'), ms: 16000, direction: 'light percussion joins, momentum, the pulse quickens six seconds in for the street run',
+    styles: ['light percussion joins', 'building momentum', 'steady pulse', 'the pulse quickens six seconds in'] },
+  { ...v1Section('Hold'), ms: 3000 },
+  { ...v1Section('Drop'), ms: 17500 },
+  { name: 'Orbit', ms: 10000, direction: 'driving ostinato that circles',
+    styles: ['driving ostinato', 'circling repeating pattern', 'rotating arpeggio'], avoid: ['sparse', 'ambient', 'slow'] },
+  { ...v1Section('Mayhem'), ms: 16500, direction: 'fastest, densest, aggressive synth bass',
+    styles: ['fastest rhythmic subdivisions', 'densest', 'aggressive synth bass', 'intense'] },
+  { ...v1Section('Climax'), ms: 8000 },
+  { ...v1Section('Outro'), ms: 10000 },
+];
+export const V2_TOTAL_MS = 97_000;
+/** Chunk boundaries whose strongest onsets go into `hits` (the cut's Hold, Drop, Orbit, Mayhem, Climax and Outro). */
+export const V2_HIT_BOUNDARIES_S = [32, 35, 52.5, 62.5, 79, 87] as const;
+
+/** What a cut's plan is built from and checked against. */
+export interface PlanSpec { sections: readonly Section[]; totalMs: number; hitBoundariesS: readonly number[] }
+export const PLANS: Record<CutId, PlanSpec> = {
+  v1: { sections: SECTIONS, totalMs: TOTAL_MS, hitBoundariesS: HIT_BOUNDARIES_S },
+  v2: { sections: V2_SECTIONS, totalMs: V2_TOTAL_MS, hitBoundariesS: V2_HIT_BOUNDARIES_S },
+};
+
 /** Generic quality styles the docs suggest appending ("Generic styles like 'great production quality' are good default styles"). */
 const QUALITY = ['great production quality', 'professional mastering'];
 
@@ -63,9 +102,9 @@ export interface PlanChunk {
 export interface CompositionPlan { chunks: PlanChunk[] }
 export interface MusicRequestBody { composition_plan: CompositionPlan; model_id: typeof MODEL_ID }
 
-export function buildPlan(variant: VariantId): CompositionPlan {
+export function buildPlan(variant: VariantId, cut: CutId = 'v1'): CompositionPlan {
   return {
-    chunks: SECTIONS.map((s, i) => ({
+    chunks: PLANS[cut].sections.map((s, i) => ({
       text: `[${s.name}]\n{${s.direction}}`,
       duration_ms: s.ms,
       positive_styles: i === 0
@@ -78,7 +117,7 @@ export function buildPlan(variant: VariantId): CompositionPlan {
 }
 
 /** What is wrong with a plan; an empty list means it can be sent. */
-export function checkPlan(plan: CompositionPlan): string[] {
+export function checkPlan(plan: CompositionPlan, cut: CutId = 'v1'): string[] {
   const problems: string[] = [];
   const { chunks } = plan;
   if (!chunks.length) return ['the plan has no chunks'];
@@ -97,14 +136,15 @@ export function checkPlan(plan: CompositionPlan): string[] {
     if (c.positive_styles.length > 50 || c.negative_styles.length > 50) problems.push(`chunk ${n} has more than 50 styles`);
   });
   const total = chunks.reduce((sum, c) => sum + c.duration_ms, 0);
-  if (total !== TOTAL_MS) problems.push(`the chunks add up to ${total} ms; they must add up to ${TOTAL_MS} ms`);
+  const { totalMs } = PLANS[cut];
+  if (total !== totalMs) problems.push(`the chunks add up to ${total} ms; they must add up to ${totalMs} ms`);
   if (!chunks[0].positive_styles.includes(`${BPM} BPM`)) problems.push(`the first chunk must state ${BPM} BPM`);
   return problems;
 }
 
 /** The JSON body of `POST /v1/music`. The output format is a query parameter, so it is not in here. */
-export function requestBody(variant: VariantId): MusicRequestBody {
-  return { composition_plan: buildPlan(variant), model_id: MODEL_ID };
+export function requestBody(variant: VariantId, cut: CutId = 'v1'): MusicRequestBody {
+  return { composition_plan: buildPlan(variant, cut), model_id: MODEL_ID };
 }
 
 /**
