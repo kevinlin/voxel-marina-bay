@@ -24,6 +24,8 @@ export interface GraphInput {
     billPattern: string;
     end: string;
     endBg: string;
+    /** File name (in `dir`) of the slate picture for a window the runs do not have (previews only). */
+    slateFile?(id: string): string;
   };
   out: string;
   crf?: number;
@@ -49,8 +51,18 @@ export function buildVideoArgs(g: GraphInput): { args: string[]; filter: string;
   const loopInput = (file: string, frames: number): number => addInput(['-loop', '1', '-framerate', String(fps), '-t', num(frames / fps), '-i', file]);
   const filters: string[] = [];
   const outFrames = (s: { outFirst: number; outEnd: number }): number => (s.outEnd - s.outFirst) / stride;
-  const trim = (from: string, first: number, end: number, to: string) =>
-    filters.push(`[${from}]trim=start_frame=${first}:end_frame=${end},setpts=PTS-STARTPTS,setsar=1,format=yuv420p[${to}]`);
+  // A clip keeps every `clipStride`th window frame and the output every `stride`th: a full-quality clip in a preview drops
+  // every second frame (laid out afresh at the output fps) and is scaled to the output's size.
+  const conform = (w: WindowInfo, frames: 'many' | 'one' = 'many'): string => {
+    const parts: string[] = [];
+    const keep = stride / w.clipStride;
+    if (!Number.isInteger(keep) || keep < 1) throw new Error(`${w.id}'s clip has stride ${w.clipStride}, the output ${stride}`);
+    if (keep > 1 && frames === 'many') parts.push(`select='not(mod(n\\,${keep}))'`, `setpts=N/(${fps}*TB)`);
+    if (w.size.width !== g.size.width || w.size.height !== g.size.height) parts.push(`scale=${g.size.width}:${g.size.height}:flags=area`);
+    return parts.map((p) => `${p},`).join('');
+  };
+  const trim = (from: string, w: WindowInfo, first: number, end: number, to: string) =>
+    filters.push(`[${from}]trim=start_frame=${first}:end_frame=${end},setpts=PTS-STARTPTS,${conform(w)}setsar=1,format=yuv420p[${to}]`);
 
   // S9 is read three times (the wipe's after side, the rest of the shot, the freeze under S10): one input, split.
   const s9 = plan.segments.find((s) => s.id === 'S9');
@@ -68,19 +80,24 @@ export function buildVideoArgs(g: GraphInput): { args: string[]; filter: string;
     const label = `s${k}`;
     const frames = outFrames(seg);
     if (seg.id === 'S9' && seg.wipe) {
-      const wf = WIPE_FRAMES / stride;
+      const wf = WIPE_FRAMES / stride; // output frames
+      const wc = WIPE_FRAMES / seg.window!.clipStride; // S9's clip frames
       const before = clipInput(seg.wipe.before.window);
-      trim(`${before}:v`, seg.wipe.before.clipFrames.first, seg.wipe.before.clipFrames.end, `wb${k}`);
-      trim(s9Taps[0], seg.clipFrames!.first, seg.clipFrames!.first + wf, `wa${k}`);
+      trim(`${before}:v`, seg.wipe.before.window, seg.wipe.before.clipFrames.first, seg.wipe.before.clipFrames.end, `wb${k}`);
+      trim(s9Taps[0], seg.window!, seg.clipFrames!.first, seg.clipFrames!.first + wc, `wa${k}`);
       filters.push(`[wb${k}][wa${k}]blend=all_expr='if(gte(X/W,N/${wf}),A,B)'[wipe${k}]`);
-      trim(s9Taps[1], seg.clipFrames!.first + wf, seg.clipFrames!.end, `rest${k}`);
+      trim(s9Taps[1], seg.window!, seg.clipFrames!.first + wc, seg.clipFrames!.end, `rest${k}`);
       filters.push(`[wipe${k}][rest${k}]concat=n=2:v=1:a=0[${label}]`);
     } else if (seg.kind === 'window' && seg.clipFrames) {
       const i = clipInput(seg.window!);
-      trim(`${i}:v`, seg.clipFrames.first, seg.clipFrames.end, label);
+      trim(`${i}:v`, seg.window!, seg.clipFrames.first, seg.clipFrames.end, label);
     } else if (seg.freeze) {
       const tap = s9Taps[s9Taps.length - 1];
-      filters.push(`[${tap}]trim=start_frame=${seg.freeze.clipFrame}:end_frame=${seg.freeze.clipFrame + 1},setpts=PTS-STARTPTS,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=${frames - 1}[${label}]`);
+      filters.push(`[${tap}]trim=start_frame=${seg.freeze.clipFrame}:end_frame=${seg.freeze.clipFrame + 1},setpts=PTS-STARTPTS,${conform(seg.freeze.window, 'one')}setsar=1,format=yuv420p,tpad=stop_mode=clone:stop=${frames - 1},setpts=N/(${fps}*TB)[${label}]`);
+    } else if (seg.kind === 'slate') {
+      if (!g.cards.slateFile) throw new Error(`segment ${seg.id} is a slate but no slate picture was given`);
+      const i = loopInput(path.join(g.cards.dir, g.cards.slateFile(seg.id)), frames);
+      filters.push(`[${i}:v]${RGB_TO_709},format=yuv420p,setsar=1,trim=end_frame=${frames},setpts=PTS-STARTPTS[${label}]`);
     } else if (seg.id === 'S11') {
       const i = loopInput(path.join(g.cards.dir, g.cards.endBg), frames);
       filters.push(`[${i}:v]${RGB_TO_709},format=yuv420p,setsar=1,trim=end_frame=${frames},setpts=PTS-STARTPTS[${label}]`);

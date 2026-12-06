@@ -53,6 +53,12 @@ describe('contactSheetRows', () => {
     expect(contactSheetRows(13, 6)).toBe(5); // 26 tiles
     expect(contactSheetRows(0.5, 6)).toBe(1);
   });
+
+  it('fits one tile per second when asked for 1 fps', () => {
+    expect(contactSheetRows(95, 12, 1)).toBe(8); // 95 tiles over 12 columns
+    expect(contactSheetRows(95, 12)).toBe(16); // 190 tiles at the default 2 fps
+    expect(contactSheetRows(0.4, 12, 1)).toBe(1);
+  });
 });
 
 describe.skipIf(!hasFfmpeg)('FrameEncoder with ffmpeg', () => {

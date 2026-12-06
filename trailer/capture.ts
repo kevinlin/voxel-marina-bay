@@ -4,6 +4,7 @@
 //   npx tsx trailer/capture.ts                        full quality: 2560x1440, every frame (refuses a dirty git tree)
 //   npx tsx trailer/capture.ts --probe                session M without saving: timings for shots.ts's START_M
 //   npx tsx trailer/capture.ts --preview --session M --only S5,S6a     a subset while tuning (the rest is still stepped)
+//   npx tsx trailer/capture.ts --preview --session N,C                 the v2 sessions (NS Square, the CBD) in one run
 //
 // Builds the game, serves it with `vite preview` on a free port (never 4173, the e2e gate's), opens headed Chrome,
 // plays each session on the 60 Hz capture clock (one stepFrame() per frame, never slower) and pipes the screenshots of
@@ -18,12 +19,15 @@ import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import sharp from 'sharp';
 import type { CameraPose, SoundEntry, ToolId } from '../src/types';
-import { ASPECT, FOV_DEG, MAX_DRONE_SPEED, cross, dist, dot, peakSpeed, sub, type Vec3 } from './camera';
+import { MAX_DRONE_SPEED, dist, peakSpeed, type Vec3 } from './camera';
+import { parseCaptureArgs, type CaptureOptions } from './capture-args';
+import { clearanceProblems } from './clearance';
+import { evaluateChecks, type ActionLog } from './checks';
 import { FrameEncoder, contactSheet, sha256 } from './encode';
-import { BLAST_SOUNDS, blastInFrame, dropInWindow, settled, type CheckResult } from './payoff';
+import { validateExpectations, type GoneReading } from './payoff';
 import { describeProbe, summariseProbe, type ProbeSample } from './probe';
 import {
-  clickAxis, hudAt, poseAt, resolveUse, resolveWindows, windowsD, type CheckSpec, type RingSite, type RunContext, type SessionId, type ShotAction, type ShotId, type ShotWindow,
+  clickAxis, hudAt, poseAt, resolveUse, resolveWindows, type RingSite, type RunContext, type SessionId, type ShotAction, type ShotId, type ShotWindow,
 } from './shots';
 import {
   HANDLE, WARMUP, clipFps, isSaved, scheduleActions, strideOf, toRelative, validateTimeline, windowAt, windowFrames, windowRange,
@@ -40,37 +44,7 @@ const SETTLE_CAP = 18000;
 
 // ---- command line ------------------------------------------------------------------------------------------------
 
-interface Options {
-  preview: boolean;
-  probe: boolean;
-  sessions: SessionId[];
-  only?: Set<string>;
-  skipBuild: boolean;
-  maxMinutes: number;
-}
-
-function parseArgs(argv: string[]): Options {
-  const o: Options = { preview: false, probe: false, sessions: ['D', 'M'], skipBuild: false, maxMinutes: 60 };
-  for (let i = 0; i < argv.length; i++) {
-    const [flag, inline] = argv[i].split('=');
-    const value = () => inline ?? argv[++i];
-    switch (flag) {
-      case '--preview': o.preview = true; break;
-      case '--probe': o.probe = true; o.sessions = ['M']; break;
-      case '--session': {
-        const v = value();
-        if (v !== 'D' && v !== 'M') throw new Error(`--session takes D or M, not "${v}"`);
-        o.sessions = [v];
-        break;
-      }
-      case '--only': o.only = new Set(value().split(',').filter(Boolean)); break;
-      case '--skip-build': o.skipBuild = true; break;
-      case '--max-minutes': o.maxMinutes = Number(value()); break;
-      default: throw new Error(`unknown argument "${argv[i]}"`);
-    }
-  }
-  return o;
-}
+type Options = CaptureOptions;
 
 // ---- small helpers -----------------------------------------------------------------------------------------------
 
@@ -168,7 +142,7 @@ window.__trailerStep = async (plan) => {
   await m.stepFrame();
   const out = { cam: m.camera(), awake: m.stats().awake, acts };
   if (plan.sample) { out.top = m.trackedTop('T1'); out.crown = m.ir2CrownTop(); out.stats = m.stats(); }
-  if (plan.voxels) out.voxels = plan.voxels.map((p) => m.voxelAt(p));
+  if (plan.reads) out.reads = plan.reads.map((r) => ({ key: r.key, voxels: r.points.map((p) => m.voxelAt(p)), activated: r.activated ? m.activated() : undefined }));
   if (plan.health) { out.texture = m.textures().state; out.problems = window.__trailerProblems.splice(0); }
   return out;
 };
@@ -180,17 +154,18 @@ type ActPlan =
   | { kind: 'place'; p: Vec3; n: Vec3 }
   | { kind: 'detonate' };
 
-interface FramePlan { eye: Vec3; target: Vec3; hud?: boolean; acts: ActPlan[]; sample: boolean; health: boolean; voxels?: Vec3[] }
+/** `voxelAt` of `points` (and `activated()`) after this frame's step: what a `gone` check reads on its reference frame and on the window's last. */
+interface ReadSpec { key: string; points: Vec3[]; activated: boolean }
+interface FramePlan { eye: Vec3; target: Vec3; hud?: boolean; acts: ActPlan[]; sample: boolean; health: boolean; reads?: ReadSpec[] }
 interface ActResult { kind: ActPlan['kind']; tool?: ToolId; hit?: Vec3 | null; ok?: boolean }
 type Stats = ReturnType<NonNullable<Window['__marina']>['stats']>;
-interface FrameResult { cam: CameraPose; awake: number; acts: ActResult[]; top?: number; crown?: number; stats?: Stats; texture?: string; problems?: string[]; voxels?: number[] }
+interface ReadResult { key: string; voxels: number[]; activated?: string[] }
+interface FrameResult { cam: CameraPose; awake: number; acts: ActResult[]; top?: number; crown?: number; stats?: Stats; texture?: string; problems?: string[]; reads?: ReadResult[] }
 
 const stepPage = (page: Page, plan: FramePlan): Promise<FrameResult> =>
   page.evaluate((p) => (window as unknown as { __trailerStep(p: FramePlan): Promise<FrameResult> }).__trailerStep(p), plan);
 
 // ---- one window's recording --------------------------------------------------------------------------------------
-
-interface ActionLog { rel: number; session: number; kind: string; tool?: string; detail?: string; ok: boolean }
 
 interface Recorder {
   w: ShotWindow;
@@ -202,8 +177,6 @@ interface Recorder {
   awake: { rel: number; value: number }[];
   firstStats?: Stats;
   lastStats?: Stats;
-  /** `voxelAt` of a `gone` check's points on the window's first and last frame. */
-  voxels: { first?: number[]; last?: number[] };
   actions: ActionLog[];
   startedMs: number;
 }
@@ -215,81 +188,6 @@ interface WindowOutcome {
   clip?: string;
   frames: number;
   failures: string[];
-}
-
-/** Where `q` lands across the frame of `pose` (FOV 55 degrees, 16:9): x from -1 (left edge) to 1 (right edge); undefined behind the lens. */
-function frameX(pose: CameraPose, q: Vec3): number | undefined {
-  const d = sub(q, pose.eye);
-  const depth = dot(d, pose.forward);
-  if (!(depth > 0.1)) return undefined;
-  return dot(d, cross(pose.forward, pose.up)) / (depth * Math.tan((FOV_DEG * Math.PI) / 360) * ASPECT);
-}
-
-function evaluateChecks(rec: Recorder, sounds: SoundEntry[]): { name: string; required: boolean; result: CheckResult }[] {
-  const { w } = rec;
-  const frames = windowFrames(w.cut);
-  const inWindow = sounds
-    .map((s) => ({ name: s.name, p: s.p as Vec3 | undefined, rel: s.frame - WARMUP - w.start }))
-    .filter((s) => s.rel >= 0 && s.rel < frames);
-  const out: { name: string; required: boolean; result: CheckResult }[] = [];
-  for (const c of w.checks) {
-    if (c.kind === 'blast') {
-      const base = blastInFrame(inWindow, { names: c.names, frames, cut: w.cut, poseAt: (rel) => rec.poses.get(rel) });
-      out.push({ name: 'blast in frame', required: c.required, result: base });
-      if (c.within !== undefined || c.minHits !== undefined) {
-        // close and stacked: blasts in the cut, in the central view, no farther than `within` m from that frame's camera
-        const metres = base.hits.map((h) => ({ h, d: dist(h.p, rec.poses.get(h.rel)!.eye) })).filter(({ h }) => h.inCut);
-        const near = metres.filter(({ d }) => c.within === undefined || d <= c.within);
-        const need = c.minHits ?? 1;
-        const frameCount = new Set(near.map(({ h }) => h.rel)).size; // one blast can log several sounds on a frame
-        const range = metres.length ? `${Math.min(...metres.map((m) => m.d)).toFixed(0)}-${Math.max(...metres.map((m) => m.d)).toFixed(0)} m` : 'none in the cut';
-        out.push({
-          name: `blasts in the cut${c.within !== undefined ? ` within ${c.within} m` : ''}`,
-          required: c.required,
-          result: { pass: frameCount >= need, detail: `${frameCount} blast frames (needs ${need}) of ${new Set(metres.map(({ h }) => h.rel)).size} in the central view in the cut; distances ${range}${near.length ? `; at window frames ${[...new Set(near.map(({ h }) => h.rel))].join(', ')}` : ''}` },
-        });
-        if (c.spread !== undefined) {
-          // a line across the frame: the first and the last blast of the cut, seen from the camera of the cut's last frame
-          const blasts = base.hits.filter((h) => h.inCut && BLAST_SOUNDS.includes(h.name)).sort((a, b) => a.rel - b.rel);
-          const pose = rec.poses.get(HANDLE + w.cut - 1);
-          const xs = pose && blasts.length >= 2 ? [blasts[0], blasts[blasts.length - 1]].map((h) => frameX(pose, h.p)) : [];
-          const inFrame = xs.length === 2 && xs.every((x) => x !== undefined && Math.abs(x) <= 1);
-          const share = xs.length === 2 && xs[0] !== undefined && xs[1] !== undefined ? Math.abs(xs[1] - xs[0]) / 2 : 0;
-          out.push({
-            name: `blasts spread across the frame`,
-            required: c.required,
-            result: { pass: inFrame && share >= c.spread, detail: `first to last blast of the cut (window frames ${blasts.length ? `${blasts[0].rel} and ${blasts[blasts.length - 1].rel}` : 'none'}) span ${(share * 100).toFixed(0)}% of the frame's width on the cut's last frame (needs ${(c.spread * 100).toFixed(0)}%)${inFrame ? '' : '; an end is out of frame'}` },
-          });
-        }
-      }
-    } else if (c.kind === 'drop') {
-      const series = c.what === 'T1' ? rec.series.top : rec.series.crown;
-      out.push({ name: c.what === 'T1' ? 'trackedTop(T1) falls' : 'ir2CrownTop() falls', required: true, result: dropInWindow(series, c.min) });
-    } else if (c.kind === 'gone') {
-      const a = rec.voxels.first, b = rec.voxels.last;
-      const solid = a ? a.flatMap((m, i) => (m !== 0 ? [i] : [])) : [];
-      const left = b ? solid.filter((i) => b[i] !== 0) : solid;
-      const gone = solid.length - left.length;
-      out.push({
-        name: 'structure gone',
-        required: c.required,
-        result: { pass: !!a && !!b && solid.length >= c.min && gone >= Math.ceil(solid.length * 0.8), detail: `${solid.length} of ${c.points.length} probe points solid on the first frame (needs ${c.min}); ${gone} of them are air on the last` },
-      });
-    } else {
-      const first = rec.awake[0]?.value, last = rec.awake[rec.awake.length - 1]?.value;
-      const a = settled(first ?? -1), b = settled(last ?? -1);
-      out.push({ name: 'debris settled', required: true, result: { pass: a.pass && b.pass, detail: `awake ${first} on the first frame, ${last} on the last` } });
-    }
-  }
-  const bad = rec.actions.filter((a) => !a.ok);
-  if (rec.actions.some((a) => a.kind === 'place' || a.detail !== undefined)) {
-    out.push({
-      name: 'charges and hits landed where aimed',
-      required: true,
-      result: { pass: bad.length === 0, detail: bad.length === 0 ? `${rec.actions.filter((a) => a.kind === 'place' || a.detail !== undefined).length} placements checked` : bad.map((a) => `${a.kind} at window frame ${a.rel}: ${a.detail ?? 'refused'}`).join('; ') },
-    });
-  }
-  return out;
 }
 
 // ---- the main run ------------------------------------------------------------------------------------------------
@@ -381,12 +279,30 @@ async function runSession(state: RunState, session: SessionId): Promise<void> {
   let encoderInFlight: FrameEncoder | undefined;
   try {
     const ring = session === 'M' ? await readRings(page) : undefined;
-    const windows = session === 'D' ? windowsD() : resolveWindows('M', ring);
-    const problemsFound = validateTimeline(windows);
+    const windows = resolveWindows(session, ring);
+    const problemsFound = [...validateTimeline(windows), ...validateExpectations(windows)];
     for (const w of windows) if (peakSpeed(w.camera) > MAX_DRONE_SPEED) problemsFound.push(`${w.id}'s camera peaks at ${peakSpeed(w.camera).toFixed(0)} m/s, over ${MAX_DRONE_SPEED}`);
+    // v2's camera rule: 8 m of horizontal clearance from tall footprints and the NS Square bowl, on every frame of the path (handles included)
+    if (session === 'N' || session === 'C') for (const w of windows) problemsFound.push(...clearanceProblems(w.id, w.camera));
     if (problemsFound.length) throw new Error(`session ${session}'s shot list is invalid: ${problemsFound.join('; ')}`);
     const dynamic = windows.find((w) => w.startsWhenSettled);
     if (dynamic) dynamic.start = Infinity; // decided while capturing
+    // `gone` checks read their points on a reference frame (the window's first unless the check says otherwise) and on the window's last
+    const readsAt = new Map<number, ReadSpec[]>();
+    const readings = new Map<string, ReadResult>();
+    const goneKey = (id: string, index: number) => `${id}#${index}`;
+    if (!opts.probe) {
+      for (const w of windows) {
+        if (w === dynamic || (opts.only && !opts.only.has(w.id))) continue;
+        w.checks.forEach((c, index) => {
+          if (c.kind !== 'gone') return;
+          const key = goneKey(w.id, index);
+          const add = (frame: number, spec: ReadSpec) => readsAt.set(frame, [...(readsAt.get(frame) ?? []), spec]);
+          add(w.start + (c.reference ?? 0), { key: `${key}:ref`, points: c.points, activated: c.item !== undefined });
+          add(w.start + windowFrames(w.cut) - 1, { key: `${key}:end`, points: c.points, activated: false });
+        });
+      }
+    }
     const byAction = new Map<number, ReturnType<typeof scheduleActions<ShotAction>>>();
     for (const s of scheduleActions(windows)) byAction.set(s.frame, [...(byAction.get(s.frame) ?? []), s]);
     const detonateOf = (id: string) => {
@@ -416,7 +332,14 @@ async function runSession(state: RunState, session: SessionId): Promise<void> {
       rec.actions = actionLogs.get(w.id) ?? [];
       const failures: string[] = [];
       const sounds = (await page.evaluate(() => window.__marina!.sounds())) as SoundEntry[];
-      const checks = evaluateChecks(rec, sounds);
+      const gone = new Map<number, GoneReading>();
+      w.checks.forEach((c, index) => {
+        if (c.kind !== 'gone') return;
+        const ref = readings.get(`${goneKey(w.id, index)}:ref`), end = readings.get(`${goneKey(w.id, index)}:end`);
+        gone.set(index, { activated: ref?.activated ?? [], atReference: ref?.voxels, atEnd: end?.voxels });
+      });
+      const verdict = evaluateChecks({ w, poses: rec.poses, series: rec.series, awake: rec.awake, actions: rec.actions, gone }, sounds);
+      const checks = verdict.checks;
       for (const c of checks) {
         log(`  ${w.id} ${c.result.pass ? 'ok  ' : c.required ? 'FAIL' : 'warn'} ${c.name}: ${c.result.detail}`);
         if (!c.result.pass && c.required) failures.push(`${w.id}: ${c.name}: ${c.result.detail}`);
@@ -443,6 +366,11 @@ async function runSession(state: RunState, session: SessionId): Promise<void> {
         checks: checks.map((c) => ({ name: c.name, required: c.required, ...c.result })),
         pass: failures.length === 0,
         actions: rec.actions,
+        // v2: what each weapon action expected to hit, the blasts matched to them (tool, frame, position, screen position,
+        // eye distance, central view), and the actions no blast was matched to
+        expectedImpacts: w.impacts ?? [],
+        impacts: verdict.impacts.counted,
+        missedImpacts: verdict.impacts.missed.map((index) => ({ index, ...w.impacts![index] })),
         statsFirstFrame: rec.firstStats, statsLastFrame: rec.lastStats,
         series: { trackedTopT1: rec.series.top, ir2CrownTop: rec.series.crown },
       }, null, 1));
@@ -487,7 +415,7 @@ async function runSession(state: RunState, session: SessionId): Promise<void> {
         await mkdir(dir, { recursive: true });
         const encoder = new FrameEncoder({ out: path.join(dir, 'clip.mp4'), fps: clipFps(stride) });
         encoderInFlight = encoder;
-        active = { w, dir, encoder, poses: new Map(), saved: [], series: { top: [], crown: [] }, awake: [], voxels: {}, actions: [], startedMs: Date.now() };
+        active = { w, dir, encoder, poses: new Map(), saved: [], series: { top: [], crown: [] }, awake: [], actions: [], startedMs: Date.now() };
         log(`${w.id} (${w.label}): session frames ${windowRange(w).first}..${windowRange(w).end - 1}`);
       }
       const rec = active;
@@ -498,12 +426,12 @@ async function runSession(state: RunState, session: SessionId): Promise<void> {
       const wantsDrop = !!w && w.checks.some((c) => c.kind === 'drop');
       const sample = opts.probe ? f % PROBE_EVERY === 0 : !!rec && (rel === 0 || rel === lastRel || (wantsDrop && rel % PROBE_EVERY === 0));
       const nextHud = hudAt(windows, f);
-      const gone = rec && w ? w.checks.find((c): c is Extract<CheckSpec, { kind: 'gone' }> => c.kind === 'gone') : undefined;
-      const plan: FramePlan = { eye: pose.eye, target: pose.target, hud: nextHud !== hud ? nextHud : undefined, acts: due.map((d) => d.plan), sample, health: f % 30 === 0, voxels: gone && (rel === 0 || rel === lastRel) ? gone.points : undefined };
+      const plan: FramePlan = { eye: pose.eye, target: pose.target, hud: nextHud !== hud ? nextHud : undefined, acts: due.map((d) => d.plan), sample, health: f % 30 === 0, reads: readsAt.get(f) };
       hud = nextHud;
       const r = await stepPage(page, plan);
       lastAwake = r.awake;
       if (r.problems?.length) state.problems.push(...r.problems.map((p) => `session ${session} frame ${f}: ${p}`));
+      for (const read of r.reads ?? []) readings.set(read.key, read);
       if (r.texture === 'failed') state.problems.push(`session ${session} frame ${f}: texture state is "failed"`);
       if (state.problems.length) throw new Error(`stopping at session ${session} frame ${f}: ${state.problems.join('; ')}`);
 
@@ -530,7 +458,6 @@ async function runSession(state: RunState, session: SessionId): Promise<void> {
       if (rec && w) {
         rec.poses.set(rel, r.cam);
         rec.awake.push({ rel, value: r.awake });
-        if (r.voxels) { if (rel === 0) rec.voxels.first = r.voxels; else rec.voxels.last = r.voxels; }
         if (sample) {
           rec.series.top.push({ rel, value: r.top! });
           rec.series.crown.push({ rel, value: r.crown! });
@@ -569,7 +496,7 @@ async function runSession(state: RunState, session: SessionId): Promise<void> {
 // ---- entry -------------------------------------------------------------------------------------------------------
 
 async function main(): Promise<number> {
-  const opts = parseArgs(process.argv.slice(2));
+  const opts = parseCaptureArgs(process.argv.slice(2));
   if (opts.skipBuild && !opts.preview && !opts.probe) throw new Error('--skip-build is for preview and probe runs only');
   if (!opts.preview && !opts.probe) {
     const dirty = (await exec('git', ['status', '--porcelain'])).trim();

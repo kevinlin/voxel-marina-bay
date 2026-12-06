@@ -8,6 +8,8 @@
   trailer/cards/render.ts opens it in headless Chrome at the output size and screenshots it with a transparent
   background. ?kind=
     text     lower-left title, ?text=...
+    caption  lower-left place name, 40 px, no scrim, ?text=...
+    slate    an opaque stand-in for a window with no footage yet (previews only): ?text=<window id>&sub=<what it shows>&note=<why>
     bill     "Damage bill" and a number, lower-left; the renderer calls setBill("S$...") once per frame
     end      the end card's content on a transparent background
     end-bg   the end card's backdrop: a real frame of the game, ?bg=<image url>, scaled to fill, under navy at 75%
@@ -59,8 +61,11 @@
       var(--navy);
   }
 
+  body[data-kind="slate"] { background: #0e1626; }
+
   [data-for] { display: none; }
   body[data-kind="text"] [data-for="text"],
+  body[data-kind="caption"] [data-for="caption"],
   body[data-kind="bill"] [data-for="bill"],
   body[data-kind="end"] [data-for="end"] { display: block; }
 
@@ -94,6 +99,16 @@
     mask-image: linear-gradient(to right, var(--ramp)), linear-gradient(to top, var(--ramp));
     mask-composite: intersect;
   }
+  /* A place caption: the title's position and shadow, small, and no scrim (it is too small to need one). */
+  .caption { font-size: calc(40 * var(--px)); line-height: 1.2; letter-spacing: 0; white-space: nowrap; }
+  .caption::before { display: none; }
+
+  body[data-kind="slate"] .slate { display: grid; place-content: center; row-gap: calc(24 * var(--px)); }
+  .slate { position: absolute; inset: 0; text-align: center; }
+  .slate-id { margin: 0; font-size: calc(360 * var(--px)); line-height: 1; letter-spacing: -0.03em; color: var(--accent); }
+  .slate-sub { margin: 0; font-size: calc(96 * var(--px)); line-height: 1.1; letter-spacing: -0.015em; }
+  .slate-note { margin: calc(40 * var(--px)) 0 0; font-size: calc(48 * var(--px)); font-weight: 400; line-height: 1.3; opacity: 0.8; }
+
   .title { font-size: calc(96 * var(--px)); line-height: 1.1; letter-spacing: -0.015em; white-space: nowrap; }
 
   .bill-label { margin: 0; font-size: calc(96 * var(--px)); line-height: 1.1; letter-spacing: -0.015em; }
@@ -141,6 +156,13 @@
 </head>
 <body>
   <p class="corner title" data-for="text"></p>
+  <p class="corner caption" data-for="caption"></p>
+
+  <main class="slate" data-for="slate">
+    <p class="slate-id"></p>
+    <p class="slate-sub"></p>
+    <p class="slate-note"></p>
+  </main>
 
   <div class="corner" data-for="bill">
     <p class="bill-label">Damage bill</p>
@@ -161,6 +183,10 @@
   const kind = query.get('kind') ?? 'text';
   document.body.dataset.kind = kind;
   document.querySelector('.title').textContent = query.get('text') ?? '';
+  document.querySelector('.caption').textContent = query.get('text') ?? '';
+  document.querySelector('.slate-id').textContent = query.get('text') ?? '';
+  document.querySelector('.slate-sub').textContent = query.get('sub') ?? '';
+  document.querySelector('.slate-note').textContent = query.get('note') ?? '';
 
   // The renderer calls this once per frame of the count-up.
   window.setBill = (text) => { document.querySelector('.bill-number').textContent = text; };

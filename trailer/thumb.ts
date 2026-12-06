@@ -6,6 +6,11 @@
 //   npm run trailer:thumb -- package                          free: index.json, contact.jpg, small.jpg, copy into the evidence folder
 //   npm run trailer:thumb -- all                              type + compose + package (never spends)
 //
+// `--v2` runs the same tool for the second trailer (docs/specs/design_trailer-v2.md, handoff V8): frames from the v2 capture run,
+// output in trailer/build/thumbs-v2/, ledger and evidence in .handoff/evidence/V8/, US$5 and 6 calls, the key from the environment
+// variable OPENAI_API_KEY only (no dotenv file is opened), title lettering L4..L6 that spells the game's name, a layer mask grown by
+// 2 px, and `carry`, which copies v1's approved A5 in unchanged. Without `--v2` nothing here behaves differently from v1.
+//
 // Every picture of the game is real capture. A candidate is a real frame from a captured clip, scaled once to 1280x720, with a
 // transparent layer composited over it in code: either Inter typography from trailer/cards/thumb.html or an AI-generated
 // lettering PNG. The AI only ever makes that lettering (a text prompt goes out, no frame ever does). For every candidate the tool
@@ -23,14 +28,12 @@ import { parseEnvKey } from './music-spend';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEMPLATE = path.join(ROOT, 'trailer', 'cards', 'thumb.html');
-const DEFAULT_RUN = '2026-12-05T14-38-07-625Z';
-const OUT = path.join(ROOT, 'trailer', 'build', 'thumbs');
-const FRAMES = path.join(OUT, 'frames');
-const LETTER_DIR = path.join(OUT, 'lettering');
-const RECORDS = path.join(OUT, 'records');
-const EVIDENCE = path.join(ROOT, '.handoff', 'evidence', 'T8');
-const LEDGER = path.join(EVIDENCE, 'spend.jsonl');
-const PRICING = path.join(EVIDENCE, 'pricing.md');
+const V1_RUN = '2026-12-05T14-38-07-625Z';
+const V1_OUT = path.join(ROOT, 'trailer', 'build', 'thumbs');
+const V1_EVIDENCE = path.join(ROOT, '.handoff', 'evidence', 'T8');
+const V2_RUN = '2026-12-06T06-49-54-845Z';
+const V2_OUT = path.join(ROOT, 'trailer', 'build', 'thumbs-v2');
+const V2_EVIDENCE = path.join(ROOT, '.handoff', 'evidence', 'V8');
 
 export const W = 1280;
 export const H = 720;
@@ -196,8 +199,9 @@ export const ORIGIN = 'https://api.openai.com';
  */
 export const MODEL = 'gpt-image-2.5-sunburst';
 export const QUALITY = 'high';
-/** The user's allocation for this row (handoff T8): US$8, at most 6 calls, US$1.50 for any one call. */
-export const CAPS = { totalUsd: 8, perCallUsd: 1.5, maxCalls: 6 } as const;
+export interface Caps { totalUsd: number; perCallUsd: number; maxCalls: number }
+/** The user's allocation for v1 (handoff T8): US$8, at most 6 calls, US$1.50 for any one call. v2's is in MODE_V2. */
+export const CAPS: Caps = { totalUsd: 8, perCallUsd: 1.5, maxCalls: 6 };
 export const SAFETY_FACTOR = 4;
 /** More text input than any of the prompts below, billed at the text rate. */
 const PROMPT_TOKENS_BOUND = 1500;
@@ -264,7 +268,7 @@ export function parseLedger(text: string): Call[] {
 export type SpendVerdict = { ok: true; used: number; unresolved: number } | { ok: false; reason: string; used: number; unresolved: number };
 
 /** May one more call with this worst case go out? A call with no outcome counts at its worst case, and ends the spending. */
-export function checkSpend(calls: readonly Call[], newWorstUsd: number, caps: typeof CAPS = CAPS): SpendVerdict {
+export function checkSpend(calls: readonly Call[], newWorstUsd: number, caps: Caps = CAPS): SpendVerdict {
   const used = calls.reduce((sum, c) => (c.post ? sum + (c.post.usedUsd ?? c.pre.worstCaseUsd) : sum), 0);
   const open = calls.filter((c) => !c.post);
   const unresolved = open.reduce((sum, c) => sum + c.pre.worstCaseUsd, 0);
@@ -287,9 +291,24 @@ export function readOpenAiKey(envText: string): string | undefined {
   return line ? parseEnvKey(line, 'OPENAI_API_KEY') : undefined;
 }
 
+/**
+ * The OpenAI key for a mode. v1 reads the OPENAI_API_KEY line of a dotenv file. v2 reads the environment variable and nothing
+ * else: `readDotenv` is never called, so no dotenv file is opened and no other secret is within reach.
+ */
+export function resolveKey(source: 'dotenv' | 'env', env: Record<string, string | undefined>, readDotenv: () => string): string {
+  if (source === 'env') {
+    const value = env.OPENAI_API_KEY?.trim();
+    if (!value) throw new Error('OPENAI_API_KEY is not set in the environment (v2 reads that variable only, never a dotenv file)');
+    return value;
+  }
+  const value = readOpenAiKey(readDotenv());
+  if (!value) throw new Error('.env.local has no OPENAI_API_KEY line');
+  return value;
+}
+
 // ---- the lettering styles and the request ----------------------------------------------------------------------------
 
-export type LetterId = 'L1' | 'L2' | 'L3';
+export type LetterId = 'L1' | 'L2' | 'L3' | 'L4' | 'L5' | 'L6';
 export interface LetterStyle { id: LetterId; lines: string[]; size: string; look: string; prompt: string }
 
 const NOTHING_ELSE = [
@@ -308,7 +327,7 @@ const promptFor = (lines: string[], look: string): string => [
 const style = (id: LetterId, lines: string[], size: string, look: string): LetterStyle => ({ id, lines, size, look, prompt: promptFor(lines, look) });
 
 /** Three looks, so that each can go over two real frames: the palette is amber #ffb347, warm white #f4f1ea and navy #0b1220. */
-export const LETTERING: Record<LetterId, LetterStyle> = {
+export const LETTERING: Record<'L1' | 'L2' | 'L3', LetterStyle> = {
   L1: style('L1', ['BRING IT', 'DOWN'], '1536x1024',
     'Chunky 3D block letters built from a visible grid of cubes, like a voxel game, seen from the front and slightly from above with deep extrusion. On the first line leave a clearly visible gap between BRING and IT, about the width of one letter, so the two words do not run together. Front faces saturated amber #ffb347, top faces warm white #f4f1ea, side faces a darker amber. A crisp deep navy #0b1220 outline round every letter, so they stay readable over any background. Flat, even lighting.'),
   L2: style('L2', ['EVERYTHING', 'BREAKS'], '1536x1024',
@@ -316,6 +335,20 @@ export const LETTERING: Record<LetterId, LetterStyle> = {
   L3: style('L3', ['BRING', 'IT', 'DOWN'], '1024x1536',
     'Tall stacked voxel letters made of large visible cubes with bevelled edges. BRING and IT have warm white #f4f1ea faces with amber #ffb347 sides; DOWN has amber #ffb347 faces with warm white #f4f1ea top faces. A crisp deep navy #0b1220 outline round every letter. Three-quarter isometric view, flat, even lighting.'),
 };
+
+/**
+ * v2's title lettering says the game's name and nothing else. The same palette and prompt style as v1's three, with the one fix v1 learned
+ * on L1: where a line holds two words, the prompt asks for a letter-wide gap so they do not run together at small size.
+ */
+export const V2_LETTERING: Record<'L4' | 'L5' | 'L6', LetterStyle> = {
+  L4: style('L4', ['VOXEL', 'MARINA BAY'], '1536x1024',
+    'Chunky 3D block letters built from a visible grid of cubes, like a voxel game, seen from the front and slightly from above with deep extrusion. Both lines use the same letter height, VOXEL centred over MARINA BAY. On the second line leave a clearly visible gap between MARINA and BAY, about the width of one letter, so the two words do not run together. Front faces saturated amber #ffb347, top faces warm white #f4f1ea, side faces a darker amber. A crisp deep navy #0b1220 outline round every letter, so they stay readable over any background. Flat, even lighting.'),
+  L5: style('L5', ['VOXEL', 'MARINA', 'BAY'], '1024x1536',
+    'Tall stacked voxel letters made of large visible cubes with bevelled edges. VOXEL and MARINA have warm white #f4f1ea faces with amber #ffb347 sides; BAY has amber #ffb347 faces with warm white #f4f1ea top faces. A crisp deep navy #0b1220 outline round every letter. Three-quarter isometric view, flat, even lighting.'),
+  L6: style('L6', ['VOXEL', 'MARINA BAY'], '1536x1024',
+    'Chunky 3D voxel letters, each built from a visible grid of cubes with slightly bevelled cube edges. Both lines use the same letter height, VOXEL centred over MARINA BAY. On the second line leave a clearly visible gap between MARINA and BAY, about the width of one letter, so the two words do not run together. Front faces warm white #f4f1ea, thick extruded sides in amber #ffb347 falling to the lower right, and a crisp deep navy #0b1220 outline round every letter. Straight-on view, flat, even lighting.'),
+};
+const ALL_LETTERING: Record<LetterId, LetterStyle> = { ...LETTERING, ...V2_LETTERING };
 
 export interface ImagesRequest { model: string; prompt: string; size: string; quality: string; background: 'transparent'; output_format: 'png'; n: 1 }
 
@@ -368,8 +401,8 @@ export async function renderOverlays(specs: readonly OverlaySpec[]): Promise<{ p
 
 export interface FrameRef { window: string; frame: number }
 
-interface TypeVersion { id: string; frame: FrameRef; overlay: OverlaySpec }
-interface LetterVersion { id: string; lettering: LetterId; frame: FrameRef; box: { x: number; y: number; width: number; height: number }; anchor: Anchor }
+export interface TypeVersion { id: string; frame: FrameRef; overlay: OverlaySpec }
+export interface LetterVersion { id: string; lettering: LetterId; frame: FrameRef; box: { x: number; y: number; width: number; height: number }; anchor: Anchor }
 
 const TOWER: FrameRef = { window: 'S6a', frame: 75 }; // Tower 1 tips, the SkyPark torn in two
 const TOWER_EARLY: FrameRef = { window: 'S6a', frame: 45 }; // the same fall a second and a half earlier, the SkyPark just breaking away
@@ -417,6 +450,122 @@ const LETTER_VERSIONS: LetterVersion[] = [
   { id: 'A6', lettering: 'L3', frame: SKYLOOP_EARLY, box: { x: 850, y: 30, width: 400, height: 500 }, anchor: 'top-right' },
 ];
 
+// ---- v2: the frames and layouts for the second trailer ---------------------------------------------------------------
+// Chosen from the contact sheets of the v2 run (C3, N2, C2) and checked at 320x180. Candidate ids carry on from v1's (T4.., A7..), so a
+// v2 id never means a different picture from a v1 id; A5 is v1's own, carried in unchanged.
+
+const C3_TILT: FrameRef = { window: 'C3', frame: 195 }; // MBFC T3 well over, crossing Central Boulevard's sky, a stream of debris at the break, open sky to its left
+const C3_SNAP: FrameRef = { window: 'C3', frame: 255 }; // the tower in two halves, debris falling, the CBD skyline behind
+const N2_FIRE: FrameRef = { window: 'N2', frame: 420 }; // NS Square's bowl: a meteor coming in at the top left, an orange fireball on the rim
+const C2_MAYHEM: FrameRef = { window: 'C2', frame: 195 }; // first-person over Central Boulevard, the HUD, a fireball on MBFC's facade
+
+const TYPE_VERSIONS_V2: TypeVersion[] = [
+  {
+    id: 'T4', frame: C3_TILT,
+    overlay: {
+      lines: [{ text: 'BRING IT', color: 'ink' }, { text: 'DOWN', color: 'accent' }],
+      box: { x: 40, y: 40, width: 520 }, align: 'left', fit: 'justify', outline: 'navy',
+      scrim: { corner: 'tl', alpha: 0.4, reachX: 0.5, reachY: 0.55 }, wordmark: { color: 'ink' },
+    },
+  },
+  {
+    id: 'T5', frame: N2_FIRE,
+    overlay: {
+      // Top right, so the meteor coming in over the water at the left stays in view.
+      lines: [{ text: 'EVERYTHING', color: 'ink' }, { text: 'BREAKS', color: 'accent' }],
+      box: { x: 660, y: 30, width: 580 }, align: 'right', fit: 'justify', outline: 'navy',
+      scrim: { corner: 'tr', alpha: 0.4, reachX: 0.55, reachY: 0.5 }, wordmark: { color: 'ink' },
+    },
+  },
+  {
+    id: 'T6', frame: C3_SNAP,
+    overlay: {
+      // Bottom left, over the grey tower and the skyline, so the two halves of the falling tower stay clear.
+      lines: [{ text: 'BREAK IT', color: 'ink' }, { text: 'ALL', color: 'accent' }],
+      box: { x: 40, y: 430, width: 520 }, align: 'left', fit: 'uniform', outline: 'navy',
+      scrim: { corner: 'bl', alpha: 0.4, reachX: 0.55, reachY: 0.55 }, wordmark: { color: 'ink' },
+    },
+  },
+  {
+    id: 'T7', frame: C2_MAYHEM,
+    overlay: {
+      lines: [{ text: 'MAX', color: 'ink' }, { text: 'MAYHEM', color: 'accent' }],
+      box: { x: 40, y: 200, width: 560 }, align: 'left', fit: 'justify', outline: 'navy',
+      scrim: { corner: 'tl', alpha: 0.4, reachX: 0.55, reachY: 0.7 }, wordmark: { color: 'ink' },
+    },
+  },
+];
+
+const LETTER_VERSIONS_V2: LetterVersion[] = [
+  { id: 'A7', lettering: 'L1', frame: C3_TILT, box: { x: 30, y: 24, width: 520, height: 260 }, anchor: 'top-left' },
+  // The N2 title goes top right so the meteor over the water at the left stays in view; the C3 ones keep clear of the falling tower.
+  { id: 'A8', lettering: 'L2', frame: N2_FIRE, box: { x: 690, y: 24, width: 560, height: 260 }, anchor: 'top-right' },
+  { id: 'A9', lettering: 'L3', frame: C3_SNAP, box: { x: 24, y: 30, width: 300, height: 500 }, anchor: 'top-left' },
+  // The three new letterings, each over two different frames.
+  { id: 'A10', lettering: 'L4', frame: C3_SNAP, box: { x: 30, y: 400, width: 540, height: 300 }, anchor: 'bottom-left' },
+  { id: 'A11', lettering: 'L4', frame: C2_MAYHEM, box: { x: 30, y: 150, width: 560, height: 330 }, anchor: 'center-left' },
+  { id: 'A12', lettering: 'L5', frame: C3_TILT, box: { x: 30, y: 24, width: 330, height: 520 }, anchor: 'top-left' },
+  { id: 'A13', lettering: 'L5', frame: N2_FIRE, box: { x: 900, y: 24, width: 350, height: 520 }, anchor: 'top-right' },
+  { id: 'A14', lettering: 'L6', frame: C3_TILT, box: { x: 30, y: 24, width: 560, height: 330 }, anchor: 'top-left' },
+  { id: 'A15', lettering: 'L6', frame: N2_FIRE, box: { x: 690, y: 24, width: 560, height: 330 }, anchor: 'top-right' },
+];
+
+// ---- the two modes -------------------------------------------------------------------------------------------------------
+
+export interface ModeConfig {
+  name: 'v1' | 'v2';
+  /** The capture run the frames come from unless `--run` says otherwise. */
+  runId: string;
+  out: string; frames: string; letterDir: string; records: string; evidence: string; ledger: string; pricing: string;
+  caps: Caps;
+  /** Where the OpenAI key comes from: a line of .env.local (v1) or the environment variable alone (v2). */
+  key: 'dotenv' | 'env';
+  /** How far the layer's alpha mask is grown before the outside-mask check (v1: not at all; v2: 2 px). */
+  growPx: number;
+  /** v2 keeps each composited layer as a PNG. */
+  saveLayers: boolean;
+  small: { width: number; height: number; cols: number | null };
+  /** The lettering styles this mode may pay for. */
+  letterings: Partial<Record<LetterId, LetterStyle>>;
+  /** Letterings this mode only reads, from another mode's folder. */
+  borrowed: Partial<Record<LetterId, string>>;
+  types: TypeVersion[];
+  compositions: LetterVersion[];
+  carry: { id: string; file: string; sideFile: string; recordFile: string; sha256Prefix: string } | null;
+  notes: string[];
+}
+
+export const MODE_V1 = {
+  name: 'v1', runId: V1_RUN,
+  out: V1_OUT, frames: path.join(V1_OUT, 'frames'), letterDir: path.join(V1_OUT, 'lettering'), records: path.join(V1_OUT, 'records'),
+  evidence: V1_EVIDENCE, ledger: path.join(V1_EVIDENCE, 'spend.jsonl'), pricing: path.join(V1_EVIDENCE, 'pricing.md'),
+  caps: CAPS, key: 'dotenv', growPx: 0, saveLayers: false, small: { width: 168, height: 94, cols: null },
+  letterings: LETTERING, borrowed: {}, types: TYPE_VERSIONS, compositions: LETTER_VERSIONS, carry: null,
+  notes: [
+    'Every frame is real capture from the run above: a 2560x1440 frame taken from the clip and scaled once to 1280x720 (frames/<window>-<frame>.png), never AI-generated or AI-edited.',
+    'AI made the title lettering only (L1..L3, transparent PNG, text prompt only). It is composited in code; proof.* compares each thumbnail with its source frame outside the layer\'s alpha mask.',
+  ],
+} satisfies ModeConfig;
+
+export const MODE_V2 = {
+  name: 'v2', runId: V2_RUN,
+  out: V2_OUT, frames: path.join(V2_OUT, 'frames'), letterDir: path.join(V2_OUT, 'lettering'), records: path.join(V2_OUT, 'records'),
+  evidence: V2_EVIDENCE, ledger: path.join(V2_EVIDENCE, 'spend.jsonl'), pricing: path.join(V2_EVIDENCE, 'pricing.md'),
+  caps: { totalUsd: 5, perCallUsd: 1.5, maxCalls: 6 }, key: 'env', growPx: 2, saveLayers: true, small: { width: 320, height: 180, cols: 4 },
+  letterings: V2_LETTERING,
+  borrowed: { L1: path.join(V1_OUT, 'lettering'), L2: path.join(V1_OUT, 'lettering'), L3: path.join(V1_OUT, 'lettering') },
+  types: TYPE_VERSIONS_V2, compositions: LETTER_VERSIONS_V2,
+  carry: { id: 'A5', file: path.join(V1_OUT, 'A5.jpg'), sideFile: path.join(V1_OUT, 'A5.side.jpg'), recordFile: path.join(V1_OUT, 'records', 'A5.json'), sha256Prefix: '84adfc22' },
+  notes: [
+    'Every frame is real capture from the run above (sessions N and C): a 2560x1440 frame taken from the clip and scaled once to 1280x720 (frames/<window>-<frame>.png), never AI-generated or AI-edited.',
+    'AI made the title lettering only (L4..L6 are new, text "VOXEL MARINA BAY", transparent PNG, text prompt only; L1..L3 and A5 are v1\'s). Each layer is composited in code; proof.* compares each thumbnail with its source frame outside the mask, which is the layer\'s own alpha grown by 2 px.',
+    'A5 is v1\'s approved thumbnail copied in unchanged; its proof is v1\'s own, whose mask was not grown (a smaller mask, so zero changed pixels outside it holds for the grown one too).',
+  ],
+} satisfies ModeConfig;
+
+/** The mode the command line chose; v1 unless `--v2`. */
+let mode: ModeConfig = MODE_V1;
+
 // ---- the capture run and its frames ---------------------------------------------------------------------------------
 
 interface ManifestClip { id: string; file: string; sha256: string; frames: number; fps: number; sessionRange: { first: number; last: number } }
@@ -451,10 +600,10 @@ async function extractFrame(run: Run, ref: FrameRef): Promise<Extracted> {
   }
   if (actual !== clip.sha256) throw new Error(`${clip.file} does not match the SHA-256 in the run's manifest`);
 
-  mkdirSync(FRAMES, { recursive: true });
+  mkdirSync(mode.frames, { recursive: true });
   const stem = `${ref.window}-${ref.frame}`;
-  const full = path.join(FRAMES, `${stem}.full.png`);
-  const png = path.join(FRAMES, `${stem}.png`);
+  const full = path.join(mode.frames, `${stem}.full.png`);
+  const png = path.join(mode.frames, `${stem}.png`);
   await ffmpeg([
     '-i', clipFile,
     '-vf', `select=eq(n\\,${ref.frame}),scale=in_range=tv:out_range=full:in_color_matrix=bt709`,
@@ -477,7 +626,8 @@ const rasterBuffer = (r: Raster): Buffer => Buffer.from(r.data.buffer, r.data.by
 // ---- building and proving a candidate --------------------------------------------------------------------------------
 
 export interface Proof {
-  mask: { pixels: number; share: number };
+  /** v1 records the mask's size only. With growth (v2) it also records how the mask was made: the layer's alpha, grown by `growPx`, with its box and a hash of its bytes. */
+  mask: { pixels: number; share: number; growPx?: number; layerPixels?: number; basis?: string; bounds?: { left: number; top: number; width: number; height: number }; sha256?: string };
   /** The composite against the source, outside the mask, before any JPEG: must be exactly 0. */
   beforeJpeg: DiffStats;
   /** The decoded thumbnail against the source, outside the mask. */
@@ -491,7 +641,7 @@ export interface Proof {
 
 export interface Candidate {
   id: string;
-  family: 'typography' | 'lettering';
+  family: 'typography' | 'lettering' | 'carried';
   file: string;
   bytes: number;
   sha256: string;
@@ -501,6 +651,10 @@ export interface Candidate {
   frame: { run: string; window: string; frame: number; sessionFrame: number; clipFile: string; clipSha256: string; sourceFile: string; sourceSha256: string; fullSize: [number, number] };
   overlay?: { spec: OverlaySpec; layout: OverlayLayout };
   lettering?: { id: LetterId; file: string; sha256: string; requestId: string | null; model: string; size: string; quality: string; prompt: string; usage: Usage | null; placement: { left: number; top: number; width: number; height: number }; hazeCleared: number; madeSolid: number };
+  /** v2: the exact RGBA layer that was composited (typography, or the lettering scaled and placed), saved as a PNG whose alpha is the mask's basis. */
+  layer?: { file: string; sha256: string };
+  /** v2: set on a candidate copied in from v1 unchanged. */
+  carriedFrom?: { file: string; sha256: string; expectedPrefix: string };
   proof: Proof;
   sideBySide: string;
 }
@@ -508,9 +662,26 @@ export interface Candidate {
 const encodeJpeg = (r: Raster): Promise<Buffer> =>
   sharp(rasterBuffer(r), { raw: { width: r.width, height: r.height, channels: 3 } }).jpeg({ ...JPEG }).toBuffer();
 
-/** Composites `overlay` over the source frame, encodes the JPEG, and measures how the frame outside the overlay's mask changed. */
-export async function buildImage(source: Raster, overlay: Raster, left: number, top: number): Promise<{ jpeg: Buffer; proof: Proof }> {
-  const { image, mask } = compositeOver(source, overlay, left, top);
+const maskBounds = (mask: Uint8Array, width: number, height: number) => {
+  let left = width, top = height, right = -1, bottom = -1;
+  for (let p = 0; p < mask.length; p++) {
+    if (!mask[p]) continue;
+    const x = p % width, y = (p - x) / width;
+    if (x < left) left = x;
+    if (x > right) right = x;
+    if (y < top) top = y;
+    if (y > bottom) bottom = y;
+  }
+  return right < 0 ? { left: 0, top: 0, width: 0, height: 0 } : { left, top, width: right - left + 1, height: bottom - top + 1 };
+};
+
+/**
+ * Composites `overlay` over the source frame, encodes the JPEG, and measures how the frame outside the overlay's mask changed.
+ * The mask is the overlay's own alpha (above 0), grown by `growPx` pixels (v2 uses 2; v1 uses 0). It comes from the layer, never from the diff.
+ */
+export async function buildImage(source: Raster, overlay: Raster, left: number, top: number, growPx = 0): Promise<{ jpeg: Buffer; proof: Proof }> {
+  const { image, mask: layerMask } = compositeOver(source, overlay, left, top);
+  const mask = growPx > 0 ? dilateMask(layerMask, source.width, source.height, growPx) : layerMask;
   const jpeg = await encodeJpeg(image);
   const decoded = await readRaster(jpeg, 3);
   const jpegOnly = await readRaster(await encodeJpeg(source), 3);
@@ -519,7 +690,12 @@ export async function buildImage(source: Raster, overlay: Raster, left: number, 
   const beforeJpeg = diffOutsideMask(source, image, mask);
   const far = diffOutsideMask(jpegOnly, decoded, grown);
   const proof: Proof = {
-    mask: { pixels: maskPixels, share: maskPixels / mask.length },
+    mask: growPx > 0
+      ? {
+        pixels: maskPixels, share: maskPixels / mask.length, growPx, layerPixels: layerMask.reduce((a, b) => a + b, 0),
+        basis: `layer alpha > 0, grown by ${growPx} px`, bounds: maskBounds(mask, source.width, source.height), sha256: sha256(mask),
+      }
+      : { pixels: maskPixels, share: maskPixels / mask.length },
     beforeJpeg,
     afterJpeg: diffOutsideMask(source, decoded, mask),
     jpegOnly: diffOutsideMask(source, jpegOnly, mask),
@@ -537,24 +713,34 @@ async function writeSideBySide(sourcePng: string, jpeg: Buffer, file: string): P
 }
 
 function writeRecord(c: Candidate): void {
-  mkdirSync(RECORDS, { recursive: true });
-  writeFileSync(path.join(RECORDS, `${c.id}.json`), `${JSON.stringify(c, null, 2)}\n`);
+  mkdirSync(mode.records, { recursive: true });
+  writeFileSync(path.join(mode.records, `${c.id}.json`), `${JSON.stringify(c, null, 2)}\n`);
 }
 
 const readRecord = (id: string): Candidate | undefined => {
-  const file = path.join(RECORDS, `${id}.json`);
+  const file = path.join(mode.records, `${id}.json`);
   return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Candidate) : undefined;
 };
 
+/** v2: keeps the exact RGBA layer that was composited as a PNG, so its alpha (the mask's basis) and its hash are on record. */
+async function saveLayer(id: string, layer: Raster): Promise<Candidate['layer'] | undefined> {
+  if (!mode.saveLayers) return undefined;
+  const dir = path.join(mode.out, 'layers');
+  mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${id}.png`);
+  await sharp(rasterBuffer(layer), { raw: { width: layer.width, height: layer.height, channels: 4 } }).png().toFile(file);
+  return { file: path.relative(ROOT, file), sha256: sha256File(file) };
+}
+
 async function finish(
   run: Run, id: string, family: Candidate['family'], text: string, ref: FrameRef, frame: Extracted, source: Raster,
-  built: { jpeg: Buffer; proof: Proof }, extra: Pick<Candidate, 'overlay' | 'lettering'>,
+  built: { jpeg: Buffer; proof: Proof }, extra: Pick<Candidate, 'overlay' | 'lettering' | 'layer'>,
 ): Promise<Candidate> {
-  mkdirSync(OUT, { recursive: true });
+  mkdirSync(mode.out, { recursive: true });
   const file = `${id}.jpg`;
-  writeFileSync(path.join(OUT, file), built.jpeg);
+  writeFileSync(path.join(mode.out, file), built.jpeg);
   const sideBySide = `${id}.side.jpg`;
-  await writeSideBySide(frame.png, built.jpeg, path.join(OUT, sideBySide));
+  await writeSideBySide(frame.png, built.jpeg, path.join(mode.out, sideBySide));
   const c: Candidate = {
     id, family, file, bytes: built.jpeg.length, sha256: sha256(built.jpeg), width: source.width, height: source.height, text,
     frame: { run: run.id, window: ref.window, frame: ref.frame, sessionFrame: frame.sessionFrame, clipFile: frame.clipFile, clipSha256: frame.clipSha256, sourceFile: path.relative(ROOT, frame.png), sourceSha256: frame.pngSha256, fullSize: frame.fullSize },
@@ -573,24 +759,28 @@ async function buildType(run: Run, versions: readonly TypeVersion[]): Promise<Ca
     const frame = await extractFrame(run, v.frame);
     const source = await readRaster(frame.png, 3);
     const overlay = await readRaster(overlays[i].png, 4);
-    const built = await buildImage(source, overlay, 0, 0);
-    out.push(await finish(run, v.id, 'typography', v.overlay.lines.map((l) => l.text).join(' '), v.frame, frame, source, built, { overlay: { spec: v.overlay, layout: overlays[i].layout } }));
+    const built = await buildImage(source, overlay, 0, 0, mode.growPx);
+    const layer = await saveLayer(v.id, overlay);
+    out.push(await finish(run, v.id, 'typography', v.overlay.lines.map((l) => l.text).join(' '), v.frame, frame, source, built, { overlay: { spec: v.overlay, layout: overlays[i].layout }, ...(layer && { layer }) }));
   }
   return out;
 }
 
 interface LetterMeta { id: LetterId; requestId: string | null; model: string; size: string; quality: string; prompt: string; usage: Usage | null; created?: number; file: string; sha256: string }
+/** Where a lettering's PNG lives: v2 reads v1's three from v1's folder (read-only) and keeps its own in its own. */
+const letterDirOf = (id: LetterId): string => mode.borrowed[id] ?? mode.letterDir;
 const letterMeta = (id: LetterId): LetterMeta | undefined => {
-  const file = path.join(LETTER_DIR, `${id}.json`);
+  const file = path.join(letterDirOf(id), `${id}.json`);
   return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as LetterMeta) : undefined;
 };
 
 async function buildLettering(run: Run, versions: readonly LetterVersion[]): Promise<Candidate[]> {
   const out: Candidate[] = [];
   for (const v of versions) {
-    const file = path.join(LETTER_DIR, `${v.lettering}.png`);
+    const file = path.join(letterDirOf(v.lettering), `${v.lettering}.png`);
     const meta = letterMeta(v.lettering);
     if (!existsSync(file) || !meta) { log(`${v.id}: skipped, ${v.lettering} has not been generated`); continue; }
+    if (mode.name === 'v2' && sha256File(file) !== meta.sha256) throw new Error(`${path.relative(ROOT, file)} does not match the SHA-256 in its own record`);
     const frame = await extractFrame(run, v.frame);
     const source = await readRaster(frame.png, 3);
 
@@ -604,13 +794,15 @@ async function buildLettering(run: Run, versions: readonly LetterVersion[]): Pro
     const overlay: Raster = { width: info.width, height: info.height, channels: 4, data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength) };
     cleanCutout(overlay); // resizing leaves new faint and near-opaque values at the edges
 
-    const built = await buildImage(source, overlay, fit.left, fit.top);
-    const style = LETTERING[v.lettering];
+    const built = await buildImage(source, overlay, fit.left, fit.top, mode.growPx);
+    const layer = await saveLayer(v.id, overlay);
+    const style = ALL_LETTERING[v.lettering];
     out.push(await finish(run, v.id, 'lettering', style.lines.join(' '), v.frame, frame, source, built, {
       lettering: {
         id: v.lettering, file: path.relative(ROOT, file), sha256: meta.sha256, requestId: meta.requestId, model: meta.model, size: meta.size, quality: meta.quality,
         prompt: meta.prompt, usage: meta.usage, placement: { left: fit.left, top: fit.top, width: fit.width, height: fit.height }, ...tidied,
       },
+      ...(layer && { layer }),
     }));
   }
   return out;
@@ -621,10 +813,11 @@ async function buildLettering(run: Run, versions: readonly LetterVersion[]): Pro
 let apiKey: string | undefined;
 function key(): string {
   if (apiKey) return apiKey;
-  const file = path.join(ROOT, '.env.local');
-  if (!existsSync(file)) throw new Error('.env.local is missing');
-  apiKey = readOpenAiKey(readFileSync(file, 'utf8'));
-  if (!apiKey) throw new Error('.env.local has no OPENAI_API_KEY line');
+  apiKey = resolveKey(mode.key, process.env, () => {
+    const file = path.join(ROOT, '.env.local');
+    if (!existsSync(file)) throw new Error('.env.local is missing');
+    return readFileSync(file, 'utf8');
+  });
   return apiKey;
 }
 /** Anything printed goes through here, so the key cannot reach a log even inside an error message. */
@@ -636,8 +829,8 @@ function request(pathAndQuery: string, init: RequestInit = {}): Promise<Response
   return fetch(url, { ...init, redirect: 'error', headers: { ...init.headers, authorization: `Bearer ${key()}` } });
 }
 
-const readLedger = (): Call[] => parseLedger(existsSync(LEDGER) ? readFileSync(LEDGER, 'utf8') : '');
-const append = (line: object) => appendFileSync(LEDGER, `${JSON.stringify(line)}\n`, { flush: true });
+const readLedger = (): Call[] => parseLedger(existsSync(mode.ledger) ? readFileSync(mode.ledger, 'utf8') : '');
+const append = (line: object) => appendFileSync(mode.ledger, `${JSON.stringify(line)}\n`, { flush: true });
 /** Statuses that mean the request was refused before any image was made, so nothing was billed. */
 const NOT_BILLED = new Set([401, 403, 404, 429]);
 
@@ -650,31 +843,32 @@ async function modelAvailable(): Promise<void> {
 /** A re-roll keeps the lettering it replaces as `<id>.prev-<n>.png` and `.json`, so the ledger's earlier request still has its file. */
 function archivePrevious(id: LetterId): void {
   let n = 1;
-  while (existsSync(path.join(LETTER_DIR, `${id}.prev-${n}.png`)) || existsSync(path.join(LETTER_DIR, `${id}.prev-${n}.json`))) n++;
+  while (existsSync(path.join(mode.letterDir, `${id}.prev-${n}.png`)) || existsSync(path.join(mode.letterDir, `${id}.prev-${n}.json`))) n++;
   for (const ext of ['png', 'json']) {
-    const from = path.join(LETTER_DIR, `${id}.${ext}`);
-    if (existsSync(from)) renameSync(from, path.join(LETTER_DIR, `${id}.prev-${n}.${ext}`));
+    const from = path.join(mode.letterDir, `${id}.${ext}`);
+    if (existsSync(from)) renameSync(from, path.join(mode.letterDir, `${id}.prev-${n}.${ext}`));
   }
 }
 
 async function generate(id: LetterId, o: { dryRun: boolean; reroll: boolean }): Promise<void> {
-  const s = LETTERING[id];
-  if (!existsSync(PRICING)) throw new Error('.handoff/evidence/T8/pricing.md is missing: record the price before any spend');
+  const s = mode.letterings[id];
+  if (!s) throw new Error(`no lettering style ${id} in ${mode.name}`);
+  if (!existsSync(mode.pricing)) throw new Error(`${path.relative(ROOT, mode.pricing)} is missing: record the price before any spend`);
   const worst = worstCaseUsd(MODEL, s.size, QUALITY);
   const calls = readLedger();
   const purpose = `title lettering ${id} "${s.lines.join(' / ')}", ${MODEL}, ${s.size}, ${QUALITY}, transparent PNG`;
-  const file = path.join(LETTER_DIR, `${id}.png`);
+  const file = path.join(mode.letterDir, `${id}.png`);
   if (!o.reroll && (existsSync(file) || calls.some((c) => c.pre.purpose.startsWith(`title lettering ${id} `)))) {
     throw new Error(`lettering ${id} already has a ledger entry or a file; a re-roll is a second paid call (--reroll)`);
   }
-  const verdict = checkSpend(calls, worst);
+  const verdict = checkSpend(calls, worst, mode.caps);
   if (!verdict.ok) throw new Error(`refusing to spend: ${verdict.reason}`);
   log(`${id}: ${MODEL}, ${s.size}, ${QUALITY}, worst case US$${worst.toFixed(3)}, used so far US$${verdict.used.toFixed(3)} in ${calls.length} call(s)${o.dryRun ? ' [dry run, no call]' : ''}`);
   if (o.dryRun) return;
 
   await modelAvailable();
-  mkdirSync(EVIDENCE, { recursive: true });
-  mkdirSync(LETTER_DIR, { recursive: true });
+  mkdirSync(mode.evidence, { recursive: true });
+  mkdirSync(mode.letterDir, { recursive: true });
   const body = buildRequest(s);
   append({ ts: new Date().toISOString(), service: SERVICE, purpose, model: MODEL, size: s.size, quality: QUALITY, worstCaseUsd: worst } satisfies PreLine);
 
@@ -710,9 +904,9 @@ async function generate(id: LetterId, o: { dryRun: boolean; reroll: boolean }): 
   const raster = await readRaster(saved, 4);
   const clear = isTransparentCutout(raster);
   archivePrevious(id);
-  const target = clear.ok ? file : path.join(LETTER_DIR, `${id}.not-transparent.png`);
+  const target = clear.ok ? file : path.join(mode.letterDir, `${id}.not-transparent.png`);
   writeFileSync(target, saved);
-  writeFileSync(path.join(LETTER_DIR, `${id}.json`), `${JSON.stringify({
+  writeFileSync(path.join(mode.letterDir, `${id}.json`), `${JSON.stringify({
     id, requestId, model: MODEL, size: s.size, quality: QUALITY, prompt: s.prompt, usage, created, file: path.relative(ROOT, target), sha256: sha256(saved),
     width: raster.width, height: raster.height, transparentShare: clear.transparentShare, cornersClear: clear.cornersClear,
   }, null, 2)}\n`);
@@ -726,28 +920,76 @@ async function generate(id: LetterId, o: { dryRun: boolean; reroll: boolean }): 
 async function makeContact(cs: readonly Candidate[]): Promise<void> {
   const cols = 3, tw = 640, th = 360, strip = 34, rows = Math.ceil(cs.length / cols);
   const cell = th + strip;
-  const tiles = await Promise.all(cs.map((c, i) => sharp(path.join(OUT, c.file)).resize(tw, th, { kernel: 'lanczos3', fit: 'fill' }).toBuffer().then((input) => ({ input, left: (i % cols) * tw, top: Math.floor(i / cols) * cell }))));
+  const tiles = await Promise.all(cs.map((c, i) => sharp(path.join(mode.out, c.file)).resize(tw, th, { kernel: 'lanczos3', fit: 'fill' }).toBuffer().then((input) => ({ input, left: (i % cols) * tw, top: Math.floor(i / cols) * cell }))));
   const names = cs.map((c, i) => `<text x="${(i % cols) * tw + 14}" y="${Math.floor(i / cols) * cell + th + 24}" font-size="20" font-weight="700" fill="#f4f1ea">${c.id}</text>`).join('');
   const svg = `<svg width="${cols * tw}" height="${rows * cell}" xmlns="http://www.w3.org/2000/svg" font-family="Helvetica, Arial, sans-serif">${names}</svg>`;
   await sharp({ create: { width: cols * tw, height: rows * cell, channels: 3, background: '#0b1220' } })
-    .composite([...tiles, { input: Buffer.from(svg), left: 0, top: 0 }]).jpeg({ quality: 90 }).toFile(path.join(OUT, 'contact.jpg'));
+    .composite([...tiles, { input: Buffer.from(svg), left: 0, top: 0 }]).jpeg({ quality: 90 }).toFile(path.join(mode.out, 'contact.jpg'));
 }
 
-/** Every candidate at YouTube's smallest size, 168x94, in one row on a dark ground with its id under it. */
+/** Every candidate at the mode's small size (v1: YouTube's smallest, 168x94, in one row; v2: 320x180, four to a row) on a dark ground with its id under it. */
 async function makeSmall(cs: readonly Candidate[]): Promise<void> {
-  const tw = 168, th = 94, gutter = 12, strip = 22;
-  const width = cs.length * tw + (cs.length + 1) * gutter, height = th + 2 * gutter + strip;
-  const tiles = await Promise.all(cs.map((c, i) => sharp(path.join(OUT, c.file)).resize(tw, th, { kernel: 'lanczos3', fit: 'fill' }).toBuffer().then((input) => ({ input, left: gutter + i * (tw + gutter), top: gutter }))));
-  const names = cs.map((c, i) => `<text x="${gutter + i * (tw + gutter) + tw / 2}" y="${gutter + th + 16}" font-size="13" text-anchor="middle" fill="#cfd3da">${c.id}</text>`).join('');
+  const { width: tw, height: th } = mode.small, gutter = 12, strip = 22;
+  const cols = mode.small.cols ?? cs.length, rows = Math.ceil(cs.length / cols);
+  const width = cols * tw + (cols + 1) * gutter, height = rows * (th + strip) + (rows + 1) * gutter;
+  const at = (i: number) => ({ left: gutter + (i % cols) * (tw + gutter), top: gutter + Math.floor(i / cols) * (th + strip + gutter) });
+  const tiles = await Promise.all(cs.map((c, i) => sharp(path.join(mode.out, c.file)).resize(tw, th, { kernel: 'lanczos3', fit: 'fill' }).toBuffer().then((input) => ({ input, ...at(i) }))));
+  const names = cs.map((c, i) => `<text x="${at(i).left + tw / 2}" y="${at(i).top + th + 16}" font-size="13" text-anchor="middle" fill="#cfd3da">${c.id}</text>`).join('');
   const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg" font-family="Helvetica, Arial, sans-serif">${names}</svg>`;
   await sharp({ create: { width, height, channels: 3, background: '#202124' } })
-    .composite([...tiles, { input: Buffer.from(svg), left: 0, top: 0 }]).jpeg({ quality: 95 }).toFile(path.join(OUT, 'small.jpg'));
+    .composite([...tiles, { input: Buffer.from(svg), left: 0, top: 0 }]).jpeg({ quality: 95 }).toFile(path.join(mode.out, 'small.jpg'));
 }
 
 const order = (id: string) => (id.startsWith('T') ? 0 : 1) * 100 + Number(id.slice(1));
 
+// ---- v1's A5, carried into v2 unchanged ---------------------------------------------------------------------------------
+
+/** v1's approved candidate as a v2 candidate: the same file and the same hash, v1's own frame and proof, and where it came from. Refuses anything that is not that file. */
+export function carryCandidate(v1: Candidate, bytes: Buffer, expectedPrefix: string, file: string): Candidate {
+  const actual = sha256(bytes);
+  if (actual !== v1.sha256) throw new Error(`${file}: its SHA-256 ${actual} does not match v1's record (${v1.sha256})`);
+  if (!actual.startsWith(expectedPrefix)) throw new Error(`${file}: its SHA-256 ${actual} does not start with ${expectedPrefix}`);
+  return { ...v1, family: 'carried', carriedFrom: { file, sha256: actual, expectedPrefix } };
+}
+
+/** Copies v1's A5 (the file and its side-by-side) into the v2 folder byte for byte and writes its v2 record. v1's folder is only read. */
+function carryOver(): Candidate {
+  const c = mode.carry;
+  if (!c) throw new Error('this mode has nothing to carry over');
+  const record = JSON.parse(readFileSync(c.recordFile, 'utf8')) as Candidate;
+  const bytes = readFileSync(c.file);
+  const carried = carryCandidate(record, bytes, c.sha256Prefix, path.relative(ROOT, c.file));
+  mkdirSync(mode.out, { recursive: true });
+  copyFileSync(c.file, path.join(mode.out, `${c.id}.jpg`));
+  copyFileSync(c.sideFile, path.join(mode.out, `${c.id}.side.jpg`));
+  if (sha256File(path.join(mode.out, `${c.id}.jpg`)) !== carried.sha256) throw new Error(`${c.id}.jpg changed in the copy`);
+  writeRecord(carried);
+  log(`${c.id}: v1's approved thumbnail copied in unchanged, sha256 ${carried.sha256}`);
+  return carried;
+}
+
+/** v2's candidates.md: for each candidate its source frame, its layer and its sha256. */
+export function candidatesMarkdown(cs: readonly Candidate[]): string {
+  const frame = (c: Candidate) => `${c.frame.window} frame ${c.frame.frame} (session frame ${c.frame.sessionFrame}, run ${c.frame.run})`;
+  const layer = (c: Candidate): string => {
+    if (c.carriedFrom) return `carried unchanged from ${c.carriedFrom.file}${c.lettering ? `; its layer is v1's ${c.lettering.id} (${c.lettering.sha256})` : ''}`;
+    if (c.family === 'typography' && c.overlay) return `Inter typography "${c.overlay.spec.lines.map((l) => l.text).join(' ')}"${c.layer ? ` (${c.layer.file}, ${c.layer.sha256})` : ''}`;
+    if (c.lettering) return `lettering ${c.lettering.id} "${c.text}" (${c.lettering.file}, ${c.lettering.sha256})`;
+    return c.text;
+  };
+  const kind = (c: Candidate) => (c.family === 'carried' ? 'carried from v1' : c.family);
+  return [
+    '# V8 thumbnail candidates',
+    '',
+    '| id | kind | source frame | layer | jpg sha256 |',
+    '|---|---|---|---|---|',
+    ...cs.map((c) => `| ${c.id} | ${kind(c)} | ${frame(c)} | ${layer(c)} | ${c.sha256}${c.carriedFrom ? ` (= ${c.carriedFrom.sha256})` : ''} |`),
+    '',
+  ].join('\n');
+}
+
 async function packageUp(run: Run): Promise<void> {
-  const ids = [...TYPE_VERSIONS.map((v) => v.id), ...LETTER_VERSIONS.map((v) => v.id)];
+  const ids = [...mode.types.map((v) => v.id), ...mode.compositions.map((v) => v.id), ...(mode.carry ? [mode.carry.id] : [])];
   const cs = ids.map(readRecord).filter((c): c is Candidate => !!c).sort((a, b) => order(a.id) - order(b.id));
   if (!cs.length) throw new Error('no candidates built yet: run `type` and `compose` first');
   const problems: string[] = [];
@@ -755,55 +997,65 @@ async function packageUp(run: Run): Promise<void> {
     if (c.bytes >= 2 * 1024 * 1024) problems.push(`${c.id} is ${c.bytes} bytes, over 2 MB`);
     if (c.width !== W || c.height !== H) problems.push(`${c.id} is ${c.width}x${c.height}`);
     if (!c.proof.pass) problems.push(`${c.id}: the frame outside the layer changed`);
-    if (sha256File(path.join(OUT, c.file)) !== c.sha256) problems.push(`${c.id}.jpg changed after it was recorded`);
+    if (sha256File(path.join(mode.out, c.file)) !== c.sha256) problems.push(`${c.id}.jpg changed after it was recorded`);
+    if (mode.growPx > 0 && c.family !== 'carried' && c.proof.mask.growPx !== mode.growPx) problems.push(`${c.id}: its mask was not grown by ${mode.growPx} px`);
   }
+  const missing = ids.filter((id) => !cs.some((c) => c.id === id));
+  if (mode.name === 'v2' && missing.length) problems.push(`not built yet: ${missing.join(', ')}`);
   await makeContact(cs);
   await makeSmall(cs);
 
   const calls = readLedger();
   const used = calls.reduce((sum, c) => sum + (c.post ? (c.post.usedUsd ?? c.pre.worstCaseUsd) : c.pre.worstCaseUsd), 0);
+  if (mode.name === 'v2') {
+    if (calls.some((c) => !c.post)) problems.push('the spend ledger has a call with no recorded outcome');
+    if (used > mode.caps.totalUsd) problems.push(`spend US$${used.toFixed(4)} is over the US$${mode.caps.totalUsd} allocation`);
+  }
   const index = {
     generatedAt: new Date().toISOString(),
     run: { id: run.id, buildSha: run.manifest.buildSha, chrome: run.manifest.chrome, manifestSha256: run.manifestSha256 },
     size: { width: W, height: H },
     jpeg: { ...JPEG },
     palette: { ink: '#f4f1ea', navy: '#0b1220', accent: '#ffb347' },
-    notes: [
-      'Every frame is real capture from the run above: a 2560x1440 frame taken from the clip and scaled once to 1280x720 (frames/<window>-<frame>.png), never AI-generated or AI-edited.',
-      'AI made the title lettering only (L1..L3, transparent PNG, text prompt only). It is composited in code; proof.* compares each thumbnail with its source frame outside the layer\'s alpha mask.',
-    ],
-    spend: { service: SERVICE, model: MODEL, calls: calls.length, usedUsd: used, allocationUsd: CAPS.totalUsd, maxCalls: CAPS.maxCalls, ledger: path.relative(ROOT, LEDGER) },
+    notes: mode.notes,
+    spend: { service: SERVICE, model: MODEL, calls: calls.length, usedUsd: used, allocationUsd: mode.caps.totalUsd, maxCalls: mode.caps.maxCalls, ledger: path.relative(ROOT, mode.ledger) },
     files: { contact: 'contact.jpg', small: 'small.jpg' },
     candidates: cs,
     problems,
   };
-  writeFileSync(path.join(OUT, 'index.json'), `${JSON.stringify(index, null, 2)}\n`);
+  writeFileSync(path.join(mode.out, 'index.json'), `${JSON.stringify(index, null, 2)}\n`);
+  if (mode.name === 'v2') writeFileSync(path.join(mode.out, 'candidates.md'), candidatesMarkdown(cs));
 
-  mkdirSync(EVIDENCE, { recursive: true });
-  for (const f of ['index.json', 'contact.jpg', 'small.jpg', ...readdirSync(OUT).filter((f) => f.endsWith('.side.jpg'))]) copyFileSync(path.join(OUT, f), path.join(EVIDENCE, f));
-  log(`${cs.length} candidates (${cs.map((c) => c.id).join(', ')}); index.json, contact.jpg and small.jpg written; copied to ${path.relative(ROOT, EVIDENCE)}; spend US$${used.toFixed(4)} in ${calls.length} call(s)`);
+  mkdirSync(mode.evidence, { recursive: true });
+  const extras = mode.name === 'v2' ? ['candidates.md'] : [];
+  for (const f of ['index.json', 'contact.jpg', 'small.jpg', ...extras, ...readdirSync(mode.out).filter((f) => f.endsWith('.side.jpg'))]) copyFileSync(path.join(mode.out, f), path.join(mode.evidence, f));
+  log(`${cs.length} candidates (${cs.map((c) => c.id).join(', ')}); index.json, contact.jpg and small.jpg written; copied to ${path.relative(ROOT, mode.evidence)}; spend US$${used.toFixed(4)} in ${calls.length} call(s)`);
   if (problems.length) throw new Error(`problems:\n  ${problems.join('\n  ')}`);
 }
 
 // ---- command line ----------------------------------------------------------------------------------------------------
 
-const USAGE = 'usage: npm run trailer:thumb -- type [T1..] | letter L1 [L2 L3] [--dry-run] [--reroll] | compose [A1..] | package | all  [--run <run id>]';
+const USAGE = 'usage: npm run trailer:thumb -- type [T1..] | letter L1 [L2 L3] [--dry-run] [--reroll] | compose [A1..] | package | all  [--run <run id>]\n       v2: add --v2 (letter L4 L5 L6; carry copies v1\'s A5 in)';
 
-export function parseArgs(argv: string[]): { command: string; ids: string[]; dryRun: boolean; reroll: boolean; run: string } {
-  const [command, ...rest] = argv;
-  const out = { command: command ?? '', ids: [] as string[], dryRun: false, reroll: false, run: DEFAULT_RUN };
-  for (let i = 0; i < rest.length; i++) {
-    const a = rest[i];
+export function parseArgs(argv: string[]): { command: string; ids: string[]; dryRun: boolean; reroll: boolean; run: string; v2: boolean } {
+  const out = { command: '', ids: [] as string[], dryRun: false, reroll: false, run: '', v2: false };
+  let explicitRun: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
     if (a === '--dry-run') out.dryRun = true;
     else if (a === '--reroll') out.reroll = true;
-    else if (a === '--run') out.run = rest[++i] ?? '';
+    else if (a === '--v2') out.v2 = true;
+    else if (a === '--run') explicitRun = argv[++i] ?? '';
+    else if (!out.command && !a.startsWith('--')) out.command = a;
     else if (/^[TAL]\d+$/.test(a)) out.ids.push(a);
     else throw new Error(`unknown argument "${a}"\n${USAGE}`);
   }
-  if (!['type', 'letter', 'compose', 'package', 'all'].includes(out.command)) throw new Error(USAGE);
+  const m = out.v2 ? MODE_V2 : MODE_V1;
+  out.run = explicitRun ?? m.runId;
+  if (!['type', 'letter', 'compose', 'package', 'all', ...(m.carry ? ['carry'] : [])].includes(out.command)) throw new Error(USAGE);
   if (out.command === 'letter') {
-    if (!out.ids.length) throw new Error(`name the lettering styles (${Object.keys(LETTERING).join(', ')})\n${USAGE}`);
-    for (const id of out.ids) if (!(id in LETTERING)) throw new Error(`no lettering style ${id}\n${USAGE}`);
+    if (!out.ids.length) throw new Error(`name the lettering styles (${Object.keys(m.letterings).join(', ')})\n${USAGE}`);
+    for (const id of out.ids) if (!(id in m.letterings)) throw new Error(`no lettering style ${id}\n${USAGE}`);
   }
   return out;
 }
@@ -818,14 +1070,16 @@ const pick = <T extends { id: string }>(all: readonly T[], ids: string[]): T[] =
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  mkdirSync(OUT, { recursive: true });
+  mode = args.v2 ? MODE_V2 : MODE_V1;
+  mkdirSync(mode.out, { recursive: true });
   if (args.command === 'letter') {
     for (const id of args.ids as LetterId[]) await generate(id, args);
     return;
   }
   const run = loadRun(args.run);
-  if (args.command === 'type' || args.command === 'all') await buildType(run, pick(TYPE_VERSIONS, args.command === 'all' ? [] : args.ids));
-  if (args.command === 'compose' || args.command === 'all') await buildLettering(run, pick(LETTER_VERSIONS, args.command === 'all' ? [] : args.ids));
+  if (args.command === 'type' || args.command === 'all') await buildType(run, pick(mode.types, args.command === 'all' ? [] : args.ids));
+  if (args.command === 'compose' || args.command === 'all') await buildLettering(run, pick(mode.compositions, args.command === 'all' ? [] : args.ids));
+  if (args.command === 'carry' || (args.command === 'all' && mode.carry)) carryOver();
   if (args.command === 'package' || args.command === 'all') await packageUp(run);
 }
 

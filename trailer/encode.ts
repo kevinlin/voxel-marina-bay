@@ -84,8 +84,8 @@ export class FrameEncoder {
 }
 
 /** Rows of a 2 fps contact sheet for a clip of `seconds`, `cols` tiles wide. */
-export function contactSheetRows(seconds: number, cols: number): number {
-  return Math.max(1, Math.ceil(Math.ceil(seconds * 2) / cols));
+export function contactSheetRows(seconds: number, cols: number, fps = 2): number {
+  return Math.max(1, Math.ceil(Math.ceil(seconds * fps) / cols));
 }
 
 const run = (file: string, args: string[], maxBuffer = 1 << 28): Promise<Buffer> =>
@@ -96,13 +96,13 @@ const run = (file: string, args: string[], maxBuffer = 1 << 28): Promise<Buffer>
     });
   });
 
-/** Two frames a second of the clip as one JPEG. The tiles go through ffmpeg as RGB and sharp writes the JPEG, so the colours are right. */
-export async function contactSheet(clip: string, out: string, o: { seconds: number; cols?: number; tileWidth?: number; ffmpeg?: string }): Promise<void> {
+/** Two frames a second of the clip (`fps`, default 2) as one JPEG. The tiles go through ffmpeg as RGB and sharp writes the JPEG, so the colours are right. */
+export async function contactSheet(clip: string, out: string, o: { seconds: number; cols?: number; tileWidth?: number; fps?: number; ffmpeg?: string }): Promise<void> {
   const cols = o.cols ?? 6;
-  const rows = contactSheetRows(o.seconds, cols);
+  const rows = contactSheetRows(o.seconds, cols, o.fps ?? 2);
   const png = await run(o.ffmpeg ?? 'ffmpeg', [
     '-v', 'error', '-i', clip,
-    '-vf', `fps=2,scale=${o.tileWidth ?? 320}:-2,tile=${cols}x${rows}:padding=2:color=black`,
+    '-vf', `fps=${o.fps ?? 2},scale=${o.tileWidth ?? 320}:-2,tile=${cols}x${rows}:padding=2:color=black`,
     '-frames:v', '1', '-pix_fmt', 'rgb24', '-f', 'image2pipe', '-c:v', 'png', '-',
   ]);
   await sharp(png).jpeg({ quality: 85 }).toFile(out);

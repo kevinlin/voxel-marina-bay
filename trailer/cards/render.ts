@@ -10,6 +10,10 @@ export interface CardSize { width: number; height: number }
 
 export type CardJob =
   | { file: string; kind: 'text'; text: string }
+  /** A small place name at the title position (Inter 40 px, no scrim). */
+  | { file: string; kind: 'caption'; text: string }
+  /** A preview's stand-in for a window no run has: an opaque picture naming the window (`title`), what it will show (`sub`) and why it is there (`note`). */
+  | { file: string; kind: 'slate'; title: string; sub: string; note: string }
   | { file: string; kind: 'end' }
   /** The end card's backdrop: `frame`, an image file of real footage, scaled to fill under navy at 75%. */
   | { file: string; kind: 'end-bg'; frame: string }
@@ -33,7 +37,8 @@ export async function renderCards(dir: string, size: CardSize, jobs: readonly Ca
     for (const job of jobs) {
       const url = new URL(pathToFileURL(TEMPLATE).href);
       url.searchParams.set('kind', job.kind);
-      if (job.kind === 'text') url.searchParams.set('text', job.text);
+      if (job.kind === 'text' || job.kind === 'caption') url.searchParams.set('text', job.text);
+      if (job.kind === 'slate') { url.searchParams.set('text', job.title); url.searchParams.set('sub', job.sub); url.searchParams.set('note', job.note); }
       if (job.kind === 'end-bg') url.searchParams.set('bg', pathToFileURL(path.resolve(job.frame)).href);
       await page.goto(url.href);
       await page.evaluate(() => (window as unknown as { cardReady: Promise<boolean> }).cardReady);

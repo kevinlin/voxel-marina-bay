@@ -72,6 +72,104 @@ export async function solveCeiling(measureAt: (ceilingDb: number) => Promise<Mea
 
 const round = (x: number): number => Number(x.toFixed(2));
 
+// ---- the encoded file closes the loop ------------------------------------------------------------------------------
+//
+// The limiter and loudnorm work on PCM, and the AAC encode then adds a little overshoot of its own: a signal that is
+// pinned at the limiter's ceiling comes back from AAC up to 1 dB higher, in a few frames (score A under the v2 blocking cut:
+// PCM -1.8 dBTP, AAC -0.8 dBTP; the preview measured +0.2 dB). How much depends on the audio, so no fixed headroom is right.
+// The file we deliver is the AAC, so the mix measures that, and while its true peak is over the ceiling it lowers the
+// limiter's ceiling by the excess (the headroom, above) and does it all again, a few times at most.
+
+/** What the encoded file must meet, and how the loop gets there. */
+export interface EncodedGoal {
+  lufs: number;
+  lufsTolerance: number;
+  /** The encoded file's true peak must be at or under this, dBTP. */
+  truePeakCeilingDb: number;
+  /** When a try is over the ceiling, the next one lowers the peak to here: the nominal target, a margin under the ceiling. */
+  aimDb: number;
+  /** The headroom the first try uses (what the mix used before it measured the AAC). */
+  startHeadroomDb: number;
+  /** At most this many tries. */
+  maxTries: number;
+}
+
+export const ENCODE_MAX_TRIES = 4;
+
+/** What one try measured on the encoded file. */
+export interface EncodedMeasure { lufs: number; truePeakDb: number }
+
+export interface EncodeTry<T extends EncodedMeasure> {
+  n: number;
+  /** Peak room left under loudnorm's true-peak target for this try, dB. */
+  headroomDb: number;
+  outcome: T;
+  lufsOk: boolean;
+  peakOk: boolean;
+  /** How far the encoded peak is over the ceiling (negative: under it), dB. */
+  overCeilingDb: number;
+  /** The headroom the next try uses, or null when this was the last. */
+  nextHeadroomDb: number | null;
+}
+
+export interface EncodeLoopResult<T extends EncodedMeasure> {
+  pass: boolean;
+  tries: EncodeTry<T>[];
+  /** The last try, whose files are the ones left on disk. */
+  final: EncodeTry<T>;
+  /** Why it stopped without meeting the targets; null when it passed. */
+  reason: string | null;
+}
+
+const describeTry = (t: EncodeTry<EncodedMeasure>): string => `try ${t.n} (headroom ${round(t.headroomDb)} dB): ${t.outcome.lufs} LUFS / ${t.outcome.truePeakDb} dBTP`;
+
+/**
+ * Runs `attempt(headroomDb, n)` (limit, normalise, encode, measure the encoded file) until the encoded file is within
+ * `lufsTolerance` of the target loudness and at or under the true-peak ceiling. A try that already meets both ends the loop,
+ * so a mix that passed before is made exactly as before. A try over the ceiling lowers the next try's limiter ceiling by the
+ * excess over `aimDb`, by raising the headroom by that much. Loudness that is out of tolerance with the peak in spec is not
+ * something the headroom can move, and stops the loop. It never makes more than `maxTries` tries; a failure keeps every
+ * try, and says so.
+ */
+export async function closeEncodeLoop<T extends EncodedMeasure>(
+  attempt: (headroomDb: number, n: number) => Promise<T>,
+  goal: EncodedGoal,
+  onTry?: (t: EncodeTry<T>) => void,
+): Promise<EncodeLoopResult<T>> {
+  if (!(goal.maxTries >= 1)) throw new Error(`the encode loop needs at least one try (maxTries is ${goal.maxTries})`);
+  const tries: EncodeTry<T>[] = [];
+  const summary = () => tries.map(describeTry).join('; ');
+  let headroom = goal.startHeadroomDb;
+  for (let n = 1; n <= goal.maxTries; n++) {
+    let outcome: T;
+    try {
+      outcome = await attempt(headroom, n);
+    } catch (e) {
+      if (n === 1) throw e;
+      throw new Error(`try ${n} (headroom ${round(headroom)} dB) could not be made: ${e instanceof Error ? e.message : String(e)}. Earlier: ${summary()}`);
+    }
+    const lufsOk = Math.abs(outcome.lufs - goal.lufs) <= goal.lufsTolerance;
+    const peakOk = outcome.truePeakDb <= goal.truePeakCeilingDb;
+    const overCeilingDb = outcome.truePeakDb - goal.truePeakCeilingDb;
+    const t: EncodeTry<T> = { n, headroomDb: round(headroom), outcome, lufsOk, peakOk, overCeilingDb: round(overCeilingDb), nextHeadroomDb: null };
+    tries.push(t);
+    const done = (reason: string | null): EncodeLoopResult<T> => { onTry?.(t); return { pass: reason === null, tries, final: t, reason }; };
+    if (lufsOk && peakOk) return done(null);
+    if (peakOk) {
+      return done(`the encoded file's loudness is ${outcome.lufs} LUFS, outside ${goal.lufs} ±${goal.lufsTolerance}, with its peak in spec (${outcome.truePeakDb} dBTP); the limiter headroom cannot move it. ${summary()}`);
+    }
+    const lower = outcome.truePeakDb - goal.aimDb;
+    if (!Number.isFinite(lower)) return done(`the encoded file's true peak is ${outcome.truePeakDb} dBTP, which the loop cannot lower by. ${summary()}`);
+    if (n === goal.maxTries) {
+      return done(`the encoded file is still ${round(overCeilingDb)} dB over the ${goal.truePeakCeilingDb} dBTP ceiling after ${goal.maxTries} tries (${summary()}); the AAC overshoot is not settling, so the limiter ceiling was not lowered further`);
+    }
+    headroom = round(headroom + lower);
+    t.nextHeadroomDb = headroom;
+    onTry?.(t);
+  }
+  throw new Error('unreachable: the loop returns on its last try');
+}
+
 /**
  * loudnorm's LRA target for the linear pass. ffmpeg falls back to dynamic mode when the input's loudness range exceeds the
  * target, and a trailer (near silence next to tower collapses) runs 11-14 LU, so the target sits above what was measured.

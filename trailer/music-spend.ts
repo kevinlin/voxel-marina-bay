@@ -7,7 +7,10 @@
 import { TOTAL_MS } from './music-plan';
 
 export const SERVICE = 'elevenlabs-music';
-export const CAPS = { totalUsd: 12, perCallUsd: 4, maxGenerations: 6 } as const;
+export interface Caps { totalUsd: number; perCallUsd: number; maxGenerations: number }
+export const CAPS: Caps = { totalUsd: 12, perCallUsd: 4, maxGenerations: 6 };
+/** Trailer v2's score row (handoff V6): US$5 in all and at most 6 generations; v1's per-call worst-case rule stays. */
+export const V2_CAPS: Caps = { totalUsd: 5, perCallUsd: CAPS.perCallUsd, maxGenerations: 6 };
 export const CREDITS_PER_MINUTE = 900;
 export const SAFETY_FACTOR = 2;
 
@@ -92,7 +95,7 @@ export function parseLedger(text: string): Call[] {
 export type SpendVerdict = { ok: true; used: number; unresolved: number } | { ok: false; reason: string; used: number; unresolved: number };
 
 /** May one more call with this worst case go out? Refuses on any call with no outcome: that is a stop-and-report case. */
-export function checkSpend(calls: readonly Call[], newWorstUsd: number, caps: typeof CAPS = CAPS): SpendVerdict {
+export function checkSpend(calls: readonly Call[], newWorstUsd: number, caps: Caps = CAPS): SpendVerdict {
   const used = calls.reduce((sum, c) => (c.post ? sum + (c.post.usedUsd ?? c.pre.worstCaseUsd) : sum), 0);
   const open = calls.filter((c) => !c.post);
   const unresolved = open.reduce((sum, c) => sum + c.pre.worstCaseUsd, 0);

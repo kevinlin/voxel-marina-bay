@@ -217,3 +217,16 @@ export function inCentralView(pose: CameraPose, point: Vec3, opts: ViewOptions =
   const right = cross(pose.forward, pose.up);
   return Math.abs(dot(d, right) / (depth * tanH)) <= fraction && Math.abs(dot(d, pose.up) / (depth * tanV)) <= fraction;
 }
+
+/**
+ * Where `point` lands across the view of `pose`: x from -1 (left edge) to 1 (right edge), y from -1 (bottom) to 1 (top),
+ * so a point inside the central 80% has both within 0.8. Undefined when the point is not in front of the lens.
+ */
+export function screenOf(pose: CameraPose, point: Vec3, opts: ViewOptions = {}): { x: number; y: number } | undefined {
+  const tanV = Math.tan((((opts.vfovDeg ?? FOV_DEG) * Math.PI) / 180) / 2);
+  const tanH = tanV * (opts.aspect ?? ASPECT);
+  const d = sub(point, pose.eye);
+  const depth = dot(d, pose.forward);
+  if (!(depth > NEAR)) return undefined;
+  return { x: dot(d, cross(pose.forward, pose.up)) / (depth * tanH), y: dot(d, pose.up) / (depth * tanV) };
+}

@@ -48,6 +48,8 @@ beforeAll(async () => {
     { file: 'bill-%d.png', kind: 'bill', texts: ['S$0', 'S$6,520,503,460'] },
     { file: 'end-bg.png', kind: 'end-bg', frame: path.join(dir, 'frame.png') },
     { file: 'end.png', kind: 'end' },
+    { file: 'caption.png', kind: 'caption', text: 'NS Square' },
+    { file: 'slate.png', kind: 'slate', title: 'N1', sub: 'NS Square arc', note: 'Slate: no footage for this window yet. 6.0 s.' },
   ]);
 }, 90_000);
 
@@ -139,6 +141,58 @@ describe('the scrim behind the lower-left cards', () => {
     expect(full).toBeGreaterThan(135); expect(full).toBeLessThan(160); // 45% navy over white
     expect(fadingOut).toBeGreaterThan(full + 60); // t = 1.97 s: almost gone
     expect(after).toBeGreaterThanOrEqual(253); // past the card
+  });
+});
+
+describe('the place captions', () => {
+  const lower = { min: 240 * SCALE, max: 300 * SCALE };
+
+  it('sit at the title position (120 px from the left, 260 px above the bottom) in 40 px type', async () => {
+    const box = inkBox(await read(path.join(dir, 'caption.png')));
+    expect(box.left).toBeGreaterThanOrEqual(120 * SCALE);
+    expect(box.left).toBeLessThanOrEqual(120 * SCALE + 8);
+    expect(box.bottomMargin).toBeGreaterThanOrEqual(lower.min);
+    expect(box.bottomMargin).toBeLessThanOrEqual(lower.max);
+    // "NS Square" in Inter at 40 px: cap height about 29 px plus the descender of the q, about 38 px in all
+    expect(box.bottom - box.top).toBeGreaterThan(28 * SCALE);
+    expect(box.bottom - box.top).toBeLessThan(44 * SCALE);
+    expect(box.right - box.left).toBeLessThan(260 * SCALE); // nine characters at 40 px, nothing like a 96 px title
+  });
+
+  it('are ink #f4f1ea with the cards\' soft shadow and no scrim', async () => {
+    const card = await read(path.join(dir, 'caption.png'));
+    const box = inkBox(card);
+    let solid = 0, shadow = 0;
+    for (let y = box.top - 12; y <= box.bottom + 12; y++) {
+      for (let x = box.left - 12; x <= box.right + 12; x++) {
+        const [r, g, b, a] = px(card, x, y);
+        if (a >= 250) { solid++; expect(Math.abs(r - 0xf4) + Math.abs(g - 0xf1) + Math.abs(b - 0xea)).toBeLessThan(40); }
+        else if (a > 8) shadow++;
+      }
+    }
+    expect(solid).toBeGreaterThan(50);
+    expect(shadow).toBeGreaterThan(solid / 2); // the soft shadow round the glyphs
+    expect(px(card, 3, H - 4)[3]).toBe(0); // no scrim in the corner
+    expect(px(card, box.left - 60, (box.top + box.bottom) / 2)[3]).toBe(0);
+  });
+
+  it('are set in the template as 40 px semibold Inter', async () => {
+    const html = await readFile(path.resolve(__dirname, '../../trailer/cards/card.html'), 'utf8');
+    expect(html).toMatch(/\.caption\s*\{[^}]*font-size:\s*calc\(40 \* var\(--px\)\)/);
+    expect(html).toMatch(/body\s*\{[^}]*font-weight:\s*600/);
+  });
+});
+
+describe('the slate', () => {
+  it('is an opaque full picture with the window\'s name on it, so it cannot pass for footage', async () => {
+    const slate = await read(path.join(dir, 'slate.png'));
+    expect([slate.width, slate.height]).toEqual([W, H]);
+    expect(px(slate, 3, 3)[3]).toBe(255);
+    expect(px(slate, W - 4, H - 4)[3]).toBe(255);
+    let light = 0;
+    for (let i = 0; i < slate.data.length; i += 4) if (slate.data[i] > 200 && slate.data[i + 1] > 200) light++;
+    expect(light).toBeGreaterThan(500); // there is lettering
+    expect(px(slate, 3, 3).slice(0, 3).every((c) => c < 80)).toBe(true); // on a dark ground
   });
 });
 

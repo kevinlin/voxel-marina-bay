@@ -1,9 +1,9 @@
-// The edit plan: which frames of which clips fill the 78 s, from what a capture run recorded. Pure; trailer/edit.ts reads
-// the run into `WindowInfo`s and writes the plan out as edit.json.
-import { formatBill } from './bill';
+// The edit plan: which frames of which clips fill the film (v1's 78 s or v2's 95 s), from what capture runs recorded. Pure;
+// trailer/edit.ts reads the runs into `WindowInfo`s and writes the plan out as edit.json.
+import { formatBill, sumBill, type BillPart } from './bill';
 import {
-  S7F_IDS, WIPE_FRAMES, cardTimings, checkS7fRange, defaultS7fRange, placeCuts, segmentsFor, wipeRanges,
-  type Beats, type CardTiming, type PlacedCut, type PlacedSegment, type S7fId, type SourceRange,
+  S7F_IDS, V1_CUT, WIPE_FRAMES, checkS7fRange, defaultS7fRange, placeCuts, segmentsFor, wipeRanges,
+  type Beats, type CardTiming, type CutList, type PlacedCut, type PlacedSegment, type S7fId, type SourceRange,
 } from './cuts';
 
 /** What the edit needs to know about one captured window. */
@@ -19,8 +19,17 @@ export interface WindowInfo {
   /** Clip path, relative to the repository root. */
   clip: string;
   clipSha256: string;
-  /** Frames in the clip file (`windowFrames / stride`). */
+  /** Frames in the clip file (`windowFrames / clipStride`). */
   clipFrames: number;
+  /** Window frames per clip frame: 1 for a full-quality clip, 2 for a preview's. */
+  clipStride: number;
+  /** The clip's picture size in pixels. */
+  size: { width: number; height: number };
+  /** The capture run this window came from: its id, and the SHA-256 of its manifest.json. */
+  run: string;
+  runManifestSha256: string;
+  /** SHA-256 of the window's stats.json. */
+  statsSha256: string;
   /** Window frame of the first blast hit listed in stats.json's checks. */
   firstBlastRel?: number;
   /** `stats().bill` on the window's last frame. */
@@ -54,15 +63,19 @@ export interface PlannedSegment extends PlacedSegment {
 
 export interface EditPlan {
   stride: number;
-  /** Frames in the output at the output fps: 4680 at 60, 2340 at 30. */
+  /** Frames in the output at the output fps: 4680 at 60, 2340 at 30 for the 78 s cut. */
   totalOutFrames: number;
+  cutList: CutList['name'];
   segments: PlannedSegment[];
   cuts: PlacedCut[];
-  /** Cuts that could not move to a beat. */
+  /** Cuts that could not move to a beat, and cuts that took a second-best target because the best was out (and why). */
   log: string[];
   cards: CardTiming[];
-  s7f: Record<S7fId, { range: SourceRange; basis: string }>;
+  /** v1's three S7f ranges; v2 has none. */
+  s7f: Partial<Record<S7fId, { range: SourceRange; basis: string }>>;
   bill: { value: number; text: string };
+  /** Each window's bill that went into the sum, with where it was read; a preview may have parts that are `missing`. */
+  billParts: BillPart[];
 }
 
 export interface PlanInput {
@@ -70,10 +83,16 @@ export interface PlanInput {
   stride: number;
   beats?: Beats;
   s7fOverrides?: S7fOverrides;
+  /** Which film: `V1_CUT` (the default) or `V2_CUT`. */
+  cutList?: CutList;
+  /** Previews only: a window no run has becomes a slate and a bill part that cannot be read is left out. */
+  allowMissing?: boolean;
 }
 
 export function planEdit(input: PlanInput): EditPlan {
   const { windows, stride } = input;
+  const list = input.cutList ?? V1_CUT;
+  const allowMissing = input.allowMissing ?? false;
   const win = (id: string): WindowInfo => {
     const w = windows.get(id);
     if (!w) throw new Error(`the capture run has no window ${id}`);
@@ -83,8 +102,9 @@ export function planEdit(input: PlanInput): EditPlan {
   const cuts: Record<string, number> = {};
   for (const [id, w] of windows) cuts[id] = w.cutFrames;
 
-  const s7f = {} as EditPlan['s7f'];
+  const s7f: EditPlan['s7f'] = {};
   for (const id of S7F_IDS) {
+    if (!list.order.includes(id)) continue;
     const w = win(id);
     const override = input.s7fOverrides?.[id] ?? null;
     if (override) {
@@ -96,48 +116,61 @@ export function planEdit(input: PlanInput): EditPlan {
     }
   }
 
-  const ranges = Object.fromEntries(S7F_IDS.map((id) => [id, s7f[id].range])) as Record<S7fId, SourceRange>;
-  const placement = placeCuts(segmentsFor(cuts, ranges), { beats: input.beats, stride });
+  const ranges = Object.fromEntries(Object.entries(s7f).map(([id, v]) => [id, v.range])) as Record<S7fId, SourceRange>;
+  const placement = placeCuts(segmentsFor(cuts, ranges, list, { slates: allowMissing }), { beats: input.beats, stride, snap: list.snap });
 
   const segments = placement.segments.map((seg): PlannedSegment => {
-    if (seg.kind === 'editorial' || !seg.source) return { ...seg };
+    if (seg.kind !== 'window' || !seg.source) return { ...seg };
     const w = win(seg.id);
+    if (w.clipStride > stride || stride % w.clipStride) throw new Error(`${seg.id}'s clip has stride ${w.clipStride}, the output has stride ${stride}: a clip cannot be coarser than the output`);
     if (seg.source.first < 0 || seg.source.end > w.windowFrames) throw new Error(`${seg.id}'s source ${seg.source.first}..${seg.source.end} is outside its window (0..${w.windowFrames})`);
     if (seg.source.first % stride || seg.source.end % stride) throw new Error(`${seg.id}'s source ${seg.source.first}..${seg.source.end} is not on the stride (${stride})`);
-    const clipFrames = { first: seg.source.first / stride, end: seg.source.end / stride };
+    const clipFrames = { first: seg.source.first / w.clipStride, end: seg.source.end / w.clipStride };
     if (clipFrames.end > w.clipFrames) throw new Error(`${seg.id}'s clip has ${w.clipFrames} frames; the cut needs up to ${clipFrames.end}`);
     return { ...seg, window: w, clipFrames };
   });
 
   const s9 = segments.find((s) => s.id === 'S9')!;
   const s4 = win('S4');
+  win('S9'); win('S8'); // the wipe, the freeze under the bill and the end card's backdrop come from real windows even in a preview
   const wipe = wipeRanges(s4.cutFrames, s9.source!);
   s9.wipe = {
-    before: { window: s4, source: wipe.before, clipFrames: { first: wipe.before.first / stride, end: wipe.before.end / stride } },
+    before: { window: s4, source: wipe.before, clipFrames: { first: wipe.before.first / s4.clipStride, end: wipe.before.end / s4.clipStride } },
     after: wipe.after,
   };
   if (wipe.before.end > s4.windowFrames) throw new Error(`S4's window has no ${WIPE_FRAMES} tail-handle frames for the wipe`);
 
   const s10 = segments.find((s) => s.id === 'S10')!;
   const last = s9.source!.end - 1;
-  s10.freeze = { window: s9.window!, frame: last, clipFrame: s9.source!.end / stride - 1 };
+  s10.freeze = { window: s9.window!, frame: last, clipFrame: s9.source!.end / s9.window!.clipStride - 1 };
 
   const s8 = segments.find((s) => s.id === 'S8')!;
   const s11 = segments.find((s) => s.id === 'S11')!;
   const frame = backdropFrame(s8.source!, stride);
-  s11.background = { window: s8.window!, frame, clipFrame: frame / stride };
+  s11.background = { window: s8.window!, frame, clipFrame: frame / s8.window!.clipStride };
 
-  const bill = win('S9').bill;
-  if (typeof bill !== 'number' || !Number.isFinite(bill)) throw new Error("S9's stats.json has no usable bill (statsLastFrame.bill)");
+  const parts = list.billParts.map((spec): BillPart => {
+    const w = windows.get(spec.window);
+    if (!w) return { session: spec.session, window: spec.window, missing: `no run has window ${spec.window}` };
+    const read = {
+      session: spec.session, window: spec.window, run: w.run, runManifestSha256: w.runManifestSha256, statsSha256: w.statsSha256,
+      sessionFrame: w.start + w.windowFrames - 1,
+    };
+    if (typeof w.bill !== 'number' || !Number.isFinite(w.bill)) return { ...read, missing: "stats.json has no usable bill (statsLastFrame.bill)" };
+    return { ...read, value: w.bill };
+  });
+  const bill = sumBill(parts, allowMissing);
 
   return {
     stride,
     totalOutFrames: placement.segments[placement.segments.length - 1].outEnd / stride,
+    cutList: list.name,
     segments,
     cuts: placement.cuts,
     log: placement.log,
-    cards: cardTimings(placement.segments),
+    cards: list.cards(placement.segments),
     s7f,
-    bill: { value: bill, text: formatBill(bill) },
+    bill: { value: bill.value, text: formatBill(bill.value) },
+    billParts: bill.parts,
   };
 }

@@ -1,5 +1,96 @@
 # YouTube upload script: Voxel Marina Bay trailer
 
+Two trailers. **v2** (95 s, three areas) is the one to upload now; its section comes first. **v1** (78 s) is live at https://youtu.be/LbH_JtbsNlU; its full script follows v2's and still holds for every field v2 doesn't change.
+
+# v2: Marina Bay Sands, NS Square and the CBD
+
+YouTube can't swap the file of a published video, so v2 is a new upload. Go through v1's screens below in the same order and use v2's values where this section gives one.
+
+## Before you start (v2)
+
+| File | Path | SHA-256 |
+|---|---|---|
+| Video | `trailer/build/v2-final/trailer.mp4` (2560×1440, 60 fps, 95 s, 684 MB) | `062fb0df5597432811c6139dc062e230f2eb3514bbe6e7073020802fb5d06931` |
+| Thumbnail | `trailer/build/thumbs-v2/A14.jpg` (1280×720, 872 KB) | `e3dd6020f0ab7e7eefe4216990b07de0950fb8db18737d1113adda3ed49be289` |
+
+```bash
+shasum -a 256 trailer/build/v2-final/trailer.mp4 trailer/build/thumbs-v2/A14.jpg
+```
+
+## Title (v2)
+
+```text
+Voxel Marina Bay: fly Singapore's CBD, then bring it down
+```
+
+56 characters. Alternatives:
+
+- `Topple a tower across Central Boulevard | Voxel Marina Bay` (58)
+- `Marina Bay Sands, NS Square, the CBD: break all three | Voxel Marina Bay` (73)
+
+## Description (v2)
+
+Paste as it is. The timestamps make the chapters.
+
+```text
+Fly over Marina Bay, NS Square and the CBD, then take them apart. Voxel Marina Bay is a free browser game where Singapore's bay front is built from blocks, and a tower you cut in the right place comes down across the street.
+
+Play free in your browser: https://voxel-marina-bay.vercel.app
+
+What's in it
+- Fly mode: press F and fly anywhere, even low down the street canyons of Shenton Way.
+- Six tools: rockets, cutting charges, satchels, air strikes, a cannon you can hold down, and meteors.
+- Marina Bay Sands, NS Square, the ArtScience Museum, the Helix Bridge, Gardens by the Bay, 41 hand-built towers along the bay front, and IR2, the second Marina Bay Sands resort as it is planned for 2031. The rest of the city comes from OpenStreetMap.
+- A damage bill that adds up everything you break.
+
+Controls: WASD to move, F to fly, 1 to 6 to pick a tool, click to use it, G to set off your charges, R to rebuild the bay.
+
+Chapters
+00:00 Fly anywhere
+00:32 Everything breaks
+00:52 NS Square
+01:02 Max mayhem in the CBD
+
+How this video was made: every shot is gameplay from the real game, recorded one frame at a time at full quality, with scripted camera paths. In the game itself, the frame rate depends on your computer. The music was generated with ElevenLabs Music.
+
+Fan-made. Not affiliated with Marina Bay Sands.
+Map data © OpenStreetMap contributors: https://www.openstreetmap.org/copyright
+```
+
+The chapters follow the final edit (`edit.json`): 32, 20, 10 and 33 s long, the first at 00:00. The NS Square and CBD chapters start 0.15 s before their cuts so each stays at least 10 s.
+
+## Fields that differ from v1
+
+| Field | v2 value |
+|---|---|
+| Thumbnail | `trailer/build/thumbs-v2/A14.jpg`. The frame is real capture (MBFC Tower 3 falling, run `2026-12-06T06-49-54-845Z`); only the "VOXEL MARINA BAY" lettering was AI-generated. |
+| Altered content | **Yes**, for the same reason as v1: the score is AI-generated music. |
+| Tags | The line below (164 characters). |
+| Recording date | 2026-12-06 |
+| End screen | Optional, as v1. The last 5 s (1:30–1:35) are the end card. |
+| Copyright claim evidence | ElevenLabs terms in `.handoff/evidence/V6/terms.md`, request ids in `.handoff/evidence/V6/spend.jsonl` (score A: `MnyEk4SwJ3Xy5k7S3YI9`). |
+
+Every other field takes v1's value.
+
+```text
+voxel, voxel game, browser game, destruction game, demolition, physics sandbox, Marina Bay, Marina Bay Sands, NS Square, Singapore CBD, Shenton Way, three.js, WebGL
+```
+
+## Visibility (v2), then v1
+
+1. Save v2 as **Unlisted** and wait for the 1440p60 version, as v1's step 4 says.
+2. Watch it once there, then switch v2 to **Public**.
+3. Then unlist v1: Studio → Content → the v1 video → Visibility → **Unlisted** → Save. Its link keeps working for anyone who has it.
+4. Pin the play-link comment on v2, as for v1.
+5. Send me v2's URL: the README still links v1 and should link v2.
+
+## Licence notes (v2)
+
+- **Music.** Score A was made on 2026-12-06 on the ElevenLabs Starter plan, under the same terms as v1's (`.handoff/evidence/V6/terms.md`). The plan's cancellation is pending for 2026-12-24; music made before then keeps the terms it was made under.
+- **Map data.** The OpenStreetMap credit and link are in the description and on the end card.
+
+# v1: the first trailer (published 2026-12-06)
+
 Follow this top to bottom in YouTube Studio. It goes screen by screen in the order Studio shows them (Details, Video elements, Checks, Visibility) and gives a value for every field. Field names follow YouTube's help page "Upload YouTube videos" (https://support.google.com/youtube/answer/57407, read 2026-12-06); Studio may word a few of them slightly differently.
 
 ## Before you start

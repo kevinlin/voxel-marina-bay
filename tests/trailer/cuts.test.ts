@@ -5,6 +5,8 @@ import {
   SHOT_ORDER,
   SNAP_FRAMES,
   TOTAL_FRAMES,
+  V1_CUT,
+  V1_SNAP,
   WIPE_FRAMES,
   cardTimings,
   checkS7fRange,
@@ -13,6 +15,7 @@ import {
   placeCuts,
   segmentsFor,
   wipeRanges,
+  type Beats,
   type CutSegment,
 } from '../../trailer/cuts';
 import { HANDLE, cutFrames, windowFrames } from '../../trailer/timeline';
@@ -245,5 +248,113 @@ describe('cards', () => {
     expect(cards[3].from).toBe(s7a.outFirst);
     expect(cards[0]).toMatchObject({ from: 60, to: 216 }); // fixed
     expect(FADE_FRAMES).toBe(12);
+  });
+});
+
+/**
+ * v1's placement as it was before cut lists carried snap settings (V1e): the nearest beat within `range` frames, a hit on a
+ * tie, then the earlier one; refused by a handle, or a segment left empty, it stays. Kept here verbatim to prove v1 did not move.
+ */
+function legacyPlace(segs: readonly CutSegment[], beats: Beats, stride: number, range = SNAP_FRAMES): { at: number[]; log: string[] } {
+  const stamp = (frames: number): string => {
+    const s = frames / 60;
+    return `${Math.floor(s / 60)}:${(s % 60).toFixed(3).padStart(6, '0')}`;
+  };
+  const nominal: number[] = [0];
+  for (const s of segs) nominal.push(nominal[nominal.length - 1] + s.frames);
+  const at = [...nominal];
+  const log: string[] = [];
+  const head = (s: CutSegment) => (s.source ? s.source.first : Infinity);
+  const tail = (s: CutSegment) => (s.source ? (s.windowFrames ?? Infinity) - s.source.end : Infinity);
+  const toFrame = (sec: number) => Math.round((sec * 60) / stride) * stride;
+  const hitFrames = new Set(beats.hits.map(toFrame));
+  const beatFrames = [...new Set(beats.beats.map(toFrame))].sort((a, b) => a - b);
+  for (let i = 1; i < segs.length; i++) {
+    const b = nominal[i];
+    const name = `cut ${segs[i - 1].id}|${segs[i].id} at ${stamp(b)} (frame ${b})`;
+    let best: number | undefined;
+    for (const c of beatFrames) {
+      const d = Math.abs(c - b);
+      if (d > range) continue;
+      if (best === undefined) { best = c; continue; }
+      const bd = Math.abs(best - b);
+      if (d < bd || (d === bd && hitFrames.has(c) && !hitFrames.has(best))) best = c;
+    }
+    if (best === undefined) { log.push(`${name} stays: no beat within ${range} frames`); continue; }
+    const sh = best - b;
+    if (sh === 0) continue;
+    if (sh > 0 && tail(segs[i - 1]) < sh) { log.push(`${name} stays: ${segs[i - 1].id}'s tail handle has ${tail(segs[i - 1])} frames, the beat ${sh} frames later needs ${sh}`); continue; }
+    if (sh < 0 && head(segs[i]) < -sh) { log.push(`${name} stays: ${segs[i].id}'s head handle has ${head(segs[i])} frames, the beat ${-sh} frames earlier needs ${-sh}`); continue; }
+    if (best - at[i - 1] < stride || nominal[i + 1] - best < stride) { log.push(`${name} stays: moving it ${sh} frames would leave ${segs[i - 1].id} or ${segs[i].id} empty`); continue; }
+    at[i] = best;
+  }
+  return { at, log };
+}
+
+describe("v1's placement is unchanged by the cut list's snap settings", () => {
+  const rng = (seed: number) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  it('is ±6 frames, hits only break ties, and a cut that cannot reach its beat stays', () => {
+    expect(SNAP_FRAMES).toBe(6);
+    expect(V1_CUT.snap).toEqual({ range: 6, hitRange: 0, fallback: false });
+    expect(V1_SNAP).toBe(V1_CUT.snap);
+  });
+
+  it('places the real shot list exactly as before, on beats of every kind (500 random beat maps, both strides, default or v1 settings)', () => {
+    const rand = rng(20261206);
+    for (let trial = 0; trial < 500; trial++) {
+      const stride = trial % 2 ? 2 : 1;
+      const segs = segments();
+      const nominal = [0];
+      for (const s of segs) nominal.push(nominal[nominal.length - 1] + s.frames);
+      // some beats a few frames off the cuts (up to 9, so some are out of range), plus beats and hits anywhere
+      const near = nominal.slice(1, -1).flatMap((f) => (rand() < 0.8 ? [(f + Math.round((rand() - 0.5) * 18)) / 60, ...(rand() < 0.3 ? [(f + Math.round((rand() - 0.5) * 18)) / 60] : [])] : []));
+      const anywhere = Array.from({ length: 60 }, () => rand() * 78);
+      const hits = [...near.filter(() => rand() < 0.3), ...anywhere.filter(() => rand() < 0.1)];
+      const beats = { beats: [...near, ...anywhere, ...hits], hits };
+      const want = legacyPlace(segs, beats, stride);
+      for (const opts of [{ beats, stride }, { beats, stride, snap: V1_CUT.snap }]) {
+        const got = placeCuts(segs, opts);
+        expect(got.cuts.map((c) => c.at), `trial ${trial}`).toEqual(want.at.slice(1, -1));
+        expect(got.log, `trial ${trial}`).toEqual(want.log);
+        expect(got.segments.map((s) => [s.outFirst, s.outEnd]), `trial ${trial}`).toEqual(segs.map((_, i) => [want.at[i], want.at[i + 1]]));
+      }
+    }
+  });
+
+  it('refuses as before when the handles are tight (random head and tail room, so the refusal branches run too)', () => {
+    const rand = rng(77);
+    let refusals = 0;
+    for (let trial = 0; trial < 300; trial++) {
+      const stride = trial % 2 ? 2 : 1;
+      const segs = segments().map((s): CutSegment => {
+        if (!s.source) return s;
+        const first = Math.floor(rand() * 5) * 2; // 0..8 frames of head room, 0..10 of tail room
+        return { ...s, source: { first, end: first + s.frames }, windowFrames: first + s.frames + Math.floor(rand() * 6) * 2 };
+      });
+      const nominal = [0];
+      for (const s of segs) nominal.push(nominal[nominal.length - 1] + s.frames);
+      const beats = { beats: nominal.slice(1, -1).map((f) => (f + (Math.floor(rand() * 7) - 3) * 2) / 60), hits: [] };
+      const want = legacyPlace(segs, beats, stride);
+      const got = placeCuts(segs, { beats, stride, snap: V1_CUT.snap });
+      expect(got.cuts.map((c) => c.at), `trial ${trial}`).toEqual(want.at.slice(1, -1));
+      expect(got.log, `trial ${trial}`).toEqual(want.log);
+      refusals += want.log.filter((l) => /handle/.test(l)).length;
+    }
+    expect(refusals).toBeGreaterThan(100); // the branch under test was reached
+  });
+
+  it("keeps v1's refusals as they were: a nearest beat the handle cannot cover leaves the cut where it is, even with another beat in range", () => {
+    const short = [win('A', 120), win('B', 120)];
+    short[0] = { ...short[0], windowFrames: 120 + HANDLE + 2 }; // two tail frames after A's cut
+    const r = placeCuts(short, { beats: { beats: [(120 + 4) / 60, (120 - 5) / 60], hits: [] }, snap: V1_CUT.snap });
+    expect(r.cuts[0].shift).toBe(0); // no fallback to the beat 5 frames earlier
+    expect(r.log).toHaveLength(1);
+    expect(r.log[0]).toMatch(/stays: A's tail handle has 2 frames, the beat 4 frames later needs 4$/);
   });
 });

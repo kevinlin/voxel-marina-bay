@@ -78,7 +78,8 @@ export interface WindowSidecar {
 /** A stretch of a window that the cut plays: window frames `first` .. `end - 1`, starting at output frame `outFirst`. */
 export interface UsedRange { segment: string; windowId: string; first: number; end: number; outFirst: number }
 
-export interface SoundSource { window: string; rel: number; session: number }
+/** `run` is set when the sound was mapped per capture run (`mapSoundsByRun`). */
+export interface SoundSource { window: string; rel: number; session: number; run?: string }
 
 export interface PlacedSound {
   name: string;
@@ -187,7 +188,34 @@ export function mapSounds(ranges: readonly UsedRange[], windows: ReadonlyMap<str
       dropped.push({ name: s.name, reason, source: { window: v.id, rel: s.rel, session: s.session } });
     }
   }
-  placed.sort((a, b) => a.time - b.time || a.name.localeCompare(b.name) || a.source.rel - b.source.rel);
+  placed.sort(byTime);
+  return { placed, dropped };
+}
+
+const byTime = (a: PlacedSound, b: PlacedSound): number => a.time - b.time || a.name.localeCompare(b.name) || a.source.rel - b.source.rel;
+
+/** A used range and the capture run the footage it plays is in. */
+export type RunRange = UsedRange & { run: string };
+
+/**
+ * `mapSounds` for an edit that takes windows from several capture runs. Each range is mapped against the sidecars of its own
+ * run only: a run's sounds.json and camera.json describe that run's session, and session frames of two runs have nothing to
+ * do with each other, so a carried `collapse_rumble` or `steel_groan` never crosses from one run into another's window, even
+ * when both have a session with the same letter. A range that names a run with no sidecars is an error. Every placed or
+ * dropped sound names its run in `source.run`.
+ */
+export function mapSoundsByRun(ranges: readonly RunRange[], runs: ReadonlyMap<string, ReadonlyMap<string, WindowSidecar>>, opts: MapOptions): { placed: PlacedSound[]; dropped: DroppedSound[] } {
+  for (const r of ranges) {
+    if (!runs.has(r.run)) throw new Error(`range ${r.segment} names run ${r.run}, which has no sidecars`);
+  }
+  const placed: PlacedSound[] = [];
+  const dropped: DroppedSound[] = [];
+  for (const [run, windows] of runs) {
+    const mapped = mapSounds(ranges.filter((r) => r.run === run), windows, opts);
+    for (const p of mapped.placed) placed.push({ ...p, source: { ...p.source, run } });
+    for (const d of mapped.dropped) dropped.push({ ...d, source: { ...d.source, run } });
+  }
+  placed.sort(byTime);
   return { placed, dropped };
 }
 
@@ -203,7 +231,7 @@ export function applyVoiceCap(voices: readonly PlacedSound[], cap: number = VOIC
   const kept: PlacedSound[] = [];
   const dropped: DroppedSound[] = [];
   let active: PlacedSound[] = [];
-  const drop = (v: PlacedSound, reason: string) => dropped.push({ name: v.name, reason, source: { window: v.source.window, rel: v.source.rel, session: v.source.session } });
+  const drop = (v: PlacedSound, reason: string) => dropped.push({ name: v.name, reason, source: { window: v.source.window, rel: v.source.rel, session: v.source.session, ...(v.source.run !== undefined ? { run: v.source.run } : {}) } });
   for (const { v } of order) {
     active = active.filter((a) => (a.stopAt ?? a.time + a.duration) > v.time);
     if (active.length >= cap) {
@@ -288,18 +316,21 @@ export function encodeWav(left: Float32Array, right: Float32Array, rate: number 
 
 export interface Region { from: number; to: number }
 
+/** The shots the wind plays under: v1's two flights and S7c; v2 has no S7c, so only the flights. */
+export const WIND_UNDER: Readonly<Record<'v1' | 'v2', readonly string[]>> = { v1: ['S1', 'S2', 'S7c'], v2: ['S1', 'S2'] };
+
 /**
- * Where the beds play, in seconds, from the placed segments: the bay ambience from the start to S4, the wind under S1 and
- * S2 (one stretch) and under S7c.
+ * Where the beds play, in seconds, from the placed segments: the bay ambience from the start to S4, the wind under the
+ * shots `WIND_UNDER` lists for the film (S1 and S2 join into one stretch). A film without one of them is an error.
  */
-export function bedRegions(segs: readonly { id: string; outFirst: number; outEnd: number }[]): { ambience: Region[]; wind: Region[] } {
+export function bedRegions(segs: readonly { id: string; outFirst: number; outEnd: number }[], film: 'v1' | 'v2' = 'v1'): { ambience: Region[]; wind: Region[] } {
   const seg = (id: string) => {
     const s = segs.find((x) => x.id === id);
     if (!s) throw new Error(`no segment ${id}`);
     return s;
   };
   const wind: Region[] = [];
-  for (const id of ['S1', 'S2', 'S7c']) {
+  for (const id of WIND_UNDER[film]) {
     const s = seg(id);
     const r = { from: s.outFirst / FPS, to: s.outEnd / FPS };
     const last = wind[wind.length - 1];
@@ -397,48 +428,101 @@ export function parseLoudnorm(text: string): LoudnormMeasure {
 
 /** Length of the windows before and after an impact that the duck check compares. */
 export const DUCK_WINDOW = 0.5;
-/** How long before an impact (the window plus time for the release to fade) and after it no other big impact may sound. */
+/**
+ * How long before an impact no other big impact may sound for it to qualify: the 0.5 s window plus time for the
+ * compressor's 0.6 s release to fade, so the music is back at full level when the window starts.
+ */
 export const DUCK_QUIET_BEFORE = 1.25;
-export const DUCK_QUIET_AFTER = 0.5;
 /** The duck check needs at least this many impacts that qualify. */
 export const DUCK_MIN_IMPACTS = 2;
 
-export type DuckSkipKind = 'start' | 'end' | 'before' | 'after';
+/**
+ * Why an impact is left out of the duck check: too near the start or end of the film, inside a cluster (another big impact
+ * just before it), or, found only once the music is measured, a baseline that is already ducked (`readDuck`).
+ */
+export type DuckSkipKind = 'start' | 'end' | 'before' | 'baseline';
 export interface DuckSkip { sound: PlacedSound; kind: DuckSkipKind; reason: string }
 export interface DuckCandidates { qualifying: PlacedSound[]; skipped: DuckSkip[] }
 
+const bigImpacts = (placed: readonly PlacedSound[]): PlacedSound[] =>
+  placed.filter((p) => BIG_IMPACTS.includes(p.name)).sort((a, b) => a.time - b.time || a.name.localeCompare(b.name));
+
 /**
  * Sorts every big impact the cut plays into those the duck check can use and those it cannot, with the reason. One
- * qualifies when it stands alone (no other big impact in the 1.25 s before it or the 0.5 s after) and has room for a 0.5 s
- * window on each side inside the film. Both lists are in film order.
+ * qualifies when it opens a cluster, that is when no other big impact sounds in the 1.25 s before it, whatever follows it,
+ * and has room for a 0.5 s window on each side inside the film. A barrage is one cluster for as long as its hits come less
+ * than 1.25 s apart, so only its first hit qualifies. Of two impacts at the same instant the first by name opens the
+ * cluster and the other counts as inside it, so one event is never counted twice. Both lists are in film order.
  */
 export function duckCandidates(placed: readonly PlacedSound[], filmSeconds = 78): DuckCandidates {
-  const big = placed.filter((p) => BIG_IMPACTS.includes(p.name)).sort((a, b) => a.time - b.time || a.name.localeCompare(b.name));
+  const big = bigImpacts(placed);
   const qualifying: PlacedSound[] = [];
   const skipped: DuckSkip[] = [];
-  for (const p of big) {
+  big.forEach((p, i) => {
     const skip = (kind: DuckSkipKind, reason: string) => skipped.push({ sound: p, kind, reason });
     if (p.time < DUCK_WINDOW) {
       skip('start', `${p.time.toFixed(2)} s into the film: no room for a ${DUCK_WINDOW} s window before it`);
-      continue;
+      return;
     }
     if (p.time + DUCK_WINDOW > filmSeconds) {
       skip('end', `${(filmSeconds - p.time).toFixed(2)} s from the end of the film: no room for a ${DUCK_WINDOW} s window after it`);
-      continue;
+      return;
     }
-    const others = big.filter((o) => o !== p);
-    const before = others.filter((o) => o.time >= p.time - DUCK_QUIET_BEFORE && o.time < p.time).sort((a, b) => b.time - a.time)[0];
-    const after = others.filter((o) => o.time >= p.time && o.time <= p.time + DUCK_QUIET_AFTER).sort((a, b) => a.time - b.time)[0];
-    if (before && (!after || p.time - before.time <= after.time - p.time)) {
-      skip('before', `${before.name} ${(p.time - before.time).toFixed(2)} s before it (needs ${DUCK_QUIET_BEFORE} s clear)`);
-    } else if (after) {
-      const gap = after.time - p.time;
-      skip('after', gap === 0 ? `${after.name} at the same instant` : `${after.name} ${gap.toFixed(2)} s after it (needs ${DUCK_QUIET_AFTER} s clear)`);
-    } else {
+    // `big` is in film order, then by name, so the one before it in the list is the nearest earlier impact (or the same instant, earlier by name)
+    const before = big[i - 1];
+    if (!before || before.time < p.time - DUCK_QUIET_BEFORE) {
       qualifying.push(p);
+      return;
     }
-  }
+    const gap = p.time - before.time;
+    skip('before', gap === 0 ? `${before.name} at the same instant` : `${before.name} ${gap.toFixed(2)} s before it, inside the cluster it opens (needs ${DUCK_QUIET_BEFORE} s clear before)`);
+  });
   return { qualifying, skipped };
+}
+
+/** How many other big impacts sound in the `DUCK_WINDOW` that the duck check measures after `p` (they deepen the duck it sees). */
+export function impactsInAfterWindow(placed: readonly PlacedSound[], p: PlacedSound): number {
+  return bigImpacts(placed).filter((o) => o !== p && o.time >= p.time && o.time <= p.time + DUCK_WINDOW).length;
+}
+
+/** The least a duck must take off the music, beyond what the un-ducked bed does by itself. */
+export const DUCK_MIN_LU = 0.5;
+/**
+ * An impact can only be judged against a clean baseline: the music must be at most this many LU below its un-ducked level
+ * over the 0.5 s before the impact. The 1.25 s without another big impact is not enough, because other loud effects
+ * (rubble, a cannon's tail) hold the compressor down too, and an impact that starts on an already ducked bed adds little.
+ */
+export const DUCK_BASELINE_MAX_LU = 1;
+
+/** Integrated loudness (LUFS) of the 0.5 s windows around an impact, on the ducked music and on the un-ducked control. */
+export interface DuckMeasure { before: number; after: number; controlBefore: number; controlAfter: number }
+export interface DuckReading {
+  /** How far below its un-ducked level the music already was in the window before the impact. */
+  baselineReductionLu: number;
+  baselineClean: boolean;
+  dropLu: number;
+  controlDropLu: number;
+  dropBeyondControlLu: number;
+  ducked: boolean;
+}
+
+/**
+ * What the four measurements say about one impact. It ducked when the music is quieter after it than before it and the drop
+ * beyond the control's own drop is at least `DUCK_MIN_LU`. The reading is only a fair test of the impact when the baseline
+ * is clean; a window with no sound (-Infinity LUFS) is never clean.
+ */
+export function readDuck(m: DuckMeasure): DuckReading {
+  const baselineReductionLu = m.controlBefore - m.before;
+  const dropLu = m.before - m.after;
+  const controlDropLu = m.controlBefore - m.controlAfter;
+  return {
+    baselineReductionLu,
+    baselineClean: Number.isFinite(baselineReductionLu) && baselineReductionLu <= DUCK_BASELINE_MAX_LU + 1e-9,
+    dropLu,
+    controlDropLu,
+    dropBeyondControlLu: dropLu - controlDropLu,
+    ducked: m.after < m.before && dropLu - controlDropLu >= DUCK_MIN_LU,
+  };
 }
 
 /**
