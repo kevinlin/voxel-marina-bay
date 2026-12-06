@@ -2,7 +2,7 @@
 
 A browser game where you blow up a voxel model of Marina Bay, Singapore. Put cutting charges on the legs of Marina Bay Sands and watch the towers lean, fall and take the SkyPark down with them. Falling debris can knock over whatever it lands on.
 
-Watch the trailer: https://youtu.be/LbH_JtbsNlU
+Watch the trailer: https://youtu.be/UZ_OXL4huKk
 
 Fan-made. Not affiliated with Marina Bay Sands. Map data © OpenStreetMap contributors.
 
