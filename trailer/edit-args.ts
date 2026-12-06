@@ -47,6 +47,5 @@ export function parseEditArgs(argv: string[]): EditOptions {
   const dup = resolved.find((r, i) => resolved.indexOf(r) !== i);
   if (dup) throw new Error(`--run ${path.relative('.', dup) || dup} is given twice`);
   if (o.allowMissing && !o.preview) throw new Error('--allow-missing is for a preview: a final edit refuses missing windows and bill parts');
-  if (o.cut === 'v2' && (o.score || o.beats)) throw new Error('--score and --beats are for the v1 cut: v2 has no 95 s score yet');
   return o as EditOptions;
 }

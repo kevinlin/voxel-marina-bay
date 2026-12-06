@@ -22,7 +22,7 @@ import { buildVideoArgs } from './graph';
 import { durationOf, ffmpeg, ffprobeJson, hms, ratio } from './media';
 import { planEdit, type S7fOverrides, type WindowInfo } from './plan';
 import { claimWindows } from './runs';
-import { checkScoreLength } from './score';
+import { SCORE_FADE_SECONDS, checkScoreLength, scoreRules } from './score';
 import { windowsC } from './shots-c';
 import { windowsN } from './shots-n';
 
@@ -225,10 +225,11 @@ async function main(): Promise<void> {
   let scoreInfo: unknown = null;
   if (opts.score) {
     const seconds = await durationOf(opts.score);
-    const verdict = checkScoreLength(seconds);
+    const verdict = checkScoreLength(seconds, list);
     if (!verdict.ok) throw new Error(verdict.reason);
-    scoreInfo = { file: path.relative(ROOT, path.resolve(opts.score)), sha256: await sha256(opts.score), seconds, trimmedTo78WithFade: verdict.trim };
-    log(`score ${seconds.toFixed(2)} s: ${verdict.trim ? 'will be trimmed to 78 s with a 1.5 s fade-out' : 'fits as it is'}`);
+    const { filmSeconds } = scoreRules(list);
+    scoreInfo = { file: path.relative(ROOT, path.resolve(opts.score)), sha256: await sha256(opts.score), seconds, filmSeconds, trimmedWithFade: verdict.trim };
+    log(`score ${seconds.toFixed(2)} s: ${verdict.trim ? `will be trimmed to ${filmSeconds} s with a ${SCORE_FADE_SECONDS} s fade-out` : 'fits as it is'}`);
   }
 
   const plan = planEdit({ windows, stride: out.stride, beats, s7fOverrides: S7F_RANGES, cutList: list, allowMissing: opts.allowMissing });

@@ -1,24 +1,30 @@
 // The trailer mix (docs/specs/design_marketing-trailer.md, "Audio").
 //
-//   npx tsx trailer/mix.ts --edit <edit.json> (--score <audio> | --fixture) --out <new dir>
+//   npx tsx trailer/mix.ts --edit <edit.json> (--score <audio> | --fixture) [--allow-sparse-duck] --out <new dir>
 //
 // Plays the game's own sounds where the capture logged them (the logic is in trailer/sfx.ts), lays the beds under them,
 // puts the music under that and ducks it under big impacts, normalises to -14 LUFS / -1.5 dBTP in two passes, encodes AAC
 // and muxes it onto the edit's video. Writes mix.json (every sound placed or dropped), loudness.json (measured on the
 // encoded file's AAC) and duck-check.json.
+//
+// The edit is v1's 78 s or v2's 95 s (edit.json's `cut`; the score is held to that film's length, see trailer/score.ts), made
+// from one capture run or several: each segment's sounds come from the sounds.json of the run its footage is in, and every
+// run's manifest hash is checked against the one the edit recorded.
 import { execFile } from 'node:child_process';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { V1_CUT, V2_CUT, type CutList } from './cuts';
 import { sha256 } from './encode';
 import { LIMITER, limiterFilter, lraTarget, solveCeiling } from './limiter';
 import { durationOf, ffmpeg, hms } from './media';
-import { checkScoreLength, FILM_SECONDS, SCORE_FADE_SECONDS } from './score';
+import { checkScoreLength, scoreRules, SCORE_FADE_SECONDS } from './score';
 import {
-  RATE, VOICE_CAP, applyVoiceCap, bedRegions, encodeWav, mapSounds, mixSfx, parseEbur128, parseLoudnorm, renderBed,
+  RATE, VOICE_CAP, applyVoiceCap, bedRegions, encodeWav, mapSoundsByRun, mixSfx, parseEbur128, parseLoudnorm, renderBed,
   DUCK_MIN_IMPACTS, DUCK_QUIET_AFTER, DUCK_QUIET_BEFORE, DUCK_WINDOW, duckCandidates, duckVerdict, type DuckSkipKind,
-  type CameraSample, type DroppedSound, type PlacedSound, type SoundLog, type UsedRange, type WindowSidecar, type Ebur128, type LoudnormMeasure,
+  type CameraSample, type DroppedSound, type PlacedSound, type RunRange, type SoundLog, type WindowSidecar, type Ebur128, type LoudnormMeasure,
 } from './sfx';
+import { FPS } from './timeline';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const AUDIO_DIR = path.join(ROOT, 'public', 'audio');
@@ -41,10 +47,10 @@ export const DUCK_MIN_LU = 0.5;
 
 // ---- command line ------------------------------------------------------------------------------------------------
 
-interface Options { edit: string; out: string; score?: string; fixture: boolean }
+export interface Options { edit: string; out: string; score?: string; fixture: boolean; allowSparseDuck: boolean }
 
 export function parseArgs(argv: string[]): Options {
-  const o: Partial<Options> = { fixture: false };
+  const o: Partial<Options> = { fixture: false, allowSparseDuck: false };
   for (let i = 0; i < argv.length; i++) {
     const [flag, inline] = argv[i].split('=');
     const value = () => inline ?? argv[++i];
@@ -53,7 +59,8 @@ export function parseArgs(argv: string[]): Options {
       case '--out': o.out = value(); break;
       case '--score': o.score = value(); break;
       case '--fixture': o.fixture = true; break;
-      default: throw new Error(`unknown argument "${argv[i]}"\nusage: npx tsx trailer/mix.ts --edit <edit.json> (--score <audio> | --fixture) --out <new dir>`);
+      case '--allow-sparse-duck': o.allowSparseDuck = true; break;
+      default: throw new Error(`unknown argument "${argv[i]}"\nusage: npx tsx trailer/mix.ts --edit <edit.json> (--score <audio> | --fixture) [--allow-sparse-duck] --out <new dir>`);
     }
   }
   if (!o.edit || !o.out) throw new Error('--edit <edit.json> and --out <new dir> are required');
@@ -68,14 +75,24 @@ const readJson = async <T>(file: string): Promise<T> => JSON.parse(await readFil
 // ---- inputs ------------------------------------------------------------------------------------------------------
 
 interface Range { first: number; end: number }
-interface EditSegment {
+/** A capture run as edit.json names it. */
+export interface EditRun { id: string; dir: string; manifestSha256: string }
+export interface EditSegment {
   id: string; kind: string; window: string | null; freeze?: boolean;
+  /** The run the window's footage is in and that run's manifest hash. An edit made before runs were listed has neither. */
+  run?: string | null; runManifestSha256?: string | null;
   sourceFrames: Range | null; cutFrames: Range;
-  wipe?: { beforeWindow: string; beforeSourceFrames: Range };
+  wipe?: { beforeWindow: string; beforeSourceFrames: Range; beforeRun?: string | null; beforeRunManifestSha256?: string | null };
 }
-interface EditJson {
+/**
+ * edit.json in the three shapes there are: v1's (`run` only, no per-segment run), a single-run v2 edit (`run` and `runs`),
+ * and a multi-run one (`run: null`, `runs` lists every run). `cut` is absent in v1's.
+ */
+export interface EditJson {
   mode: string;
-  run: { id: string; dir: string; manifestSha256: string };
+  cut?: string;
+  run?: EditRun | null;
+  runs?: EditRun[];
   output: { video: string; fps: number; stride: number; seconds: number };
   score: { sha256: string } | null;
   segments: EditSegment[];
@@ -83,33 +100,104 @@ interface EditJson {
 interface ManifestFile { clips: { id: string; file: string }[] }
 interface StatsFile { session: string; start: number; stride: number }
 
-/** The ranges of the capture the cut plays, in film order: each window's source range, and S4's tail under S9's wipe. S10's freeze has no sound. */
-export function usedRanges(segments: readonly EditSegment[]): UsedRange[] {
-  const ranges: UsedRange[] = [];
+/**
+ * How many big impacts that stand alone the duck check needs. A final edit needs `DUCK_MIN_IMPACTS`. A preview, which may
+ * have slates where windows are not shot yet and so few impacts, may ask for one with `--allow-sparse-duck`; every
+ * qualifying impact must still duck. A final edit that asks is refused.
+ */
+export function duckMinimum(mode: string, allowSparse: boolean): number {
+  if (!allowSparse) return DUCK_MIN_IMPACTS;
+  if (mode !== 'preview') throw new Error(`--allow-sparse-duck is for a preview edit; this edit's mode is "${mode}", and a final needs ${DUCK_MIN_IMPACTS} qualifying impacts`);
+  return 1;
+}
+
+/** The cut list the edit was made with (edit.json's `cut`; v1's edits have none), which sets the film's length. */
+export function cutListOf(edit: Pick<EditJson, 'cut'>): CutList {
+  const name = edit.cut ?? 'v1';
+  if (name === 'v1') return V1_CUT;
+  if (name === 'v2') return V2_CUT;
+  throw new Error(`the edit's cut is "${name}", which this mix does not know (v1 or v2)`);
+}
+
+/** The runs an edit was made from, in the order it lists them. A run listed twice, or an edit that names none, is refused. */
+export function editRuns(edit: Pick<EditJson, 'run' | 'runs'>): EditRun[] {
+  const runs = edit.runs?.length ? edit.runs : edit.run ? [edit.run] : [];
+  if (!runs.length) throw new Error('the edit names no capture run (edit.json has neither "runs" nor "run")');
+  const seen = new Set<string>();
+  for (const r of runs) {
+    if (seen.has(r.id)) throw new Error(`the edit lists run ${r.id} twice`);
+    seen.add(r.id);
+  }
+  const only = edit.run;
+  if (only && !runs.some((r) => r.id === only.id && r.manifestSha256 === only.manifestSha256)) {
+    throw new Error(`the edit's "run" (${only.id}) is not among its "runs"`);
+  }
+  return runs.map((r) => ({ id: r.id, dir: r.dir, manifestSha256: r.manifestSha256 }));
+}
+
+/**
+ * The run some footage is in. A segment (or a wipe's before side) names its run and the run's manifest hash; the name must
+ * be one of the edit's runs and the hash that run's. An edit from before runs were listed names none and has one run.
+ */
+export function runOfSegment(what: string, run: string | null | undefined, manifestSha256: string | null | undefined, runs: readonly EditRun[]): string {
+  if (run == null) {
+    if (runs.length === 1) return runs[0].id;
+    throw new Error(`${what} names no run, and the edit has ${runs.length}`);
+  }
+  const found = runs.find((r) => r.id === run);
+  if (!found) throw new Error(`${what} is from run ${run}, which is not one of the edit's runs (${runs.map((r) => r.id).join(', ')})`);
+  if (manifestSha256 != null && manifestSha256 !== found.manifestSha256) {
+    throw new Error(`${what} says run ${run}'s manifest is ${manifestSha256}, the edit's run list says ${found.manifestSha256}`);
+  }
+  return found.id;
+}
+
+/**
+ * The ranges of the capture the cut plays, in film order, each with the run its footage is in: each window's source range,
+ * and S4's tail under S9's wipe. S10's freeze, slates and cards have no sound.
+ */
+export function usedRanges(segments: readonly EditSegment[], runs: readonly EditRun[]): RunRange[] {
+  const ranges: RunRange[] = [];
   for (const s of segments) {
     if (s.kind === 'window' && s.window && s.sourceFrames && !s.freeze) {
-      ranges.push({ segment: s.id, windowId: s.window, first: s.sourceFrames.first, end: s.sourceFrames.end, outFirst: s.cutFrames.first });
+      ranges.push({ segment: s.id, windowId: s.window, run: runOfSegment(`segment ${s.id}`, s.run, s.runManifestSha256, runs), first: s.sourceFrames.first, end: s.sourceFrames.end, outFirst: s.cutFrames.first });
     }
     if (s.wipe) {
-      ranges.push({ segment: `${s.id} wipe (${s.wipe.beforeWindow} tail)`, windowId: s.wipe.beforeWindow, first: s.wipe.beforeSourceFrames.first, end: s.wipe.beforeSourceFrames.end, outFirst: s.cutFrames.first });
+      const what = `segment ${s.id}'s wipe (${s.wipe.beforeWindow} tail)`;
+      ranges.push({ segment: `${s.id} wipe (${s.wipe.beforeWindow} tail)`, windowId: s.wipe.beforeWindow, run: runOfSegment(what, s.wipe.beforeRun, s.wipe.beforeRunManifestSha256, runs), first: s.wipe.beforeSourceFrames.first, end: s.wipe.beforeSourceFrames.end, outFirst: s.cutFrames.first });
     }
   }
   return ranges;
 }
 
-async function loadSidecars(runDir: string): Promise<Map<string, WindowSidecar>> {
+/**
+ * Checks every run's manifest against the hash the edit recorded (a run changed since the edit was made is refused, whichever
+ * run it is) and reads each run's own windows' sidecars, keyed by run. `root` is what the runs' `dir`s are relative to.
+ */
+export async function loadEditSidecars(runs: readonly EditRun[], root: string = ROOT): Promise<Map<string, Map<string, WindowSidecar>>> {
+  const dirs = runs.map((r) => path.resolve(root, r.dir));
+  const actual = await Promise.all(dirs.map((d) => sha256(path.join(d, 'manifest.json'))));
+  runs.forEach((run, i) => {
+    if (actual[i] !== run.manifestSha256) throw new Error(`the capture run ${run.id}'s manifest changed since the edit was made (${actual[i]} vs ${run.manifestSha256})`);
+  });
+  const loaded = new Map<string, Map<string, WindowSidecar>>();
+  for (const [i, run] of runs.entries()) loaded.set(run.id, await loadSidecars(dirs[i]));
+  return loaded;
+}
+
+export async function loadSidecars(runDir: string): Promise<Map<string, WindowSidecar>> {
   const manifest = await readJson<ManifestFile>(path.join(runDir, 'manifest.json'));
-  const windows = new Map<string, WindowSidecar>();
-  await Promise.all(manifest.clips.map(async (c) => {
+  // read in parallel, kept in the manifest's order (the order mix.json lists dropped sounds in must not depend on which read finished first)
+  const read = await Promise.all(manifest.clips.map(async (c): Promise<[string, WindowSidecar]> => {
     const dir = path.join(runDir, path.dirname(c.file));
     const [stats, sounds, camera] = await Promise.all([
       readJson<StatsFile>(path.join(dir, 'stats.json')),
       readJson<{ sounds: SoundLog[] }>(path.join(dir, 'sounds.json')),
       readJson<{ frames: CameraSample[] }>(path.join(dir, 'camera.json')),
     ]);
-    windows.set(c.id, { id: c.id, session: stats.session, start: stats.start, stride: stats.stride, sounds: sounds.sounds, camera: camera.frames });
+    return [c.id, { id: c.id, session: stats.session, start: stats.start, stride: stats.stride, sounds: sounds.sounds, camera: camera.frames }];
   }));
-  return windows;
+  return new Map(read);
 }
 
 /** A sound file decoded by ffmpeg to 48 kHz float. */
@@ -139,7 +227,7 @@ const deinterleave = (x: Float32Array): { left: Float32Array; right: Float32Arra
  * An audible synthetic bed: pink noise (a different take per ear) under an A-minor pad. It is steady on purpose: a bed that
  * swells would look like a duck, or hide one, in the duck check. Unmeasured gain; the caller sets the level.
  */
-export function fixtureArgs(out: string, seconds: number = FILM_SECONDS): string[] {
+export function fixtureArgs(out: string, seconds: number = scoreRules().filmSeconds): string[] {
   const d = String(seconds);
   const sine = (f: number) => ['-f', 'lavfi', '-i', `sine=frequency=${f}:sample_rate=${RATE}:duration=${d}`];
   return [
@@ -177,29 +265,31 @@ async function main(): Promise<void> {
 
   const edit = await readJson<EditJson>(editFile);
   const video = path.resolve(path.dirname(editFile), edit.output.video);
-  const runDir = path.resolve(ROOT, edit.run.dir);
-  const manifestSha = await sha256(path.join(runDir, 'manifest.json'));
-  if (manifestSha !== edit.run.manifestSha256) throw new Error(`the capture run's manifest changed since the edit was made (${manifestSha} vs ${edit.run.manifestSha256})`);
+  const list = cutListOf(edit);
+  const duckMin = duckMinimum(edit.mode, opts.allowSparseDuck);
+  const { filmSeconds } = scoreRules(list);
   const total = edit.output.seconds;
-  if (total !== FILM_SECONDS) throw new Error(`the edit is ${total} s, not ${FILM_SECONDS}`);
+  if (total !== filmSeconds) throw new Error(`the edit is ${total} s, not ${filmSeconds} s (the ${list.name} cut)`);
+  const runs = editRuns(edit);
+  const ranges = usedRanges(edit.segments, runs); // every segment's run is resolved and checked before anything is read or written
 
   // music input first, so a score of the wrong length stops everything before any work is done
   let scoreInfo: { file: string; sha256: string; seconds: number; trimmed: boolean } | null = null;
   if (opts.score) {
     const seconds = await durationOf(opts.score);
-    const verdict = checkScoreLength(seconds);
+    const verdict = checkScoreLength(seconds, list);
     if (!verdict.ok) throw new Error(verdict.reason);
     const hash = await sha256(opts.score);
     if (edit.score && edit.score.sha256 !== hash) throw new Error('--score is not the file the edit was made with');
     scoreInfo = { file: path.relative(ROOT, path.resolve(opts.score)), sha256: hash, seconds, trimmed: verdict.trim };
-    log(`score ${seconds.toFixed(2)} s${verdict.trim ? `: trimmed to ${FILM_SECONDS} s with a ${SCORE_FADE_SECONDS} s fade-out` : ''}`);
+    log(`score ${seconds.toFixed(2)} s${verdict.trim ? `: trimmed to ${filmSeconds} s with a ${SCORE_FADE_SECONDS} s fade-out` : ''}`);
   }
 
-  // sounds
-  const windows = await loadSidecars(runDir);
-  const ranges = usedRanges(edit.segments);
+  // sounds: each run's manifest is checked, and each segment's sounds come from the sidecars of its own run
+  const byRun = await loadEditSidecars(runs);
+  log(`${runs.length} capture run${runs.length === 1 ? '' : 's'}: ${runs.map((r) => `${r.id} (${byRun.get(r.id)!.size} windows)`).join(', ')}`);
   const names = new Set<string>();
-  for (const w of windows.values()) for (const s of w.sounds) names.add(s.name);
+  for (const windows of byRun.values()) for (const w of windows.values()) for (const s of w.sounds) names.add(s.name);
   const decoded = new Map<string, Float32Array>();
   const missing: string[] = [];
   await Promise.all([...names].map(async (n) => {
@@ -208,7 +298,7 @@ async function main(): Promise<void> {
   const durations = new Map([...decoded].map(([n, b]) => [n, b.length / RATE]));
   log(`${decoded.size} sound files decoded once${missing.length ? `; no file for ${missing.join(', ')}` : ''}`);
 
-  const mapped = mapSounds(ranges, windows, { durations });
+  const mapped = mapSoundsByRun(ranges, byRun, { durations });
   const capped = applyVoiceCap(mapped.placed, VOICE_CAP);
   const dropped: DroppedSound[] = [...mapped.dropped, ...capped.dropped];
   const placed: PlacedSound[] = capped.kept;
@@ -218,7 +308,7 @@ async function main(): Promise<void> {
   await writeFile(path.join(stems, 'sfx.wav'), encodeWav(sfx.left, sfx.right));
 
   // beds
-  const regions = bedRegions(edit.segments.map((s) => ({ id: s.id, outFirst: s.cutFrames.first, outEnd: s.cutFrames.end })));
+  const regions = bedRegions(edit.segments.map((s) => ({ id: s.id, outFirst: s.cutFrames.first, outEnd: s.cutFrames.end })), list.name);
   const [ambience, wind] = await Promise.all([decode(path.join(AUDIO_DIR, 'ambience_bay.mp3'), 2), decode(path.join(AUDIO_DIR, 'wind_high.mp3'), 2)]);
   const bedOpts = { fade: BEDS.fadeSeconds, totalSeconds: total, crossfade: BEDS.crossfadeSeconds };
   const a = renderBed(deinterleave(ambience), regions.ambience, { ...bedOpts, gain: BEDS.ambienceGain });
@@ -231,7 +321,7 @@ async function main(): Promise<void> {
   let fixtureGainDb: number | null = null;
   if (opts.fixture) {
     const raw = path.join(stems, 'fixture-raw.wav');
-    await ffmpeg(fixtureArgs(raw));
+    await ffmpeg(fixtureArgs(raw, total));
     const m = await measure(raw);
     fixtureGainDb = FIXTURE_LUFS - m.integrated;
     await ffmpeg(['-i', raw, '-af', `volume=${fixtureGainDb}dB,afade=t=out:st=${total - SCORE_FADE_SECONDS}:d=${SCORE_FADE_SECONDS}`, '-c:a', 'pcm_f32le', musicFile]);
@@ -317,12 +407,14 @@ async function main(): Promise<void> {
       ducked: after.integrated < before.integrated && before.integrated - after.integrated - (cBefore.integrated - cAfter.integrated) >= DUCK_MIN_LU,
     };
   }));
-  const verdict = duckVerdict(rows.map((r) => r.ducked));
+  const ducked = rows.map((r) => r.ducked);
+  const verdict = duckVerdict(ducked, duckMin);
+  const strict = duckVerdict(ducked); // what a final edit is held to
   const skippedBy = (kind: DuckSkipKind) => skipped.filter((k) => k.kind === kind).length;
   const bigImpacts = qualifying.length + skipped.length;
   await writeFile(path.join(outDir, 'duck-check.json'), JSON.stringify({
     measuredOn: opts.fixture ? 'the fixture bed after sidechaincompress, before it is summed with the effects (loudness of 0.5 s windows)' : 'the score after sidechaincompress, before it is summed with the effects',
-    window: DUCK_WINDOW, minDropBeyondControlLu: DUCK_MIN_LU, minQualifyingImpacts: DUCK_MIN_IMPACTS, quietBeforeSeconds: DUCK_QUIET_BEFORE, quietAfterSeconds: DUCK_QUIET_AFTER, params: DUCK,
+    window: DUCK_WINDOW, minDropBeyondControlLu: DUCK_MIN_LU, minQualifyingImpacts: duckMin, ...(opts.allowSparseDuck ? { relaxedForPreview: true, strictVerdict: strict } : {}), quietBeforeSeconds: DUCK_QUIET_BEFORE, quietAfterSeconds: DUCK_QUIET_AFTER, params: DUCK,
     rule: 'pass when at least minQualifyingImpacts big impacts stand alone and every one of them ducks the music beyond the control',
     bigImpacts, qualified: qualifying.length,
     skipped: skipped.map((k) => ({ impact: k.sound.name, filmSeconds: fixed(k.sound.time, 3), kind: k.kind, reason: k.reason, source: k.sound.source })),
@@ -330,11 +422,14 @@ async function main(): Promise<void> {
   }, null, 1));
   log(`duck: ${qualifying.length} of ${bigImpacts} big impacts qualified; skipped ${skipped.length} (${skippedBy('before')} with another big impact under ${DUCK_QUIET_BEFORE} s before, ${skippedBy('after')} with one under ${DUCK_QUIET_AFTER} s after or at the same instant, ${skippedBy('start')} too near the start, ${skippedBy('end')} too near the end)`);
   for (const r of rows) log(`duck: ${r.impact} at ${r.filmSeconds}s: ${r.beforeLufs} -> ${r.afterLufs} LUFS (${r.dropLu} LU; control ${r.controlDropLu} LU)${r.ducked ? '' : ' DID NOT DUCK'}`);
-  log(`duck check ${verdict.pass ? 'passes' : 'FAILS'}: ${verdict.reason}`);
+  log(`duck check ${verdict.pass ? 'passes' : 'FAILS'}: ${verdict.reason}${opts.allowSparseDuck ? ` (preview, --allow-sparse-duck: ${duckMin} impact is enough; the check a final gets: ${strict.pass ? 'passes' : `fails, ${strict.reason}`})` : ''}`);
 
   await writeFile(path.join(outDir, 'mix.json'), JSON.stringify({
     version: 1, createdAt: new Date().toISOString(),
-    edit: { file: path.relative(ROOT, editFile), sha256: await sha256(editFile), run: edit.run.id },
+    edit: {
+      file: path.relative(ROOT, editFile), sha256: await sha256(editFile), cut: list.name,
+      run: runs.length === 1 ? runs[0].id : null, runs: runs.map((r) => ({ id: r.id, manifestSha256: r.manifestSha256 })),
+    },
     music: opts.fixture ? { kind: 'fixture', lufs: FIXTURE_LUFS, gainDb: fixtureGainDb } : { kind: 'score', ...scoreInfo },
     beds: { ...BEDS, ambience: regions.ambience, wind: regions.wind },
     duck: DUCK,
@@ -343,9 +438,9 @@ async function main(): Promise<void> {
     placed: placed.map((v) => ({
       name: v.name, cutSeconds: fixed(v.time, 4), cutFrame: Math.round(v.time * 60), gain: fixed(v.gain, 5), logGain: v.logGain, distanceMetres: fixed(v.distance), pan: fixed(v.pan, 4),
       offsetSeconds: fixed(v.offset, 4), durationSeconds: fixed(v.duration, 4), ...(v.stopAt !== undefined ? { stoppedAtSeconds: fixed(v.stopAt, 4) } : {}),
-      sourceWindow: v.source.window, sourceFrame: v.source.rel, sourceSessionFrame: v.source.session, segment: v.source.segment, carriedIn: v.source.carried, cameraFrame: v.source.cameraRel,
+      sourceRun: v.source.run, sourceWindow: v.source.window, sourceFrame: v.source.rel, sourceSessionFrame: v.source.session, segment: v.source.segment, carriedIn: v.source.carried, cameraFrame: v.source.cameraRel,
     })),
-    dropped: dropped.map((d) => ({ name: d.name, reason: d.reason, sourceWindow: d.source.window, sourceFrame: d.source.rel, sourceSessionFrame: d.source.session })),
+    dropped: dropped.map((d) => ({ name: d.name, reason: d.reason, sourceRun: d.source.run, sourceWindow: d.source.window, sourceFrame: d.source.rel, sourceSessionFrame: d.source.session })),
     limiter: { ceilingDbtp: solved.ceilingDb, ...LIMITER, headroomDb: LIMITER_HEADROOM_DB, premixBeforeLimiter: { lufs: unlimited.input_i, truePeakDbtp: unlimited.input_tp }, steps: solved.steps },
     loudnorm: { normalization_type: normalizationType, pass1: p1, pass2: p2 },
     output: { file: path.relative(ROOT, finalFile), integratedLufs: loud.integrated, truePeakDbtp: loud.truePeak },

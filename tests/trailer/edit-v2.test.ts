@@ -42,13 +42,13 @@ describe('the edit command line', () => {
     expect(() => parseEditArgs([...base, '--allow-missing'])).toThrow(/preview/);
   });
 
-  it('needs a run and an out directory, refuses a run twice or an unknown flag, and keeps the 78 s score for the v1 cut', () => {
+  it('needs a run and an out directory, refuses a run twice or an unknown flag, and takes a score and beats for either cut', () => {
     expect(() => parseEditArgs(['--out', 'o'])).toThrow(/--run/);
     expect(() => parseEditArgs(['--run', 'a'])).toThrow(/--out/);
     expect(() => parseEditArgs(['--run', 'a', '--run', 'a/', '--out', 'o'])).toThrow(/twice/);
     expect(() => parseEditArgs([...base, '--nope'])).toThrow(/unknown argument/);
-    expect(() => parseEditArgs([...base, '--cut', 'v2', '--score', 's.wav', '--beats', 'b.json'])).toThrow(/score/);
-    expect(parseEditArgs([...base, '--score', 's.wav', '--beats', 'b.json']).score).toBe('s.wav');
+    expect(parseEditArgs([...base, '--cut', 'v2', '--score', 's.wav', '--beats', 'b.json'])).toMatchObject({ cut: 'v2', score: 's.wav', beats: 'b.json' });
+    expect(parseEditArgs([...base, '--score', 's.wav', '--beats', 'b.json'])).toMatchObject({ cut: 'v1', score: 's.wav', beats: 'b.json' });
   });
 });
 
