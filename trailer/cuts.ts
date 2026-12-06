@@ -9,7 +9,7 @@ import { FPS, HANDLE, PREVIEW_STRIDE, windowFrames } from './timeline';
 export const TOTAL_FRAMES = 78 * FPS;
 /** The v2 trailer: 95 s. */
 export const V2_TOTAL_FRAMES = 95 * FPS;
-/** A cut moves at most this many frames to reach a beat. */
+/** A cut moves at most this many frames to reach a beat (v1's snap window; see `SnapSettings`). */
 export const SNAP_FRAMES = 6;
 /** The S4 to S9 wipe: 0.5 s. */
 export const WIPE_FRAMES = 30;
@@ -52,6 +52,31 @@ export interface CutSegment {
 }
 
 /**
+ * How a cut list places its cuts against the score's beats (`placeCuts`). Placement belongs to the cut list because it follows
+ * from where the list puts its cuts: v2's sit on whole and half seconds, which a score at 120 BPM can leave up to 15 frames
+ * (half a beat) from the nearest beat, so its window is that wide; v1's window stays at 6.
+ */
+export interface SnapSettings {
+  /** Frames a cut may move to reach a plain beat. */
+  range: number;
+  /**
+   * Frames a cut may move to reach a hit, which it prefers to any plain beat. 0: a hit only wins a tie between two equally
+   * near beats (v1). More: every hit within this distance is a target in its own right, whether or not it is also a beat.
+   */
+  hitRange: number;
+  /**
+   * When the preferred target cannot be reached without a source range leaving its window (or a segment going empty): true
+   * tries the next best target (v2), false leaves the cut where it is (v1).
+   */
+  fallback: boolean;
+}
+
+/** v1: ±6 frames, hits break ties, a cut that cannot reach its nearest beat stays. */
+export const V1_SNAP: SnapSettings = { range: SNAP_FRAMES, hitRange: 0, fallback: false };
+/** v2: ±15 frames (half a beat at 120 BPM, so every cut can reach a beat), a hit within ±24 frames beats a nearer plain beat. */
+export const V2_SNAP: SnapSettings = { range: 15, hitRange: 24, fallback: true };
+
+/**
  * Which segments make a film and how long each plays. A window with no `frames` plays its whole cut, as v1 does. One with
  * `frames` that differs from its cut is either a window of this film (`reused: false`: its length must be what the list
  * says, the shot file makes it so) or a reused v1 window (`reused: true`) played for part of its cut, see `centredRange`.
@@ -64,6 +89,8 @@ export interface CutList {
   reused: ReadonlySet<string>;
   /** The windows whose `stats().bill` add up to the bill card, as `[session, window]`. */
   billParts: readonly BillPartSpec[];
+  /** How its cuts move to the beat. */
+  snap: SnapSettings;
   cards(placed: readonly PlacedSegment[]): CardTiming[];
 }
 
@@ -78,6 +105,7 @@ export const V1_CUT: CutList = {
   frames: {},
   reused: new Set(),
   billParts: [{ session: 'M', window: 'S9' }],
+  snap: V1_SNAP,
   cards: (placed) => cardTimings(placed),
 };
 
@@ -92,6 +120,7 @@ export const V2_CUT: CutList = {
   // v1's windows: S4, S5, S6a, S6b, S7a, S7d and S8 play the middle of their v1 cut. S1, S2 and S9 play it whole.
   reused: new Set(['S1', 'S2', 'S4', 'S5', 'S6a', 'S6b', 'S7a', 'S7d', 'S8', 'S9']),
   billParts: [{ session: 'M', window: 'S9' }, { session: 'N', window: 'N2' }, { session: 'C', window: 'C4' }],
+  snap: V2_SNAP,
   cards: (placed) => v2CardTimings(placed),
 };
 
@@ -192,6 +221,8 @@ export interface PlacedCut {
   nominal: number;
   at: number;
   shift: number;
+  /** What the cut sits on after placement: a hit, a plain beat, or neither (also without beats). */
+  on: 'hit' | 'beat' | null;
 }
 
 export interface Placement { segments: PlacedSegment[]; cuts: PlacedCut[]; log: string[] }
@@ -200,7 +231,9 @@ export interface PlaceOptions {
   beats?: Beats;
   /** Window frames per clip frame: 2 for a preview, 1 otherwise. Every cut and source boundary lands on a multiple. */
   stride?: number;
-  /** Frames a cut may move. */
+  /** How the cuts move to the beat: the cut list's `snap` (default `V1_SNAP`). */
+  snap?: SnapSettings;
+  /** Frames a cut may move to a plain beat, if not `snap.range`. */
   range?: number;
 }
 
@@ -209,17 +242,22 @@ const stamp = (frames: number): string => {
   return `${Math.floor(s / 60)}:${(s % 60).toFixed(3).padStart(6, '0')}`;
 };
 
+const signed = (n: number): string => (n > 0 ? `+${n}` : String(n));
+
 /**
- * Places the cuts. Without beats they sit at the shot table's times. With beats each one moves to the nearest beat within
- * `range` frames (a tie goes to a hit, then to the earlier one), taking the frames from a neighbour's handle: a later cut
- * plays the outgoing window's tail handle, an earlier one the incoming window's head handle, and the other window gives up
- * the same number of frames, so the content stays where the shot table has it. A cut the handle cannot cover, that has no
- * beat in range, or that would leave a segment empty stays where it is and is logged. The film's first frame and its end do
- * not move.
+ * Places the cuts. Without beats they sit at the shot table's times. With beats each one moves to a target within the snap
+ * settings (`SnapSettings`): the nearest plain beat within `range` frames (a tie goes to a hit, then to the earlier one), or,
+ * when `hitRange` is set, the nearest hit within that many frames, which comes first. The move takes the frames from a
+ * neighbour's handle: a later cut plays the outgoing window's tail handle, an earlier one the incoming window's head handle, and
+ * the other window gives up the same number of frames, so the content stays where the shot table has it. A target the source
+ * range cannot cover (it would leave its window), or that would leave a segment empty, is refused and logged: with
+ * `fallback` the cut takes the next best target that is legal, without it (v1) the cut stays where it is. A cut with no target
+ * in range stays and is logged. The film's first frame and its end do not move.
  */
 export function placeCuts(segs: readonly CutSegment[], opts: PlaceOptions = {}): Placement {
   const stride = opts.stride ?? 1;
-  const range = opts.range ?? SNAP_FRAMES;
+  const snap = opts.snap ?? V1_SNAP;
+  const range = opts.range ?? snap.range;
   const n = segs.length;
   const nominal: number[] = [0];
   for (const s of segs) nominal.push(nominal[nominal.length - 1] + s.frames);
@@ -231,41 +269,57 @@ export function placeCuts(segs: readonly CutSegment[], opts: PlaceOptions = {}):
   const log: string[] = [];
   const head = (s: CutSegment) => (s.source ? s.source.first : Infinity);
   const tail = (s: CutSegment) => (s.source ? (s.windowFrames ?? Infinity) - s.source.end : Infinity);
+  const toFrame = (sec: number) => Math.round((sec * FPS) / stride) * stride;
+  const hitFrames = new Set((opts.beats?.hits ?? []).map(toFrame));
+  const beatFrames = [...new Set((opts.beats?.beats ?? []).map(toFrame))].sort((a, b) => a - b);
+
+  type Target = { frame: number; kind: 'hit' | 'beat' };
+  /** Where the cut at `b` may go, best first: the hits in `hitRange` (nearest, then earlier), then the beats in `range` (nearest, a hit on a tie, then earlier). */
+  const targetsFor = (b: number): Target[] => {
+    const hits: Target[] = snap.hitRange > 0
+      ? [...hitFrames].filter((c) => Math.abs(c - b) <= snap.hitRange).sort((x, y) => Math.abs(x - b) - Math.abs(y - b) || x - y).map((frame) => ({ frame, kind: 'hit' }))
+      : [];
+    const taken = new Set(hits.map((t) => t.frame));
+    const beats: Target[] = beatFrames
+      .filter((c) => Math.abs(c - b) <= range && !taken.has(c))
+      .sort((x, y) => Math.abs(x - b) - Math.abs(y - b) || Number(hitFrames.has(y)) - Number(hitFrames.has(x)) || x - y)
+      .map((frame) => ({ frame, kind: 'beat' }));
+    return [...hits, ...beats];
+  };
+
+  /** Why the cut at boundary `i` cannot move to `frame`, or null if it can. `kind` is only how the target is named. */
+  const refusal = (i: number, frame: number, kind: Target['kind']): string | null => {
+    const s = frame - nominal[i];
+    if (s > 0 && tail(segs[i - 1]) < s) return `${segs[i - 1].id}'s tail handle has ${tail(segs[i - 1])} frames, the ${kind} ${s} frames later needs ${s}`;
+    if (s < 0 && head(segs[i]) < -s) return `${segs[i].id}'s head handle has ${head(segs[i])} frames, the ${kind} ${-s} frames earlier needs ${-s}`;
+    if (frame - at[i - 1] < stride || nominal[i + 1] - frame < stride) return `moving it ${s} frames would leave ${segs[i - 1].id} or ${segs[i].id} empty`;
+    return null;
+  };
 
   if (opts.beats) {
-    const toFrame = (sec: number) => Math.round((sec * FPS) / stride) * stride;
-    const hitFrames = new Set(opts.beats.hits.map(toFrame));
-    const beatFrames = [...new Set(opts.beats.beats.map(toFrame))].sort((a, b) => a - b);
     for (let i = 1; i < n; i++) {
       const b = nominal[i];
       const name = `cut ${segs[i - 1].id}|${segs[i].id} at ${stamp(b)} (frame ${b})`;
-      let best: number | undefined;
-      for (const c of beatFrames) {
-        const d = Math.abs(c - b);
-        if (d > range) continue;
-        if (best === undefined) { best = c; continue; }
-        const bd = Math.abs(best - b);
-        if (d < bd || (d === bd && hitFrames.has(c) && !hitFrames.has(best))) best = c;
-      }
-      if (best === undefined) {
-        log.push(`${name} stays: no beat within ${range} frames`);
+      const targets = targetsFor(b);
+      if (!targets.length) {
+        log.push(`${name} stays: no beat within ${range} frames${snap.hitRange > 0 ? ` and no hit within ${snap.hitRange} frames` : ''}`);
         continue;
       }
-      const s = best - b;
-      if (s === 0) continue;
-      if (s > 0 && tail(segs[i - 1]) < s) {
-        log.push(`${name} stays: ${segs[i - 1].id}'s tail handle has ${tail(segs[i - 1])} frames, the beat ${s} frames later needs ${s}`);
+      const refused: { t: Target; why: string }[] = [];
+      let chosen: Target | undefined;
+      for (const t of targets) {
+        const why = t.frame === b ? null : refusal(i, t.frame, t.kind);
+        if (why === null) { chosen = t; break; }
+        refused.push({ t, why });
+        if (!snap.fallback) break;
+      }
+      const refusedText = () => refused.map(({ t, why }) => `the ${t.kind} at ${stamp(t.frame)} (${signed(t.frame - b)} frames) is out: ${why}`).join('; ');
+      if (!chosen) {
+        log.push(`${name} stays: ${snap.fallback ? refusedText() : refused[0].why}`);
         continue;
       }
-      if (s < 0 && head(segs[i]) < -s) {
-        log.push(`${name} stays: ${segs[i].id}'s head handle has ${head(segs[i])} frames, the beat ${-s} frames earlier needs ${-s}`);
-        continue;
-      }
-      if (best - at[i - 1] < stride || nominal[i + 1] - best < stride) {
-        log.push(`${name} stays: moving it ${s} frames would leave ${segs[i - 1].id} or ${segs[i].id} empty`);
-        continue;
-      }
-      at[i] = best;
+      if (refused.length) log.push(`${name} takes the ${chosen.kind} at ${stamp(chosen.frame)} (${signed(chosen.frame - b)} frames) instead: ${refusedText()}`);
+      at[i] = chosen.frame;
     }
   }
 
@@ -278,6 +332,7 @@ export function placeCuts(segs: readonly CutSegment[], opts: PlaceOptions = {}):
   });
   const cuts = segs.slice(1).map((s, k): PlacedCut => ({
     index: k + 1, before: segs[k].id, after: s.id, nominal: nominal[k + 1], at: at[k + 1], shift: at[k + 1] - nominal[k + 1],
+    on: hitFrames.has(at[k + 1]) ? 'hit' : beatFrames.includes(at[k + 1]) ? 'beat' : null,
   }));
   return { segments, cuts, log };
 }

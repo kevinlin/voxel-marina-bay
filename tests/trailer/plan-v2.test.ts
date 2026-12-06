@@ -153,3 +153,30 @@ describe('captions in the plan', () => {
     expect(p.cards.map((c) => c.id)).toEqual(['marina-bay', 'fly-anywhere', 'ns-square', 'central-boulevard', 'everything-breaks', 'max-mayhem']);
   });
 });
+
+describe("a cut list's snap settings reach the plan", () => {
+  // beats 9 frames after every whole and half second, as score A has them, and a hit 21 frames before 52.5 s
+  const beats = { beats: Array.from({ length: 190 }, (_, k) => 0.15 + 0.5 * k), hits: [52.15] };
+
+  it("moves v2's cuts up to 15 frames to a beat and 24 to a hit, with every range still inside its window", () => {
+    const p = planEdit({ windows: both(1, 2), stride: 2, cutList: V2_CUT, beats });
+    expect(p.totalOutFrames).toBe(V2_TOTAL_FRAMES / 2);
+    expect(p.cuts).toHaveLength(17);
+    expect(p.cuts.every((c) => c.on !== null)).toBe(true);
+    expect(p.cuts.some((c) => Math.abs(c.shift) > 6)).toBe(true); // beyond v1's window
+    expect(p.cuts.find((c) => c.after === 'N2')).toMatchObject({ on: 'hit', shift: -20 });
+    for (const c of p.cuts) expect(Math.abs(c.shift), `${c.before}|${c.after}`).toBeLessThanOrEqual(c.on === 'hit' ? 24 : 15);
+    for (const s of p.segments.filter((x) => x.window)) {
+      expect(s.source!.first, s.id).toBeGreaterThanOrEqual(0);
+      expect(s.source!.end, s.id).toBeLessThanOrEqual(s.window!.windowFrames);
+      expect(s.source!.end - s.source!.first, s.id).toBe(s.outEnd - s.outFirst);
+    }
+    expect(p.log).toEqual([]);
+  });
+
+  it("keeps v1's cuts at ±6 frames with the same beats", () => {
+    const p = planEdit({ windows: v1Windows(2), stride: 2, beats });
+    for (const c of p.cuts) expect(Math.abs(c.shift), `${c.before}|${c.after}`).toBeLessThanOrEqual(6);
+    expect(p.log.length).toBeGreaterThan(0); // the cuts 9 frames off a beat stay, as before
+  });
+});

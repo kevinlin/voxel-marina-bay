@@ -68,7 +68,7 @@ export interface EditPlan {
   cutList: CutList['name'];
   segments: PlannedSegment[];
   cuts: PlacedCut[];
-  /** Cuts that could not move to a beat. */
+  /** Cuts that could not move to a beat, and cuts that took a second-best target because the best was out (and why). */
   log: string[];
   cards: CardTiming[];
   /** v1's three S7f ranges; v2 has none. */
@@ -117,7 +117,7 @@ export function planEdit(input: PlanInput): EditPlan {
   }
 
   const ranges = Object.fromEntries(Object.entries(s7f).map(([id, v]) => [id, v.range])) as Record<S7fId, SourceRange>;
-  const placement = placeCuts(segmentsFor(cuts, ranges, list, { slates: allowMissing }), { beats: input.beats, stride });
+  const placement = placeCuts(segmentsFor(cuts, ranges, list, { slates: allowMissing }), { beats: input.beats, stride, snap: list.snap });
 
   const segments = placement.segments.map((seg): PlannedSegment => {
     if (seg.kind !== 'window' || !seg.source) return { ...seg };
