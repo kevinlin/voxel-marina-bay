@@ -4,9 +4,11 @@
 // and a window frame is the capture's `rel` (0 = the window's first saved frame, handles included). A 30 fps preview clip
 // holds every second window frame (the `stride`), so a preview edit keeps every cut and source boundary on an even frame.
 // Pure: no I/O.
-import { FPS, HANDLE, windowFrames } from './timeline';
+import { FPS, HANDLE, PREVIEW_STRIDE, windowFrames } from './timeline';
 
 export const TOTAL_FRAMES = 78 * FPS;
+/** The v2 trailer: 95 s. */
+export const V2_TOTAL_FRAMES = 95 * FPS;
 /** A cut moves at most this many frames to reach a beat. */
 export const SNAP_FRAMES = 6;
 /** The S4 to S9 wipe: 0.5 s. */
@@ -32,9 +34,15 @@ export const SHOT_ORDER = [
 ] as const;
 export type SegmentId = (typeof SHOT_ORDER)[number];
 
+/** v2's film in order (docs/specs/design_trailer-v2.md, "Shot list"). */
+export const V2_ORDER = [
+  'S1', 'S2', 'N1', 'C1', 'S4', 'S5', 'S6a', 'S6b', 'S8', 'N2', 'C2', 'S7a', 'S7d', 'C3', 'C4', 'S9', 'S10', 'S11',
+] as const;
+
 export interface CutSegment {
   id: string;
-  kind: 'window' | 'editorial';
+  /** 'slate': a preview's stand-in for a window the runs do not have yet. It has no source. */
+  kind: 'window' | 'editorial' | 'slate';
   /** Nominal length in frames, from the shot table. */
   frames: number;
   /** Windows only: the part of the window the cut nominally plays. */
@@ -44,23 +52,102 @@ export interface CutSegment {
 }
 
 /**
- * The film's segments in shot-table order. `cuts` has the cut length (frames, handles excluded) of every captured
- * window; `s7f` the 60-frame source range chosen inside each S7f window.
+ * Which segments make a film and how long each plays. A window with no `frames` plays its whole cut, as v1 does. One with
+ * `frames` that differs from its cut is either a window of this film (`reused: false`: its length must be what the list
+ * says, the shot file makes it so) or a reused v1 window (`reused: true`) played for part of its cut, see `centredRange`.
  */
-export function segmentsFor(cuts: Readonly<Record<string, number>>, s7f: Readonly<Record<S7fId, SourceRange>>): CutSegment[] {
-  const segs = SHOT_ORDER.map((id): CutSegment => {
+export interface CutList {
+  name: 'v1' | 'v2';
+  order: readonly string[];
+  total: number;
+  frames: Readonly<Record<string, number>>;
+  reused: ReadonlySet<string>;
+  /** The windows whose `stats().bill` add up to the bill card, as `[session, window]`. */
+  billParts: readonly BillPartSpec[];
+  cards(placed: readonly PlacedSegment[]): CardTiming[];
+}
+
+export interface BillPartSpec { session: 'D' | 'M' | 'N' | 'C'; window: string }
+
+const sec = (s: number): number => Math.round(s * FPS);
+
+export const V1_CUT: CutList = {
+  name: 'v1',
+  order: SHOT_ORDER,
+  total: TOTAL_FRAMES,
+  frames: {},
+  reused: new Set(),
+  billParts: [{ session: 'M', window: 'S9' }],
+  cards: (placed) => cardTimings(placed),
+};
+
+export const V2_CUT: CutList = {
+  name: 'v2',
+  order: V2_ORDER,
+  total: V2_TOTAL_FRAMES,
+  frames: {
+    S1: sec(4), S2: sec(12), N1: sec(6), C1: sec(10), S4: sec(3), S5: sec(4.5), S6a: sec(4), S6b: sec(3), S8: sec(6), N2: sec(10),
+    C2: sec(6), S7a: sec(1.2), S7d: sec(1.3), C3: sec(8), C4: sec(4), S9: sec(4), S10: S10_FRAMES, S11: S11_FRAMES,
+  },
+  // v1's windows: S4, S5, S6a, S6b, S7a, S7d and S8 play the middle of their v1 cut. S1, S2 and S9 play it whole.
+  reused: new Set(['S1', 'S2', 'S4', 'S5', 'S6a', 'S6b', 'S7a', 'S7d', 'S8', 'S9']),
+  billParts: [{ session: 'M', window: 'S9' }, { session: 'N', window: 'N2' }, { session: 'C', window: 'C4' }],
+  cards: (placed) => v2CardTimings(placed),
+};
+
+/**
+ * The range of a window a film plays when it plays `frames` of a window whose cut is `cut` frames: the middle of the cut.
+ * The unplayed (cut - frames) / 2 is left at each end, rounded down to an even frame so a 30 fps preview clip lands on
+ * whole frames; a range longer than the cut spills into the handles by the same rule. It never leaves the window: if
+ * rounding or a long range would push it out, it is clamped to the window; one longer than the window is an error.
+ */
+export function centredRange(cut: number, frames: number): SourceRange {
+  const length = windowFrames(cut);
+  if (frames > length) throw new Error(`a range of ${frames} frames does not fit in a window of ${length} frames (cut ${cut})`);
+  const even = (n: number): number => Math.floor(n / PREVIEW_STRIDE) * PREVIEW_STRIDE;
+  const first = Math.min(length - frames, Math.max(0, even(HANDLE + (cut - frames) / 2)));
+  return { first, end: first + frames };
+}
+
+export interface SegmentsOptions {
+  /** A window missing from `cuts` becomes a slate of its list length instead of an error (previews only). */
+  slates?: boolean;
+}
+
+/**
+ * The film's segments in the cut list's order. `cuts` has the cut length (frames, handles excluded) of every captured
+ * window; `s7f` the 60-frame source range chosen inside each S7f window (only a list that has S7f needs it).
+ */
+export function segmentsFor(
+  cuts: Readonly<Record<string, number>>,
+  s7f?: Readonly<Record<S7fId, SourceRange>>,
+  list: CutList = V1_CUT,
+  opts: SegmentsOptions = {},
+): CutSegment[] {
+  const segs = list.order.map((id): CutSegment => {
+    const wanted = list.frames[id];
     if (id === 'S10') return { id, kind: 'editorial', frames: S10_FRAMES };
     if (id === 'S11') return { id, kind: 'editorial', frames: S11_FRAMES };
     const cut = cuts[id];
-    if (!Number.isFinite(cut)) throw new Error(`no cut length for window ${id}: the capture run does not have it`);
-    if ((S7F_IDS as readonly string[]).includes(id)) {
-      const range = s7f[id as S7fId];
+    const isS7f = (S7F_IDS as readonly string[]).includes(id);
+    if (!Number.isFinite(cut)) {
+      if (!opts.slates) throw new Error(`no cut length for window ${id}: the capture run does not have it`);
+      return { id, kind: 'slate', frames: isS7f ? S7F_FRAMES : wanted };
+    }
+    if (isS7f) {
+      const range = s7f?.[id as S7fId];
+      if (!range) throw new Error(`no source range for ${id}`);
       return { id, kind: 'window', frames: S7F_FRAMES, source: { ...range }, windowFrames: windowFrames(cut) };
     }
-    return { id, kind: 'window', frames: cut, source: { first: HANDLE, end: HANDLE + cut }, windowFrames: windowFrames(cut) };
+    const frames = wanted ?? cut;
+    if (frames !== cut && !list.reused.has(id)) {
+      throw new Error(`window ${id} has a cut of ${cut} frames but the ${list.name} cut list wants ${frames}: only a reused window may play part of its cut`);
+    }
+    if (frames > windowFrames(cut)) throw new Error(`window ${id}'s window is ${windowFrames(cut)} frames, the ${list.name} cut list wants ${frames}`);
+    return { id, kind: 'window', frames, source: centredRange(cut, frames), windowFrames: windowFrames(cut) };
   });
   const total = segs.reduce((n, s) => n + s.frames, 0);
-  if (total !== TOTAL_FRAMES) throw new Error(`the captured windows add up to ${total} frames, not ${TOTAL_FRAMES} (78 s): the run does not match the shot table`);
+  if (total !== list.total) throw new Error(`the captured windows add up to ${total} frames, not ${list.total} (${list.total / FPS} s): the run does not match the shot table`);
   return segs;
 }
 
@@ -86,7 +173,7 @@ export function parseBeats(json: unknown): Beats {
 
 export interface PlacedSegment {
   id: string;
-  kind: 'window' | 'editorial';
+  kind: 'window' | 'editorial' | 'slate';
   /** Output frames the segment fills: `outFirst` .. `outEnd - 1`. */
   outFirst: number;
   outEnd: number;
@@ -237,9 +324,9 @@ export interface CardTiming {
   /** Output frames the card is up for: `from` .. `to - 1`, fades included. */
   from: number;
   to: number;
+  /** 'caption': a small place name (Inter 40 px) rather than a title. */
+  style?: 'title' | 'caption';
 }
-
-const sec = (s: number): number => Math.round(s * FPS);
 
 /**
  * The shot table's on-screen text. "Everything breaks." ends on the cut out of S4 and "Max mayhem." starts on the cut into
@@ -256,5 +343,36 @@ export function cardTimings(placed: readonly PlacedSegment[]): CardTiming[] {
     { id: 'fly-anywhere', text: 'Fly anywhere.', from: sec(5), to: sec(9) },
     { id: 'everything-breaks', text: 'Everything breaks.', from: sec(27.5), to: seg('S4').outEnd },
     { id: 'max-mayhem', text: 'Max mayhem.', from: seg('S7a').outFirst, to: sec(46.5) },
+  ];
+}
+
+/** A place caption starts this far into its shot and lasts 2.5 s (design_trailer-v2.md, "Captions"). */
+export const CAPTION_OFFSET_FRAMES = sec(1);
+export const CAPTION_FRAMES = sec(2.5);
+/** v2's "Max mayhem." is up for as long as v1's was: 4 s from the cut into the weapon sequence. */
+export const MAYHEM_FRAMES = sec(4);
+
+/**
+ * v2's on-screen text. The two title cards at the start are where v1 has them. "Everything breaks." ends on the cut out of
+ * S4 after 2.5 s (v1: 27.5 s to the S4 cut, 30 s). "Max mayhem." starts on the cut into C2. The place captions start 1 s
+ * into N1 and C1.
+ */
+export function v2CardTimings(placed: readonly PlacedSegment[]): CardTiming[] {
+  const seg = (id: string): PlacedSegment => {
+    const s = placed.find((x) => x.id === id);
+    if (!s) throw new Error(`no segment ${id}`);
+    return s;
+  };
+  const caption = (id: string, text: string, shot: string): CardTiming => {
+    const from = seg(shot).outFirst + CAPTION_OFFSET_FRAMES;
+    return { id, text, from, to: from + CAPTION_FRAMES, style: 'caption' };
+  };
+  return [
+    { id: 'marina-bay', text: 'Marina Bay, Singapore', from: sec(1), to: sec(3.6) },
+    { id: 'fly-anywhere', text: 'Fly anywhere.', from: sec(5), to: sec(9) },
+    caption('ns-square', 'NS Square', 'N1'),
+    caption('central-boulevard', 'Central Boulevard', 'C1'),
+    { id: 'everything-breaks', text: 'Everything breaks.', from: seg('S4').outEnd - sec(2.5), to: seg('S4').outEnd },
+    { id: 'max-mayhem', text: 'Max mayhem.', from: seg('C2').outFirst, to: seg('C2').outFirst + MAYHEM_FRAMES },
   ];
 }

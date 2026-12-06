@@ -15,7 +15,8 @@ const windows = (stride: number, bill = 6_520_503_460): Map<string, WindowInfo> 
     const cut = cutFrames(s);
     const info: WindowInfo = {
       id, session: id.startsWith('S5') || /^S[6-9]/.test(id) ? 'M' : 'D', cutFrames: cut, windowFrames: windowFrames(cut), start: 100,
-      clip: `trailer/build/run/${id}/clip.mp4`, clipSha256: `sha-${id}`, clipFrames: windowFrames(cut) / stride,
+      clip: `trailer/build/run/${id}/clip.mp4`, clipSha256: `sha-${id}`, clipFrames: windowFrames(cut) / stride, clipStride: stride, size: stride === 2 ? { width: 960, height: 540 } : { width: 2560, height: 1440 },
+      run: 'run', runManifestSha256: 'manifest', statsSha256: `stats-${id}`,
       firstBlastRel: HITS[id], bill: id === 'S9' ? bill : undefined,
     };
     return [id, info];
@@ -38,8 +39,8 @@ describe('the edit plan', () => {
   it('picks each S7f range from the first blast hit, clamped, unless T3 overrides it', () => {
     const p = planEdit({ windows: windows(1), stride: 1 });
     expect(p.s7f['S7f-1']).toMatchObject({ range: { first: 34, end: 94 }, basis: 'first blast hit at window frame 64' });
-    expect(p.s7f['S7f-2'].range).toEqual({ first: 50, end: 110 });
-    expect(p.s7f['S7f-3'].range).toEqual({ first: HANDLE + 30, end: HANDLE + 90 }); // hit at 118 clamped inside the 90-frame cut
+    expect(p.s7f['S7f-2']!.range).toEqual({ first: 50, end: 110 });
+    expect(p.s7f['S7f-3']!.range).toEqual({ first: HANDLE + 30, end: HANDLE + 90 }); // hit at 118 clamped inside the 90-frame cut
     const over = planEdit({ windows: windows(1), stride: 1, s7fOverrides: { ...NO_OVERRIDES, 'S7f-2': { first: 0, end: 60 } } });
     expect(over.s7f['S7f-2']).toMatchObject({ range: { first: 0, end: 60 }, basis: 'S7F_RANGES override' });
     expect(over.segments.find((s) => s.id === 'S7f-2')!.source).toEqual({ first: 0, end: 60 });

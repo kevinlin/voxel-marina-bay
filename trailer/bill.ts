@@ -25,3 +25,33 @@ export function billAt(frame: number, bill: number): number {
   const total = Number.isFinite(bill) && bill > 0 ? bill : 0;
   return Math.round(total * easeOut(frame / BILL_COUNT_FRAMES));
 }
+
+// ---- the bill's parts ----------------------------------------------------------------------------------------------
+
+/**
+ * One part of the S10 bill: `stats().bill` on the last frame of one window. v2 adds three (session M's S9, N's N2, C's C4).
+ * A part that could not be read has `missing` instead of a `value`, and a preview may leave it out.
+ */
+export interface BillPart {
+  session: string;
+  window: string;
+  run?: string;
+  runManifestSha256?: string;
+  statsSha256?: string;
+  /** Session frame the value was read on: the window's last saved frame. */
+  sessionFrame?: number;
+  value?: number;
+  missing?: string;
+}
+
+const usable = (v: number | undefined): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+
+/** The bill card's number: the sum of the parts. A final edit (`allowMissing` false) refuses a part with no usable value. */
+export function sumBill(parts: readonly BillPart[], allowMissing: boolean): { value: number; parts: BillPart[] } {
+  let value = 0;
+  for (const p of parts) {
+    if (usable(p.value)) { value += p.value; continue; }
+    if (!allowMissing) throw new Error(`bill part ${p.window} (session ${p.session}) has no usable bill${p.missing ? `: ${p.missing}` : ` (${String(p.value)})`}; only a preview may leave a part out`);
+  }
+  return { value, parts: [...parts] };
+}

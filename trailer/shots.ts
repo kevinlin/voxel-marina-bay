@@ -3,15 +3,16 @@
 //
 //   Session D  fresh world:                         S1 S2 S3a-d S4
 //   Session M  one continuous destruction history:  S5 S6a S6b S7a-e S7f-1..3 S8 S9
+//   Session N  fresh world, NS Square (v2):         N1 N2        (trailer/shots-n.ts)
+//   Session C  fresh world, the CBD (v2):           C1 C2 C3 C4  (trailer/shots-c.ts)
 //
 // Camera positions come from the landmark registry (placement -> project(), MBS at the origin) and the OSM tower
 // footprints, plus offsets read off the shot table; none are absolute map coordinates. Session frames, capture frames
 // and window frames are defined in timeline.ts. Pure: no browser, no I/O beyond reading the committed footprints once.
 import { readFileSync } from 'node:fs';
-import { project } from '../src/geo/project';
 import { IR2 } from '../src/landmarks/ir2';
 import type { ToolId } from '../src/types';
-import { ALL_LANDMARKS, centroidOf } from '../src/world/registry';
+import { centroidOf } from '../src/world/registry';
 import { AIRSTRIKE, METEOR, ROCKET, SATCHEL } from '../src/game/tools';
 import { ARTSCIENCE_PETALS } from '../src/landmarks/artscience';
 import type { Surface } from '../src/voxel/materials';
@@ -20,13 +21,18 @@ import {
   add, cross, dot, inCentralView, lookPose, normalize, orbitKeys, sampleCamera, scale, sub,
   type CameraPath, type Key, type Vec3,
 } from './camera';
-import { BLAST_SOUNDS } from './payoff';
+import { BLAST_SOUNDS, type ExpectedImpact } from './payoff';
+import { lmPos } from './places';
+import { windowsC } from './shots-c';
+import { windowsN } from './shots-n';
 import { cutFrames, windowFrames, windowRange, type Timed } from './timeline';
 
-export type SessionId = 'D' | 'M';
-export type ShotId =
-  | 'S1' | 'S2' | 'S3a' | 'S3b' | 'S3c' | 'S3d' | 'S4'
-  | 'S5' | 'S6a' | 'S6b' | 'S7a' | 'S7b' | 'S7c' | 'S7d' | 'S7e' | 'S7f-1' | 'S7f-2' | 'S7f-3' | 'S8' | 'S9';
+export type SessionId = 'D' | 'M' | 'N' | 'C';
+/** Every session letter, in the order a default run plays them. */
+export const SESSION_IDS: readonly SessionId[] = ['D', 'M', 'N', 'C'];
+type DShotId = 'S1' | 'S2' | 'S3a' | 'S3b' | 'S3c' | 'S3d' | 'S4';
+type MShotId = 'S5' | 'S6a' | 'S6b' | 'S7a' | 'S7b' | 'S7c' | 'S7d' | 'S7e' | 'S7f-1' | 'S7f-2' | 'S7f-3' | 'S8' | 'S9';
+export type ShotId = DShotId | MShotId | 'N1' | 'N2' | 'C1' | 'C2' | 'C3' | 'C4';
 
 /** A charge site as the hook returns it: a point on the surface and its outward horizontal normal. */
 export interface RingSite { p: Vec3; n: Vec3 }
@@ -65,8 +71,26 @@ export type CheckSpec =
   | { kind: 'drop'; what: 'T1' | 'ir2-crown'; min: number }
   /** `stats().awake === 0` on the window's first and last frame. */
   | { kind: 'settled' }
-  /** Of the `points`, those solid in the grid on the window's first frame are all (at least 80% of them) air on its last, and at least `min` were solid to begin with. */
-  | { kind: 'gone'; points: Vec3[]; min: number; required: boolean };
+  /**
+   * Of the `points`, those solid in the grid on the reference frame are (at least `share` of them, default 80%) air on the window's
+   * last frame, and at least `min` were solid to begin with. With `item` (a backdrop item id) `activated()` must list it on the
+   * reference frame and 80% of the points must be solid then. `reference`: the window frame (negative: an unsaved frame
+   * before the window) the points are read on, before the first action aimed at the item; default 0, the first frame.
+   */
+  | { kind: 'gone'; points: Vec3[]; min: number; required: boolean; share?: number; item?: string; reference?: number }
+  /**
+   * The window's attributed impacts (see `ShotWindow.impacts`): at least `min` (default 1) in the cut, each in the central 80% of
+   * its frame and within `within` metres of the eye (one number, or one per tool), and one from each tool of `eachOf`.
+   */
+  | { kind: 'impacts'; required: boolean; min?: number; within?: number | Partial<Record<ToolId, number>>; eachOf?: readonly ToolId[] }
+  /**
+   * A group laid out across the frame: at least `min` points whose outermost two span `share` of the frame width, all within
+   * `within` metres of the eye. For a tool that logs a blast (airstrike, meteor, satchel, rocket, cannon) the points are its
+   * attributed impacts in the cut, seen through the camera of the cut's last frame (an air strike's three bombs). For 'charge'
+   * they are the charges the window places before its first `detonate` (one `charge_detonate` is logged per batch), seen
+   * through the camera of the frame `detonate` fires on.
+   */
+  | { kind: 'spread'; tool: ToolId; min: number; share: number; within?: number; required: boolean };
 
 export interface ShotWindow extends Timed<ShotAction> {
   id: ShotId;
@@ -78,6 +102,12 @@ export interface ShotWindow extends Timed<ShotAction> {
   checks: CheckSpec[];
   /** Only S9: the start is decided while capturing, at the first frame at or after `minStart` with `awake === 0`. */
   startsWhenSettled?: { minStart: number };
+  /**
+   * What each weapon action is expected to hit (v2, design "Payoff evidence"): the tool, the world point and the window
+   * frames the blast should be logged in. A logged blast near the point inside those frames is an attributed impact, and
+   * each one goes into stats.json. Window frames, `from` and `to` inclusive. v1's windows declare none.
+   */
+  impacts?: ExpectedImpact[];
 }
 
 /** Ring data the hook gives for the session (read once, before frame 0 of session M). */
@@ -89,14 +119,6 @@ export interface RunContext {
 }
 
 // ---- positions ---------------------------------------------------------------------------------------------------
-
-/** A registry landmark's placement point, y = 0. */
-function lmPos(id: string): Vec3 {
-  const l = ALL_LANDMARKS.find((x) => x.id === id);
-  if (!l) throw new Error(`no landmark "${id}" in the registry`);
-  const [x, z] = project(l.placement.lat, l.placement.lon);
-  return [x, 0, z];
-}
 
 /** Area centroid of an MBS tower's OSM footprint, y = 0. */
 function mbsTower(n: 1 | 2 | 3): Vec3 {
@@ -607,7 +629,7 @@ const GAP_D = 6;
  * Session M window starts (session frames), from the probe (`npx tsx trailer/capture.ts --probe`, probe.json): the
  * tower's tip, the gaps that keep every window's setup in unsaved frames. S9 is decided while capturing.
  */
-export const START_M: Record<Exclude<ShotId, 'S1' | 'S2' | 'S3a' | 'S3b' | 'S3c' | 'S3d' | 'S4'>, number> = {
+export const START_M: Record<MShotId, number> = {
   S5: 150, // G at window frame 136 = session frame 286
   S6a: 516, // right after S5 (ends 509): T1's top starts to move 4 frames after G, is 2 m down after 144 to 164 and 20 m down after 224 (probe, three runs)
   S6b: 882, // the same fall, later: 150 bodies airborne until ~900
@@ -811,6 +833,8 @@ export function windowsM(ctx: RunContext, starts: Record<string, number> = START
 /** Every window of a session. `ctx` is needed for M only. */
 export function resolveWindows(session: SessionId, ctx?: RunContext): ShotWindow[] {
   if (session === 'D') return windowsD();
+  if (session === 'N') return windowsN();
+  if (session === 'C') return windowsC();
   if (!ctx) throw new Error('session M needs the charge rings (RunContext)');
   return windowsM(ctx);
 }

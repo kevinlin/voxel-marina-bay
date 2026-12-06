@@ -37,7 +37,7 @@ Design: [design_trailer-v2.md](design_trailer-v2.md). Branch: `trailer-v2` from 
        - caption timing;
        - impact attribution: in radius and window counts; outside either does not;
        - `gone` refuses a target that is not activated or not solid at the reference frame;
-       - clearance flags the eye (−1080, 70, 300) that scouting put inside a building and passes v1's S2 orbit;
+       - clearance measures the eye (−1080, 70, 300) from scouting (17 m clear; its black frame did not reproduce) and passes v1's S2 orbit;
        - the speed limit on every new window.
      - `npm test` and `npm run typecheck` pass.
      - A preview MP4 built from v1's full run alone, with a labelled slate for each missing window (N1, C1, N2, C2, C3, C4) at its cut length: 95 s ±1 frame, with `edit.json` and `ffprobe` JSON in `.handoff/evidence/V1/`.

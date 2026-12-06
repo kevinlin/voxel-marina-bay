@@ -64,7 +64,7 @@ Coordinates are world metres (x east, z south, y up, MBS at the origin). NS Squa
 
 ## New rules for cameras
 
-- **Clearance.** Scouting put one camera inside a building and got a black frame. Every drone camera sample keeps 8 m of horizontal clearance from two things. The first is any footprint in `public/data/buildings.json` taller than the eye minus 5 m. The second is the NS Square bowl (within 105 m of the stage, under 40 m up). A unit test checks every window's path, handles included. The driver checks the contact sheets for black or flat frames.
+- **Clearance.** Scouting got one black frame, first taken for a camera inside a building. A re-render of the same pose was clean, so it was a grab glitch. The rule stays as a guard against flying into towers. Every drone camera sample keeps 8 m of horizontal clearance from two things. The first is any footprint in `public/data/buildings.json` taller than the eye minus 5 m. The second is the NS Square bowl (within 105 m of the stage, under 40 m up). A unit test checks every window's path, handles included. The driver checks the contact sheets for black or flat frames.
 - **Speed.** v1's 120 m/s limit holds. The full C1 route is about 1.1 km, too long for 10 s with easing. So C1 starts near the Marina Way junction and leaves Shenton Way at about (−1244, 594), which keeps the peak under 120 m/s.
 - **Weapon framing.** A blast's share of the frame width is about r / (0.93 d) at the game's 55° vertical FOV. Limits per tool:
   - Meteor (r 12 m): within 110 m, about 12%.
