@@ -94,7 +94,10 @@ export function evaluateChecks(rec: CheckRecord, sounds: SoundEntry[]): WindowVe
       if (c.tool === 'charge') {
         // the charges this window places before its first detonation, through the camera of the frame the detonation fires on
         const detonation = w.actions.filter((a) => a.do.kind === 'detonate').map((a) => a.at).sort((a, b) => a - b)[0];
-        points = w.actions.flatMap((a) => (a.do.kind === 'place' && (detonation === undefined || a.at < detonation) ? [a.do.p] : []));
+        // a charge is placed directly (`place`) or clicked on a surface like a player (`use` with the charge tool, aimed at a point)
+        const site = (d: ShotWindow['actions'][number]['do']): Vec3 | undefined =>
+          d.kind === 'place' ? d.p : d.kind === 'use' && d.tool === 'charge' && Array.isArray(d.aim) ? d.aim : undefined;
+        points = w.actions.flatMap((a) => { const p = site(a.do); return p && (detonation === undefined || a.at < detonation) ? [p] : []; });
         pose = rec.poses.get(Math.max(0, detonation ?? lastRel)); // a detonation before the window is judged on its first frame
         what = `${points.length} charges placed before the detonation`;
       } else {

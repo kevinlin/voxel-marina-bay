@@ -10,8 +10,6 @@ import { cutFrames, validateTimeline, windowFrames, windowRange } from '../../tr
 const N = windowsN();
 const C = windowsC();
 const NEW = [...N, ...C];
-/** Windows still stubs (V2 filled in session N; V3b replaces C's). */
-const STUBS = [...C];
 
 describe('the windows of sessions N and C', () => {
   it('have the IDs and cut lengths of the v2 shot list', () => {
@@ -19,13 +17,6 @@ describe('the windows of sessions N and C', () => {
     expect(C.map((w) => [w.id, w.cut])).toEqual([['C1', cutFrames(10)], ['C2', cutFrames(6)], ['C3', cutFrames(8)], ['C4', cutFrames(4)]]);
     expect(N.every((w) => w.session === 'N')).toBe(true);
     expect(C.every((w) => w.session === 'C')).toBe(true);
-  });
-
-  it('stubs do nothing yet: no actions, no checks', () => {
-    for (const w of STUBS) {
-      expect(w.actions, w.id).toEqual([]);
-      expect(w.checks, w.id).toEqual([]);
-    }
   });
 
   it('sit on a valid timeline, and C4 follows C3 after 6 unsaved frames', () => {
@@ -44,9 +35,8 @@ describe('the windows of sessions N and C', () => {
     for (const w of NEW) expect(clearanceProblems(w.id, w.camera), w.id).toEqual([]);
   });
 
-  it('never fly faster than 120 m/s; a stub only drifts (its placeholder is a hold, not a flight)', () => {
+  it('never fly faster than 120 m/s', () => {
     for (const w of NEW) expect(peakSpeed(w.camera), `${w.id} peak m/s`).toBeLessThanOrEqual(MAX_DRONE_SPEED);
-    for (const w of STUBS) expect(peakSpeed(w.camera), `${w.id} peak m/s`).toBeLessThan(10);
   });
 
   it('declare nothing the runner would refuse', () => {

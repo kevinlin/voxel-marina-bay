@@ -99,6 +99,14 @@ describe('spread checks', () => {
     expect(find(evaluateChecks(late, []), /spread/).result.pass).toBe(false);
     const far = makeRecord({ checks: [{ ...check, within: 30 }], actions: [place(0), place(1), place(2), place(3), detonate], pose: near });
     expect(find(evaluateChecks(far, []), /spread/).result.pass).toBe(false);
+    // charges clicked on like a player (`use` with the charge tool, aimed at a point) count as well; one aimed along the view cannot be placed on the map
+    const click = (i: number): { at: number; do: ShotAction } => ({ at: 100 + i * 10, do: { kind: 'use', tool: 'charge', aim: sites[i] } });
+    const clicked = makeRecord({ checks: [check], actions: [click(0), click(1), click(2), click(3), detonate], pose: near });
+    expect(find(evaluateChecks(clicked, []), /spread/).result.pass).toBe(true);
+    const view = makeRecord({ checks: [check], actions: [click(0), click(1), click(2), { at: 130, do: { kind: 'use', tool: 'charge', aim: 'view' } }, detonate], pose: near });
+    expect(find(evaluateChecks(view, []), /spread/).result.pass).toBe(false);
+    const rocket = makeRecord({ checks: [check], actions: [click(0), click(1), click(2), { at: 130, do: { kind: 'use', tool: 'rocket', aim: sites[3] } }, detonate], pose: near });
+    expect(find(evaluateChecks(rocket, []), /spread/).result.pass).toBe(false);
   });
 });
 
