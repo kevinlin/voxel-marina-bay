@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { V1_CUT, V2_CUT, type CutList } from './cuts';
 import { sha256 } from './encode';
-import { LIMITER, limiterFilter, lraTarget, solveCeiling } from './limiter';
+import { ENCODE_MAX_TRIES, LIMITER, closeEncodeLoop, limiterFilter, lraTarget, solveCeiling } from './limiter';
 import { durationOf, ffmpeg, hms } from './media';
 import { checkScoreLength, scoreRules, SCORE_FADE_SECONDS } from './score';
 import {
@@ -342,43 +342,59 @@ async function main(): Promise<void> {
     '-map', '[mix]', '-c:a', 'pcm_f32le', premix,
   ]);
 
-  // true-peak limiter on the premix, with its ceiling solved so that loudnorm can stay linear (trailer/limiter.ts), then two-pass loudnorm
+  // true-peak limiter on the premix, with its ceiling solved so that loudnorm can stay linear (trailer/limiter.ts), then two-pass loudnorm,
+  // then the AAC encode, measured. The AAC adds overshoot of its own, so while the encoded file's peak is over the ceiling the limiter
+  // gets more headroom and all of it is done again (trailer/limiter.ts, closeEncodeLoop); a mix that passes the first time is made once.
   const ln = `I=${TARGET.lufs}:TP=${TARGET.truePeak}:LRA=11`; // pass 1 only measures; pass 2 sets the LRA target from the measurement
   const measureLoudnorm = async (file: string): Promise<LoudnormMeasure> =>
     parseLoudnorm((await ffmpeg(['-i', file, '-af', `loudnorm=${ln}:print_format=json`, '-f', 'null', '-'])).stderr);
   const unlimited = await measureLoudnorm(premix);
   const limitedFile = path.join(stems, 'premix-limited.wav');
-  let p1: LoudnormMeasure = unlimited;
-  const solved = await solveCeiling(async (ceilingDb) => {
-    await ffmpeg(['-i', premix, '-af', limiterFilter(ceilingDb, RATE), '-c:a', 'pcm_f32le', limitedFile]);
-    p1 = await measureLoudnorm(limitedFile); // the file left on disk is the one measured last, which is the one the solver accepts
-    return { lufs: Number(p1.input_i), truePeakDb: Number(p1.input_tp) };
-  }, { lufs: TARGET.lufs, truePeakDb: TARGET.truePeak, headroomDb: LIMITER_HEADROOM_DB });
-  log(`limiter: premix ${unlimited.input_i} LUFS / ${unlimited.input_tp} dBTP, limited at ${solved.ceilingDb.toFixed(2)} dBTP (${solved.steps.length} tries) to ${p1.input_i} LUFS / ${p1.input_tp} dBTP`);
-
   const mixFile = path.join(stems, 'mix.wav');
-  const p2 = parseLoudnorm((await ffmpeg([
-    '-i', limitedFile, '-af',
-    `loudnorm=I=${TARGET.lufs}:TP=${TARGET.truePeak}:LRA=${lraTarget(Number(p1.input_lra))}:measured_I=${p1.input_i}:measured_TP=${p1.input_tp}:measured_LRA=${p1.input_lra}:measured_thresh=${p1.input_thresh}:offset=${p1.target_offset}:linear=true:print_format=json,aresample=${RATE}`,
-    '-c:a', 'pcm_f32le', mixFile,
-  ])).stderr);
-  const normalizationType = p2.normalization_type;
-  log(`loudnorm: ${normalizationType} pass gives ${p2.output_i} LUFS / ${p2.output_tp} dBTP`);
-  if (normalizationType !== 'linear') {
-    throw new Error(`loudnorm fell back to ${normalizationType} mode, which pumps: the limited premix (${p1.input_i} LUFS, true peak ${p1.input_tp} dBTP) cannot take a plain gain to ${TARGET.lufs} LUFS under ${TARGET.truePeak} dBTP. Nothing was written; look at stems/premix-limited.wav`);
-  }
-
-  // encode and mux
   const finalFile = path.join(outDir, 'trailer.mp4');
-  await ffmpeg([
-    '-i', video, '-i', mixFile, '-map', '0:v:0', '-map', '1:a:0',
-    '-c:v', 'copy', '-c:a', 'aac', '-b:a', '320k', '-ar', String(RATE), '-t', String(total), '-movflags', '+faststart', finalFile,
-  ]);
 
-  // loudness of the AAC in the file we deliver
-  const loud = await measure(finalFile);
-  const lufsOk = Math.abs(loud.integrated - TARGET.lufs) <= TARGET.lufsTolerance;
-  const peakOk = loud.truePeak <= TARGET.truePeakCeiling;
+  const attempt = async (headroomDb: number, n: number) => {
+    let p1: LoudnormMeasure = unlimited;
+    const solved = await solveCeiling(async (ceilingDb) => {
+      await ffmpeg(['-i', premix, '-af', limiterFilter(ceilingDb, RATE), '-c:a', 'pcm_f32le', limitedFile]);
+      p1 = await measureLoudnorm(limitedFile); // the file left on disk is the one measured last, which is the one the solver accepts
+      return { lufs: Number(p1.input_i), truePeakDb: Number(p1.input_tp) };
+    }, { lufs: TARGET.lufs, truePeakDb: TARGET.truePeak, headroomDb });
+    log(`limiter${n > 1 ? ` (try ${n})` : ''}: premix ${unlimited.input_i} LUFS / ${unlimited.input_tp} dBTP, limited at ${solved.ceilingDb.toFixed(2)} dBTP (${solved.steps.length} tries) to ${p1.input_i} LUFS / ${p1.input_tp} dBTP`);
+
+    const p2 = parseLoudnorm((await ffmpeg([
+      '-i', limitedFile, '-af',
+      `loudnorm=I=${TARGET.lufs}:TP=${TARGET.truePeak}:LRA=${lraTarget(Number(p1.input_lra))}:measured_I=${p1.input_i}:measured_TP=${p1.input_tp}:measured_LRA=${p1.input_lra}:measured_thresh=${p1.input_thresh}:offset=${p1.target_offset}:linear=true:print_format=json,aresample=${RATE}`,
+      '-c:a', 'pcm_f32le', mixFile,
+    ])).stderr);
+    const normalizationType = p2.normalization_type;
+    log(`loudnorm${n > 1 ? ` (try ${n})` : ''}: ${normalizationType} pass gives ${p2.output_i} LUFS / ${p2.output_tp} dBTP`);
+    if (normalizationType !== 'linear') {
+      throw new Error(`loudnorm fell back to ${normalizationType} mode, which pumps: the limited premix (${p1.input_i} LUFS, true peak ${p1.input_tp} dBTP) cannot take a plain gain to ${TARGET.lufs} LUFS under ${TARGET.truePeak} dBTP. Nothing was written; look at stems/premix-limited.wav`);
+    }
+
+    // encode and mux (a later try replaces this run's own files from the earlier one)
+    await ffmpeg([
+      '-i', video, '-i', mixFile, '-map', '0:v:0', '-map', '1:a:0',
+      '-c:v', 'copy', '-c:a', 'aac', '-b:a', '320k', '-ar', String(RATE), '-t', String(total), '-movflags', '+faststart', finalFile,
+    ]);
+    // loudness of the AAC in the file we deliver
+    const loud = await measure(finalFile);
+    return { lufs: loud.integrated, truePeakDb: loud.truePeak, solved, p1, p2, normalizationType, loud, pcm: { lufs: Number(p2.output_i), truePeakDb: Number(p2.output_tp) } };
+  };
+  const loop = await closeEncodeLoop(attempt, {
+    lufs: TARGET.lufs, lufsTolerance: TARGET.lufsTolerance, truePeakCeilingDb: TARGET.truePeakCeiling, aimDb: TARGET.truePeak,
+    startHeadroomDb: LIMITER_HEADROOM_DB, maxTries: ENCODE_MAX_TRIES,
+  }, (t) => {
+    const o = t.outcome;
+    log(`encode try ${t.n}: headroom ${t.headroomDb} dB, limiter ceiling ${o.solved.ceilingDb} dBTP, PCM ${o.pcm.lufs} LUFS / ${o.pcm.truePeakDb} dBTP, AAC ${o.lufs} LUFS / ${o.truePeakDb} dBTP (${t.peakOk && t.lufsOk ? 'in spec' : `${t.peakOk ? '' : `${t.overCeilingDb} dB over the ${TARGET.truePeakCeiling} dBTP ceiling`}${t.lufsOk ? '' : ' loudness out of tolerance'}`})${t.nextHeadroomDb === null ? '' : `; the next try has ${t.nextHeadroomDb} dB of headroom`}`);
+  });
+  const { solved, p1, p2, normalizationType, loud } = loop.final.outcome;
+  const { lufsOk, peakOk } = loop.final;
+  const encodeTries = loop.tries.map((t) => ({
+    try: t.n, headroomDb: t.headroomDb, limiterCeilingDbtp: t.outcome.solved.ceilingDb, pcm: t.outcome.pcm, aac: { lufs: t.outcome.lufs, truePeakDbtp: t.outcome.truePeakDb },
+    overCeilingDb: t.overCeilingDb, lufsOk: t.lufsOk, peakOk: t.peakOk, nextHeadroomDb: t.nextHeadroomDb,
+  }));
   await writeFile(path.join(outDir, 'loudness.json'), JSON.stringify({
     file: path.relative(ROOT, finalFile),
     measuredOn: 'the AAC in the encoded file, ffmpeg ebur128=peak=true',
@@ -386,10 +402,11 @@ async function main(): Promise<void> {
     target: { lufs: TARGET.lufs, tolerance: TARGET.lufsTolerance, truePeakDbtp: TARGET.truePeak, truePeakCeilingDbtp: TARGET.truePeakCeiling },
     pass: lufsOk && peakOk, lufsOk, peakOk,
     normalization_type: normalizationType,
-    limiter: { ceilingDbtp: solved.ceilingDb, ...LIMITER, headroomDb: LIMITER_HEADROOM_DB, premixBeforeLimiter: { lufs: unlimited.input_i, truePeakDbtp: unlimited.input_tp }, steps: solved.steps },
+    encodeTries,
+    limiter: { ceilingDbtp: solved.ceilingDb, ...LIMITER, headroomDb: loop.final.headroomDb, premixBeforeLimiter: { lufs: unlimited.input_i, truePeakDbtp: unlimited.input_tp }, steps: solved.steps },
     loudnorm: { pass1: p1, pass2: p2 },
   }, null, 1));
-  log(`encoded file: ${loud.integrated} LUFS, true peak ${loud.truePeak} dBTP (${lufsOk && peakOk ? 'in spec' : 'OUT OF SPEC'})`);
+  log(`encoded file: ${loud.integrated} LUFS, true peak ${loud.truePeak} dBTP (${lufsOk && peakOk ? 'in spec' : 'OUT OF SPEC'}) after ${loop.tries.length} encode ${loop.tries.length === 1 ? 'try' : 'tries'}`);
 
   // duck check: on the ducked music stem, 0.5 s before and after every big impact that opens a cluster (no other big impact in the
   // 1.25 s before it; what follows does not matter), with the un-ducked stem as a control. An opener whose music is already more than
@@ -463,13 +480,14 @@ async function main(): Promise<void> {
       sourceRun: v.source.run, sourceWindow: v.source.window, sourceFrame: v.source.rel, sourceSessionFrame: v.source.session, segment: v.source.segment, carriedIn: v.source.carried, cameraFrame: v.source.cameraRel,
     })),
     dropped: dropped.map((d) => ({ name: d.name, reason: d.reason, sourceRun: d.source.run, sourceWindow: d.source.window, sourceFrame: d.source.rel, sourceSessionFrame: d.source.session })),
-    limiter: { ceilingDbtp: solved.ceilingDb, ...LIMITER, headroomDb: LIMITER_HEADROOM_DB, premixBeforeLimiter: { lufs: unlimited.input_i, truePeakDbtp: unlimited.input_tp }, steps: solved.steps },
+    encodeTries,
+    limiter: { ceilingDbtp: solved.ceilingDb, ...LIMITER, headroomDb: loop.final.headroomDb, premixBeforeLimiter: { lufs: unlimited.input_i, truePeakDbtp: unlimited.input_tp }, steps: solved.steps },
     loudnorm: { normalization_type: normalizationType, pass1: p1, pass2: p2 },
     output: { file: path.relative(ROOT, finalFile), integratedLufs: loud.integrated, truePeakDbtp: loud.truePeak },
     seconds: fixed((Date.now() - t0) / 1000, 1),
   }, null, 1));
   log(`done in ${hms((Date.now() - t0) / 1000)}`);
-  if (!lufsOk || !peakOk) throw new Error(`loudness out of spec: ${loud.integrated} LUFS, ${loud.truePeak} dBTP`);
+  if (loop.reason !== null) throw new Error(`loudness out of spec: ${loud.integrated} LUFS, ${loud.truePeak} dBTP. ${loop.reason}`);
   if (!verdict.pass) throw new Error(`the duck check failed: ${verdict.reason}`);
 }
 
