@@ -1,44 +1,219 @@
 // Session N, NS Square: N1 (arc round the stage) and N2 (360 degree orbit under fire)
-// (docs/specs/design_trailer-v2.md, "Shot list"). Row V2 replaces the contents of this file: the real cameras, the primer,
-// the timed actions with their expected impacts, and the payoff checks. Nothing else in the pipeline needs to change for it.
+// (docs/specs/design_trailer-v2.md, "Shot list" rows N1 and N2).
 //
-// Today this is a stub: the cut lengths of the v2 table, no actions, no checks, and a placeholder camera that holds
-// 200 m over the stage and drifts a few metres, so it clears every footprint and the bowl and flies far under 120 m/s.
+//   N1  a calm arc of 170 degrees at 170 m, low over the bay side (55 m) and 92 m up over the land side, looking at the stage 15 m
+//       up, ending on the east side with the bowl in front of the bay and the CBD skyline (the scouting frame ns4-east.jpg).
+//       Pristine: nothing is fired, so NS Square is still a backdrop item (1 m voxels) while it is filmed.
+//   N2  one lap of 360 degrees at 155 m and 90 m up (the 80 m building to the north needs an eye above 85 m), at one speed through
+//       the cut. Meteors and air strikes land on the back facade and the ring roof just ahead of the camera, so the lap keeps
+//       meeting fresh impacts. Before the window, in the gap after N1, one unseen cannon shot into the land-side building makes
+//       NS Square breakable (a backdrop item is built into the grid by its first hit).
 //
 // Imports only leaf modules (no run-time import of ./shots, which imports this file).
-import type { CameraPath, Vec3 } from './camera';
+import { LEVELS } from '../src/config';
+import { AIRSTRIKE, METEOR } from '../src/game/tools';
+import { progress, sampleCamera, type CameraPath, type Key, type Vec3 } from './camera';
 import { nsStageCentre } from './clearance';
-import type { ShotId, ShotWindow } from './shots';
-import { cutFrames, windowFrames, windowRange } from './timeline';
+import type { ExpectedImpact } from './payoff';
+import { lmPos } from './places';
+import type { CheckSpec, ShotWindow } from './shots';
+import { HANDLE, cutFrames, windowFrames, windowRange } from './timeline';
 
-/** Unsaved frames between consecutive windows of the session, so a camera cut never lands on a saved frame. */
-const GAP = 6;
-/** Placeholder eye height: above every footprint near the square. */
-const PLACEHOLDER_HEIGHT = 200;
+type TimedAction = ShotWindow['actions'][number];
+
+const DEG = Math.PI / 180;
+const [SX, SZ] = nsStageCentre();
+/** Backdrop item id of NS Square: `activated()` and `lastHit().item` call it this (a landmark item), once its first hit has built it into the grid. */
+export const NS_ITEM = 'landmark:ns-square';
+
+/** Unsaved frames between N1's last frame and N2's first: the primer, the first weapon calls and the roof's reference reading all fit in it. */
+const GAP = 270;
+
+const polar = (r: number, azDeg: number, y: number): Vec3 => [SX + r * Math.cos(azDeg * DEG), y, SZ + r * Math.sin(azDeg * DEG)];
+const azimuthOf = (p: Vec3): number => Math.atan2(p[2] - SZ, p[0] - SX) / DEG;
+const wrap180 = (a: number): number => ((((a + 180) % 360) + 360) % 360) - 180;
+const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+
+// ---- the bowl, as src/landmarks/ns-square.ts builds it (azimuth = atan2(dz, dx) from the stage centre, y up) -----------------
+
+const DECK = LEVELS.land + 2;
+const R_FACADE = 102; // outer face of the back facade
+const R_ROOF_OUT = 104; // the ring roof reaches from r 79 to 104 and slopes down towards the stage
+const ROOF_SLOPE = 0.18;
+const OPEN_FROM = 90, OPEN_TO = 180; // the bowl is open from south to west
+
+/** The bowl is full height round the north-east and drops to 70% at its two open ends. */
+function heightScale(a: number): number {
+  const u = a > OPEN_FROM ? a - 360 : a;
+  const d = Math.min(u - (OPEN_TO - 360), OPEN_FROM - u);
+  return 0.7 + 0.3 * Math.min(1, Math.max(0, d / 60));
+}
+/** Top of the back facade (metres, absolute y) at an azimuth in degrees. */
+export const facadeTop = (azDeg: number): number => Math.floor(DECK + 33 * heightScale(wrap180(azDeg)));
+/** Underside of the ring roof's 2 m slab at radius r. */
+const roofBase = (r: number, azDeg: number): number => facadeTop(azDeg) - (R_ROOF_OUT - r) * ROOF_SLOPE;
+
+/**
+ * Where the ring roof is sampled for the `gone` check: 26 azimuths 10 degrees apart round the closed 270 degrees, at three radii
+ * across the 25 m cantilever, in the middle of the 2 m slab.
+ */
+export function roofSamples(): Vec3[] {
+  const out: Vec3[] = [];
+  for (let az = 190; az <= 440; az += 10) for (const r of [83, 91, 99]) out.push(polar(r, az, roofBase(r, az) + 1));
+  return out;
+}
+
+// ---- N1: the arc -------------------------------------------------------------------------------------------------------
+
+const ARC = { radius: 170, startAz: 160, sweep: 170, bayHeight: 55, landHeight: 92, keys: 13 };
+
+/** Eye height over an azimuth: low over the bay side (the open arc, south to west), high over the land side (north-east), a smooth climb between. */
+function arcHeight(az: number): number {
+  const k = Math.min(1, Math.max(0, (90 - az) / 65)); // 0 at azimuth 90 and beyond, 1 at 25 and below
+  return ARC.bayHeight + (ARC.landHeight - ARC.bayHeight) * k * k * (3 - 2 * k);
+}
+
+function arcPath(frames: number): CameraPath {
+  const target: Vec3 = [SX, 15, SZ];
+  const keys: Key[] = Array.from({ length: ARC.keys }, (_, i) => {
+    const az = ARC.startAz - ARC.sweep * (i / (ARC.keys - 1)); // counter-clockwise on the map: from the bay side round the south to the east
+    return { eye: polar(ARC.radius, az, arcHeight(az)), target };
+  });
+  return { frames, keys, easeIn: HANDLE / (frames - 1), easeOut: HANDLE / (frames - 1) };
+}
+
+// ---- N2: the lap -------------------------------------------------------------------------------------------------------
+
+const LAP = { radius: 155, height: 90, targetY: 12, cutStartAz: 178, keys: 31 };
+
+/** One lap clockwise on the map (azimuth grows) that turns exactly 360 degrees between the cut's first and last frame, easing only in the handles. */
+function lapPath(frames: number): CameraPath {
+  const ease = HANDLE / (frames - 1);
+  const uIn = HANDLE / (frames - 1), uOut = (frames - 1 - HANDLE) / (frames - 1);
+  const pIn = progress(uIn, ease, ease), pOut = progress(uOut, ease, ease);
+  const total = 360 / (pOut - pIn); // degrees turned over the whole path
+  const startAz = LAP.cutStartAz - total * pIn;
+  const target: Vec3 = [SX, LAP.targetY, SZ];
+  const keys: Key[] = Array.from({ length: LAP.keys }, (_, i) => ({ eye: polar(LAP.radius, startAz + total * (i / (LAP.keys - 1)), LAP.height), target }));
+  return { frames, keys, easeIn: ease, easeOut: ease };
+}
+
+/**
+ * The bombardment: SLOTS air strikes, one every SLOT frames, each laid along the roof's edge in the direction the camera flies
+ * (three bombs 15 m apart cover about 28 degrees of the ring), and between two strikes a meteor on the gap they leave, so the
+ * whole closed arc is worked over. Meteors alternate between the roof's top and the facade's face. The first blast lands on
+ * window frame FIRST, a quarter second into the cut; the last bomb at FIRST + SLOT * (SLOTS - 1) + 48, before the camera reaches the bowl's open arc.
+ */
+const SLOTS = 7, FIRST = 40, SLOT = 60;
+/** Degrees ahead of the camera a strike's first bomb lands. */
+const STRIKE_LEAD = 24;
+/** Frames after a strike's first bomb the meteor between it and the next one lands (bombs land at +0, +24, +48). */
+const METEOR_AFTER = 36;
+/** Degrees the three bombs of a strike cover from the first bomb's azimuth, bomb to bomb 15 m at r 96 is 8.95 degrees, each bomb 8 m (4.8 degrees) wide, and the gap to the next strike's reach. */
+const STRIKE_REACH = 27;
+
+/** Radius from the stage a strike's bombs walk along (the roof's outer part, so they take the facade's top too), and where a roof meteor lands (the slab's middle: its 12 m blast cuts the roof's whole width). */
+const STRIKE_R = 96, METEOR_R = 91;
+
+/** Where a strike's aim ray starts: this far back along the tangent and this high above the aim (only its horizontal direction steers the bombs). */
+const STRIKE_RUN_UP = 60, STRIKE_RUN_HEIGHT = 150;
+
+/** The game plays a sound once per 0.12 s, so blasts are logged on a frame within this many either side of the nominal one (probe: always one frame early). */
+const BLAST_SLACK = 3;
+const METEOR_FRAMES = Math.round(METEOR.fall * 60);
+const BOMB_FRAMES = (i: number): number => Math.round((AIRSTRIKE.delay + i * AIRSTRIKE.interval) * 60);
+
+interface Plan { actions: TimedAction[]; impacts: ExpectedImpact[] }
+
+function planLap(path: CameraPath): Plan {
+  const azAt = (rel: number): number => azimuthOf(sampleCamera(path, rel).eye);
+  const calls: { at: number; tool: 'meteor' | 'airstrike'; aim: Vec3; from: Vec3 }[] = [];
+  const impacts: ExpectedImpact[] = [];
+  const blast = (tool: 'meteor' | 'airstrike', p: Vec3, frame: number): void => {
+    impacts.push({ tool, p, from: frame - BLAST_SLACK, to: frame + BLAST_SLACK });
+  };
+  const roofTop = (az: number, r: number): Vec3 => polar(r, az, roofBase(r, az) + 2 - 0.1);
+  const dirs = (az: number): { out: Vec3; along: Vec3 } => ({ out: [Math.cos(az * DEG), 0, Math.sin(az * DEG)], along: [-Math.sin(az * DEG), 0, Math.cos(az * DEG)] });
+  for (let k = 0; k < SLOTS; k++) {
+    // the strike: three bombs along the roof's edge, walking the way the camera flies. The aim ray starts high and close behind
+    // the aim along the tangent (a long low run clipped the 83 m Mandarin Oriental and sent three bombs there instead).
+    const at = FIRST + SLOT * k;
+    const az0 = azAt(at) + STRIKE_LEAD; // the camera flies clockwise: ahead is a larger azimuth
+    const { along } = dirs(az0);
+    const aim = roofTop(az0, STRIKE_R);
+    calls.push({ at: at - BOMB_FRAMES(0), tool: 'airstrike', aim, from: add(aim, [-along[0] * STRIKE_RUN_UP, STRIKE_RUN_HEIGHT, -along[2] * STRIKE_RUN_UP]) });
+    for (let i = 0; i < AIRSTRIKE.bombs; i++) {
+      blast('airstrike', add(aim, [along[0] * AIRSTRIKE.spacing * i, 0, along[2] * AIRSTRIKE.spacing * i]), at + (BOMB_FRAMES(i) - BOMB_FRAMES(0)));
+    }
+    // the meteor on the gap between this strike and the next (none after the last: that gap is the bowl's open arc)
+    if (k === SLOTS - 1) continue;
+    const gap = az0 + STRIKE_REACH, hit = at + METEOR_AFTER;
+    const { out } = dirs(gap);
+    if (k % 2 === 0) {
+      const top = roofTop(gap, METEOR_R);
+      calls.push({ at: hit - METEOR_FRAMES, tool: 'meteor', aim: top, from: add(top, [out[0] * 30, 45, out[2] * 30]) });
+      blast('meteor', top, hit);
+    } else {
+      // the face of the back facade, a third of the way down: the blast takes the wall and the roof's lip above it
+      const wall = polar(R_FACADE - 0.3, gap, Math.max(12, facadeTop(gap) - 9));
+      calls.push({ at: hit - METEOR_FRAMES, tool: 'meteor', aim: wall, from: add(wall, [out[0] * 35, 30, out[2] * 35]) });
+      blast('meteor', wall, hit);
+    }
+  }
+  calls.sort((a, b) => a.at - b.at);
+  const actions: TimedAction[] = [];
+  let held: string | undefined;
+  for (const c of calls) {
+    if (c.tool !== held) { actions.push({ at: c.at - 1, do: { kind: 'select', tool: c.tool } }); held = c.tool; }
+    actions.push({ at: c.at, do: { kind: 'use', tool: c.tool, aim: c.aim, from: c.from } });
+  }
+  impacts.sort((a, b) => a.from - b.from);
+  return { actions, impacts };
+}
+
+// ---- the primer and the checks -----------------------------------------------------------------------------------------
+
+/**
+ * The unseen hit that builds NS Square into the grid: one cannon shot straight down onto the land-side building's roof garden,
+ * 112 m east of the stage and far outside the roof samples (so it is not an action aimed at the roof). In the gap, 250 frames
+ * before N2.
+ */
+const PRIMER = { at: -250, local: [78, -62] as const, y: 15 };
+/** Window frame the roof's samples are read on to prove NS Square is active and solid: after the primer, before the first weapon is called. */
+const ROOF_REFERENCE = -180;
+
+function primerActions(): TimedAction[] {
+  const [px, , pz] = lmPos('ns-square');
+  const aim: Vec3 = [px + PRIMER.local[0], PRIMER.y, pz + PRIMER.local[1]];
+  return [
+    { at: PRIMER.at - 6, do: { kind: 'select', tool: 'cannon' } },
+    { at: PRIMER.at, do: { kind: 'use', tool: 'cannon', aim, from: add(aim, [-6, 45, -4]) } },
+  ];
+}
+
+/**
+ * Share of the roof samples that must be air by the window's last frame. Set from the V2 probe (.handoff/evidence/V2/probe.md):
+ * this plan turned 47 of 77 solid samples to air (61%) in each of four runs, so 50% leaves 11 points of margin.
+ */
+const ROOF_SHARE = 0.5;
 
 /** Session N windows in order, with starts. */
 export function windowsN(): ShotWindow[] {
-  const [sx, sz] = nsStageCentre();
-  const stage: Vec3 = [sx, 15, sz];
-  /** A slow drift over the stage: 150 m south of it, 200 m up, moving `dx` metres east over the window. */
-  const drift = (seconds: number, dx: number): CameraPath => ({
-    frames: windowFrames(cutFrames(seconds)),
-    keys: [
-      { eye: [sx, PLACEHOLDER_HEIGHT, sz + 150], target: stage },
-      { eye: [sx + dx, PLACEHOLDER_HEIGHT, sz + 150], target: stage },
-    ],
-  });
-  const shot = (id: ShotId, seconds: number, label: string, camera: CameraPath): Omit<ShotWindow, 'start'> => ({
-    id, session: 'N', kind: 'drone', label, camera, cut: cutFrames(seconds), actions: [], checks: [],
-  });
-  const defs = [
-    shot('N1', 6, 'NS Square arc (stub)', drift(6, 12)),
-    shot('N2', 10, 'NS Square orbit under fire (stub)', drift(10, 20)),
+  const n1Frames = windowFrames(cutFrames(6)), n2Frames = windowFrames(cutFrames(10));
+  const n1Path = arcPath(n1Frames), n2Path = lapPath(n2Frames);
+  const plan = planLap(n2Path);
+  const roof = roofSamples();
+  const n1: ShotWindow = {
+    id: 'N1', session: 'N', kind: 'drone', label: 'NS Square arc round the bowl', camera: n1Path, cut: cutFrames(6), actions: [], checks: [], start: 0,
+  };
+  const checks: CheckSpec[] = [
+    { kind: 'impacts', required: true, min: 8, within: 129 },
+    { kind: 'gone', points: roof, min: Math.ceil(roof.length * 0.8), required: true, share: ROOF_SHARE, item: NS_ITEM, reference: ROOF_REFERENCE },
   ];
-  let start = 0;
-  return defs.map((d) => {
-    const w: ShotWindow = { ...d, start };
-    start = windowRange(w).end + GAP;
-    return w;
-  });
+  const n2: ShotWindow = {
+    id: 'N2', session: 'N', kind: 'drone', label: 'NS Square lap under fire', camera: n2Path, cut: cutFrames(10),
+    actions: [...primerActions(), ...plan.actions], checks, impacts: plan.impacts, start: windowRange(n1).end + GAP,
+  };
+  return [n1, n2];
 }
+

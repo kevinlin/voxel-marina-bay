@@ -10,8 +10,10 @@ import { cutFrames, validateTimeline, windowFrames, windowRange } from '../../tr
 const N = windowsN();
 const C = windowsC();
 const NEW = [...N, ...C];
+/** Windows still stubs (V2 filled in session N; V3b replaces C's). */
+const STUBS = [...C];
 
-describe('the stubs for sessions N and C (V2 and V3 replace their contents)', () => {
+describe('the windows of sessions N and C', () => {
   it('have the IDs and cut lengths of the v2 shot list', () => {
     expect(N.map((w) => [w.id, w.cut])).toEqual([['N1', cutFrames(6)], ['N2', cutFrames(10)]]);
     expect(C.map((w) => [w.id, w.cut])).toEqual([['C1', cutFrames(10)], ['C2', cutFrames(6)], ['C3', cutFrames(8)], ['C4', cutFrames(4)]]);
@@ -19,8 +21,8 @@ describe('the stubs for sessions N and C (V2 and V3 replace their contents)', ()
     expect(C.every((w) => w.session === 'C')).toBe(true);
   });
 
-  it('do nothing yet: no actions, no checks', () => {
-    for (const w of NEW) {
+  it('stubs do nothing yet: no actions, no checks', () => {
+    for (const w of STUBS) {
       expect(w.actions, w.id).toEqual([]);
       expect(w.checks, w.id).toEqual([]);
     }
@@ -42,14 +44,12 @@ describe('the stubs for sessions N and C (V2 and V3 replace their contents)', ()
     for (const w of NEW) expect(clearanceProblems(w.id, w.camera), w.id).toEqual([]);
   });
 
-  it('never fly faster than 120 m/s, and drift slowly (the placeholder is a hold, not a flight)', () => {
-    for (const w of NEW) {
-      expect(peakSpeed(w.camera), `${w.id} peak m/s`).toBeLessThanOrEqual(MAX_DRONE_SPEED);
-      expect(peakSpeed(w.camera), `${w.id} peak m/s`).toBeLessThan(10);
-    }
+  it('never fly faster than 120 m/s; a stub only drifts (its placeholder is a hold, not a flight)', () => {
+    for (const w of NEW) expect(peakSpeed(w.camera), `${w.id} peak m/s`).toBeLessThanOrEqual(MAX_DRONE_SPEED);
+    for (const w of STUBS) expect(peakSpeed(w.camera), `${w.id} peak m/s`).toBeLessThan(10);
   });
 
-  it('declare nothing the runner would refuse: no impacts, no gone checks, so no expectations to validate', () => {
+  it('declare nothing the runner would refuse', () => {
     expect(validateExpectations(N)).toEqual([]);
     expect(validateExpectations(C)).toEqual([]);
   });
