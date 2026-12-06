@@ -8,6 +8,10 @@ import {
   distanceGain,
   duckCandidates,
   duckVerdict,
+  impactsInAfterWindow,
+  readDuck,
+  DUCK_BASELINE_MAX_LU,
+  DUCK_MIN_LU,
   encodeWav,
   equalPowerGains,
   loopFill,
@@ -411,10 +415,10 @@ describe('sorting the big impacts for the duck check', () => {
   const imp = (name: string, time: number, gain = 0.5): PlacedSound => ({ ...voice(Math.round(time * 10), time, gain), name });
   const times = (placed: PlacedSound[], film = 78) => duckCandidates(placed, film).qualifying.map((p) => p.time);
 
-  it('qualifies every big impact that stands alone, in film order, and says why it skipped the rest', () => {
+  it('qualifies every big impact that opens a cluster, in film order, and says why it skipped the rest', () => {
     const { qualifying, skipped } = duckCandidates([
       imp('charge_detonate', 31.3, 0.9),
-      imp('explosion_near', 31.7, 0.8), // 0.4 s behind the first: neither is alone
+      imp('explosion_near', 31.7, 0.8), // 0.4 s behind the first: inside the cluster it opens
       imp('explosion_far', 40, 0.3),
       imp('meteor_impact', 54, 0.6),
       imp('crumble_small', 60, 1), // not a big impact: not a candidate at all
@@ -423,31 +427,79 @@ describe('sorting the big impacts for the duck check', () => {
       imp('charge_detonate', 0.2, 1),
       imp('explosion_near', 77.8, 1),
     ]);
-    expect(qualifying.map((p) => p.time)).toEqual([40, 54, 62, 75]); // film order, not loudest first, and not capped at three
-    expect(skipped.map((s) => [s.sound.time, s.kind])).toEqual([[0.2, 'start'], [31.3, 'after'], [31.7, 'before'], [77.8, 'end']]);
-    expect(skipped.find((s) => s.sound.time === 31.3)!.reason).toBe('explosion_near 0.40 s after it (needs 0.5 s clear)');
-    expect(skipped.find((s) => s.sound.time === 31.7)!.reason).toBe('charge_detonate 0.40 s before it (needs 1.25 s clear)');
+    expect(qualifying.map((p) => p.time)).toEqual([31.3, 40, 54, 62, 75]); // film order, not loudest first, and not capped
+    expect(skipped.map((s) => [s.sound.time, s.kind])).toEqual([[0.2, 'start'], [31.7, 'before'], [77.8, 'end']]);
+    expect(skipped.find((s) => s.sound.time === 31.7)!.reason).toBe('charge_detonate 0.40 s before it, inside the cluster it opens (needs 1.25 s clear before)');
     expect(skipped.find((s) => s.sound.time === 0.2)!.reason).toMatch(/no room for a 0.5 s window before it/);
     expect(skipped.find((s) => s.sound.time === 77.8)!.reason).toMatch(/no room for a 0.5 s window after it/);
   });
 
-  it('keeps an impact 1.3 s behind another, and refuses one 1.2 s behind, or 0.4 s ahead of, another', () => {
-    expect(times([imp('explosion_near', 10), imp('explosion_near', 11.3)])).toEqual([10, 11.3]);
-    expect(times([imp('explosion_near', 10), imp('explosion_near', 11.2)])).toEqual([10]); // 10 is alone: 11.2 is well after it
-    expect(times([imp('explosion_near', 10), imp('explosion_near', 10.4)])).toEqual([]); // each is inside the other's window
-    expect(times([imp('explosion_near', 10), imp('explosion_near', 10.6)])).toEqual([10]); // 10.6 follows 10 too closely; 10 is alone
+  it('does not care what follows an impact, however close: a cluster opener qualifies, an impact inside the cluster does not', () => {
+    expect(times([imp('explosion_near', 10), imp('explosion_near', 10.1)])).toEqual([10]);
+    expect(times([imp('explosion_near', 10), imp('explosion_near', 10.4)])).toEqual([10]);
+    expect(times([imp('explosion_near', 10), imp('explosion_near', 10.6)])).toEqual([10]);
+    expect(times([imp('explosion_near', 10), imp('explosion_near', 10.2), imp('explosion_far', 10.3), imp('meteor_impact', 10.45)])).toEqual([10]);
   });
 
-  it('skips two sounds at the same instant, saying so', () => {
-    const { qualifying, skipped } = duckCandidates([imp('explosion_far', 54.2833), imp('meteor_impact', 54.2833)]);
-    expect(qualifying).toEqual([]);
-    expect(skipped).toHaveLength(2);
-    expect(skipped.every((s) => s.kind === 'after' && /at the same instant/.test(s.reason))).toBe(true);
+  it('keeps an impact more than 1.25 s behind another, and refuses one 1.25 s behind or closer', () => {
+    expect(times([imp('explosion_near', 10), imp('explosion_near', 11.3)])).toEqual([10, 11.3]);
+    expect(times([imp('explosion_near', 10), imp('explosion_near', 11.26)])).toEqual([10, 11.26]);
+    expect(times([imp('explosion_near', 10), imp('explosion_near', 11.25)])).toEqual([10]); // 1.25 s is inside the margin
+    expect(times([imp('explosion_near', 10), imp('explosion_near', 11.2)])).toEqual([10]);
+  });
+
+  it('makes a barrage one cluster for as long as its hits are under 1.25 s apart, and opens a new one after a gap', () => {
+    const barrage = Array.from({ length: 20 }, (_, i) => imp('explosion_near', 20 + i * 0.2)); // 20 .. 23.8, every 0.2 s
+    const slow = [30, 31, 32, 33, 34].map((t) => imp('explosion_far', t)); // 1 s apart: the last is 4 s after the opener but 1 s after the one before it
+    const after = imp('charge_detonate', 36.3); // 2.3 s after the last hit of the slow chain
+    const r = duckCandidates([...barrage, ...slow, after]);
+    expect(r.qualifying.map((p) => p.time)).toEqual([20, 30, 36.3]);
+    expect(r.skipped).toHaveLength(19 + 4);
+    expect(r.skipped.every((s) => s.kind === 'before')).toBe(true);
+  });
+
+  it('counts two impacts at the same instant as one event: the first by name opens the cluster, the other is inside it', () => {
+    const { qualifying, skipped } = duckCandidates([imp('meteor_impact', 54.2833), imp('explosion_far', 54.2833), imp('explosion_near', 54.2833)]);
+    expect(qualifying.map((p) => p.name)).toEqual(['explosion_far']);
+    expect(skipped.map((s) => s.sound.name)).toEqual(['explosion_near', 'meteor_impact']);
+    expect(skipped.every((s) => s.kind === 'before')).toBe(true);
+    expect(skipped[0].reason).toBe('explosion_far at the same instant');
+    expect(skipped[1].reason).toBe('explosion_near at the same instant');
+    expect(times([imp('charge_detonate', 20), imp('explosion_near', 20), imp('explosion_near', 21)])).toEqual([20]); // the next event is inside the cluster
+  });
+
+  it('still lets an impact skipped for the start or the end margin keep others out of its cluster', () => {
+    expect(times([imp('explosion_near', 0.3), imp('explosion_near', 1.0)])).toEqual([]); // 0.3 is too near the start; 1.0 is inside its cluster
+    expect(times([imp('explosion_near', 0.3), imp('explosion_near', 1.6)])).toEqual([1.6]);
+    expect(times([imp('explosion_near', 77.2), imp('explosion_near', 77.8)])).toEqual([77.2]); // 77.8 is too near the end; 77.2 has room and its follower does not matter
+  });
+
+  it('keeps the margins at the start and end of the film, for either film length', () => {
+    expect(times([imp('explosion_near', 0.49)])).toEqual([]);
+    expect(times([imp('explosion_near', 0.5)])).toEqual([0.5]);
+    expect(times([imp('explosion_near', 77.5)])).toEqual([77.5]);
+    expect(times([imp('explosion_near', 77.6)])).toEqual([]);
+    expect(times([imp('explosion_near', 94.5)], 95)).toEqual([94.5]);
+    expect(times([imp('explosion_near', 94.6)], 95)).toEqual([]);
+    expect(times([imp('explosion_near', 80)], 95)).toEqual([80]); // 78 s is not the film's end for v2
+    const end = duckCandidates([imp('explosion_near', 94.6)], 95).skipped[0];
+    expect(end.kind).toBe('end');
   });
 
   it('skips nothing and qualifies nothing when there is nothing big', () => {
     expect(duckCandidates([])).toEqual({ qualifying: [], skipped: [] });
     expect(duckCandidates([imp('crumble_small', 20)]).qualifying).toEqual([]);
+  });
+});
+
+describe('the impacts that sound in an opener\'s measured window', () => {
+  const imp = (name: string, time: number): PlacedSound => ({ ...voice(Math.round(time * 10), time, 0.5), name });
+
+  it('counts the other big impacts from the opener up to 0.5 s after it, the same instant included', () => {
+    const opener = imp('explosion_near', 10);
+    const all = [opener, imp('explosion_far', 10), imp('meteor_impact', 10.2), imp('explosion_near', 10.5), imp('explosion_near', 10.51), imp('crumble_small', 10.1), imp('charge_detonate', 9.9)];
+    expect(impactsInAfterWindow(all, opener)).toBe(3); // 10 (other), 10.2, 10.5; not 10.51, not a crumble, not 9.9 before it
+    expect(impactsInAfterWindow([opener], opener)).toBe(0);
   });
 });
 
@@ -468,5 +520,71 @@ describe('the duck check verdict', () => {
   it('takes the minimum as a parameter, two by default', () => {
     expect(duckVerdict([true], 1).pass).toBe(true);
     expect(duckVerdict([true, true], 3).pass).toBe(false);
+  });
+});
+
+describe('reading one impact\'s duck', () => {
+  const read = (before: number, after: number, controlBefore: number, controlAfter: number) => readDuck({ before, after, controlBefore, controlAfter });
+
+  it('ducked: quieter after than before by at least 0.5 LU more than the control', () => {
+    expect(DUCK_MIN_LU).toBe(0.5);
+    expect(read(-20, -25, -20, -20)).toMatchObject({ ducked: true, dropLu: 5, controlDropLu: 0, dropBeyondControlLu: 5, baselineClean: true, baselineReductionLu: 0 });
+    expect(read(-20, -20.5, -20, -20).ducked).toBe(true); // exactly 0.5 LU
+    expect(read(-20, -20.4, -20, -20).ducked).toBe(false);
+  });
+
+  it('takes the control off the drop: a bed that falls by itself is not a duck, one that swells hides a smaller one', () => {
+    expect(read(-20, -22, -20, -21.8).ducked).toBe(false); // the bed alone fell 1.8 of the 2 LU
+    expect(read(-20, -23, -20, -21).ducked).toBe(true);
+    expect(read(-16.7, -15.8, -13.3, -11.9).ducked).toBe(false); // the bed swelled 1.4 LU and the music still came up 0.9: not quieter after
+  });
+
+  it('has a clean baseline when the music is at most 1 LU below its un-ducked level before the impact', () => {
+    expect(DUCK_BASELINE_MAX_LU).toBe(1);
+    expect(read(-20, -25, -20, -20).baselineClean).toBe(true);
+    expect(read(-20.5, -23.2, -20, -20).baselineClean).toBe(true);
+    expect(read(-21, -26.8, -20, -20).baselineClean).toBe(true); // exactly 1 LU
+    expect(read(-12.7, -15, -11.7, -11.7).baselineClean).toBe(true); // 1 LU up to float rounding
+    expect(read(-21.1, -26.8, -20, -20).baselineClean).toBe(false);
+    expect(read(-25, -26.6, -20, -20)).toMatchObject({ baselineClean: false, baselineReductionLu: 5 });
+  });
+
+  it('never calls a baseline clean when a window is silent or not a number', () => {
+    expect(read(-Infinity, -25, -20, -20).baselineClean).toBe(false);
+    expect(read(-20, -25, -Infinity, -20).baselineClean).toBe(false);
+    expect(read(Number.NaN, -25, -20, -20).baselineClean).toBe(false);
+    expect(read(-20, -Infinity, -20, -20).ducked).toBe(true); // a silent after window is a duck, but it can only count with a clean baseline
+  });
+
+  // the numbers the mixes measured (V1c): [before, after, control before, control after] for each cluster opener, in film order
+  const clean = (rows: number[][]) => rows.map((r) => read(r[0], r[1], r[2], r[3])).filter((x) => x.baselineClean).map((x) => x.ducked);
+
+  it("keeps v1's own verdict on its final edit: the openers on a ducked baseline are left out, the two it always had pass", () => {
+    const v1 = [
+      [-13.6, -18.3, -13.5, -13.4], // 32.3 charge_detonate
+      [-18.7, -19.2, -15.1, -15.3], // 44.383: 3.6 LU down already (rubble), adds 0.3 LU
+      [-12.6, -15.2, -11.7, -9.8], // 46.367
+      [-16.7, -18.5, -12.9, -14.1], // 48.817: 3.8 LU down already
+      [-16.7, -15.8, -13.3, -11.9], // 53.783: 3.4 LU down already (a cannon's tail)
+    ];
+    expect(v1.map((r) => read(r[0], r[1], r[2], r[3]).baselineClean)).toEqual([true, false, true, false, false]);
+    expect(clean(v1)).toEqual([true, true]);
+    expect(duckVerdict(clean(v1))).toEqual({ pass: true, reason: 'all 2 qualifying impacts ducked the music' });
+  });
+
+  it('passes the v2 blocking cut on three openers and leaves out the one that starts on a barrage\'s tail', () => {
+    const v4 = [
+      [-20, -25, -20, -20], // 38.067
+      [-20.5, -23.2, -20, -20], // 52.65
+      [-21, -26.8, -20, -20], // 63.767
+      [-25, -26.6, -20, -20], // 67.5: 5 LU down from the barrage before it
+    ];
+    expect(clean(v4)).toEqual([true, true, true]);
+    expect(duckVerdict(clean(v4)).pass).toBe(true);
+  });
+
+  it('still fails the check when a clean opener does not duck, and when fewer than two are clean', () => {
+    expect(duckVerdict(clean([[-20, -25, -20, -20], [-20, -20.2, -20, -20]])).pass).toBe(false);
+    expect(duckVerdict(clean([[-20, -25, -20, -20], [-25, -27, -20, -20]]))).toEqual({ pass: false, reason: 'only 1 impact qualified, and at least 2 are needed' });
   });
 });

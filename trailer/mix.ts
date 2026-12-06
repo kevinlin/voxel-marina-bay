@@ -21,7 +21,7 @@ import { durationOf, ffmpeg, hms } from './media';
 import { checkScoreLength, scoreRules, SCORE_FADE_SECONDS } from './score';
 import {
   RATE, VOICE_CAP, applyVoiceCap, bedRegions, encodeWav, mapSoundsByRun, mixSfx, parseEbur128, parseLoudnorm, renderBed,
-  DUCK_MIN_IMPACTS, DUCK_QUIET_AFTER, DUCK_QUIET_BEFORE, DUCK_WINDOW, duckCandidates, duckVerdict, type DuckSkipKind,
+  DUCK_BASELINE_MAX_LU, DUCK_MIN_IMPACTS, DUCK_MIN_LU, DUCK_QUIET_BEFORE, DUCK_WINDOW, duckCandidates, duckVerdict, impactsInAfterWindow, readDuck, type DuckSkipKind,
   type CameraSample, type DroppedSound, type PlacedSound, type RunRange, type SoundLog, type WindowSidecar, type Ebur128, type LoudnormMeasure,
 } from './sfx';
 import { FPS } from './timeline';
@@ -42,8 +42,6 @@ export const FIXTURE_LUFS = -20;
  * loud impacts (charge_detonate at 58 m, explosion_near at 44 m) take 4.3 and 5.0 LU off the music, the quiet one (130 m) 1.0.
  */
 export const DUCK = { threshold: 0.05, ratio: 1.5, attack: 15, release: 600, knee: 4 } as const;
-/** The duck check passes when the music is this much quieter after an impact than before it, beyond what the un-ducked bed does by itself. */
-export const DUCK_MIN_LU = 0.5;
 
 // ---- command line ------------------------------------------------------------------------------------------------
 
@@ -101,7 +99,7 @@ interface ManifestFile { clips: { id: string; file: string }[] }
 interface StatsFile { session: string; start: number; stride: number }
 
 /**
- * How many big impacts that stand alone the duck check needs. A final edit needs `DUCK_MIN_IMPACTS`. A preview, which may
+ * How many big impacts that open a cluster the duck check needs. A final edit needs `DUCK_MIN_IMPACTS`. A preview, which may
  * have slates where windows are not shot yet and so few impacts, may ask for one with `--allow-sparse-duck`; every
  * qualifying impact must still duck. A final edit that asks is refused.
  */
@@ -393,35 +391,59 @@ async function main(): Promise<void> {
   }, null, 1));
   log(`encoded file: ${loud.integrated} LUFS, true peak ${loud.truePeak} dBTP (${lufsOk && peakOk ? 'in spec' : 'OUT OF SPEC'})`);
 
-  // duck check: on the ducked music stem, 0.5 s before and after every big impact that stands alone, with the un-ducked stem as a control.
-  // It passes when at least two qualify and every one of them ducks.
-  const { qualifying, skipped } = duckCandidates(placed, total);
-  const rows = await Promise.all(qualifying.map(async (p) => {
+  // duck check: on the ducked music stem, 0.5 s before and after every big impact that opens a cluster (no other big impact in the
+  // 1.25 s before it; what follows does not matter), with the un-ducked stem as a control. An opener whose music is already more than
+  // 1 LU down in the window before it is not a fair test (other loud effects hold the compressor), and is left out, with the
+  // numbers. It passes when at least two impacts qualify and every one of them ducks.
+  const { qualifying: openers, skipped: clustered } = duckCandidates(placed, total);
+  const measured = await Promise.all(openers.map(async (p) => {
     const [before, after, cBefore, cAfter] = await Promise.all([
       measure(duckedFile, p.time - DUCK_WINDOW, DUCK_WINDOW), measure(duckedFile, p.time, DUCK_WINDOW), measure(musicFile, p.time - DUCK_WINDOW, DUCK_WINDOW), measure(musicFile, p.time, DUCK_WINDOW),
     ]);
+    const read = readDuck({ before: before.integrated, after: after.integrated, controlBefore: cBefore.integrated, controlAfter: cAfter.integrated });
     return {
-      impact: p.name, filmSeconds: fixed(p.time, 3), source: p.source,
-      beforeLufs: before.integrated, afterLufs: after.integrated, dropLu: fixed(before.integrated - after.integrated),
-      controlBeforeLufs: cBefore.integrated, controlAfterLufs: cAfter.integrated, controlDropLu: fixed(cBefore.integrated - cAfter.integrated),
-      ducked: after.integrated < before.integrated && before.integrated - after.integrated - (cBefore.integrated - cAfter.integrated) >= DUCK_MIN_LU,
+      sound: p, read,
+      row: {
+        impact: p.name, filmSeconds: fixed(p.time, 3), source: p.source, otherBigImpactsInAfterWindow: impactsInAfterWindow(placed, p),
+        beforeLufs: before.integrated, afterLufs: after.integrated, dropLu: fixed(read.dropLu),
+        controlBeforeLufs: cBefore.integrated, controlAfterLufs: cAfter.integrated, controlDropLu: fixed(read.controlDropLu),
+        baselineReductionLu: fixed(read.baselineReductionLu),
+        ducked: read.ducked,
+      },
     };
   }));
+  const rows = measured.filter((m) => m.read.baselineClean).map((m) => m.row);
+  const dirty = measured.filter((m) => !m.read.baselineClean);
+  interface Skipped {
+    impact: string; filmSeconds: number; kind: DuckSkipKind; reason: string; source: PlacedSound['source'];
+    beforeLufs?: number; controlBeforeLufs?: number; baselineReductionLu?: number; wouldHaveDucked?: boolean;
+  }
+  const skipped: Skipped[] = [
+    ...clustered.map((k) => ({ impact: k.sound.name, filmSeconds: fixed(k.sound.time, 3), kind: k.kind, reason: k.reason, source: k.sound.source })),
+    ...dirty.map((m): Skipped => ({
+      impact: m.sound.name, filmSeconds: m.row.filmSeconds, kind: 'baseline',
+      reason: `the music is already ${m.row.baselineReductionLu} LU below its un-ducked level in the ${DUCK_WINDOW} s before it (the limit is ${DUCK_BASELINE_MAX_LU} LU): other effects are holding the compressor down`,
+      source: m.sound.source, beforeLufs: m.row.beforeLufs, controlBeforeLufs: m.row.controlBeforeLufs, baselineReductionLu: m.row.baselineReductionLu,
+      wouldHaveDucked: m.row.ducked,
+    })),
+  ].sort((x, y) => x.filmSeconds - y.filmSeconds);
   const ducked = rows.map((r) => r.ducked);
   const verdict = duckVerdict(ducked, duckMin);
   const strict = duckVerdict(ducked); // what a final edit is held to
   const skippedBy = (kind: DuckSkipKind) => skipped.filter((k) => k.kind === kind).length;
-  const bigImpacts = qualifying.length + skipped.length;
+  const bigImpacts = rows.length + skipped.length;
   await writeFile(path.join(outDir, 'duck-check.json'), JSON.stringify({
     measuredOn: opts.fixture ? 'the fixture bed after sidechaincompress, before it is summed with the effects (loudness of 0.5 s windows)' : 'the score after sidechaincompress, before it is summed with the effects',
-    window: DUCK_WINDOW, minDropBeyondControlLu: DUCK_MIN_LU, minQualifyingImpacts: duckMin, ...(opts.allowSparseDuck ? { relaxedForPreview: true, strictVerdict: strict } : {}), quietBeforeSeconds: DUCK_QUIET_BEFORE, quietAfterSeconds: DUCK_QUIET_AFTER, params: DUCK,
-    rule: 'pass when at least minQualifyingImpacts big impacts stand alone and every one of them ducks the music beyond the control',
-    bigImpacts, qualified: qualifying.length,
-    skipped: skipped.map((k) => ({ impact: k.sound.name, filmSeconds: fixed(k.sound.time, 3), kind: k.kind, reason: k.reason, source: k.sound.source })),
+    window: DUCK_WINDOW, minDropBeyondControlLu: DUCK_MIN_LU, minQualifyingImpacts: duckMin, ...(opts.allowSparseDuck ? { relaxedForPreview: true, strictVerdict: strict } : {}),
+    quietBeforeSeconds: DUCK_QUIET_BEFORE, baselineMaxLu: DUCK_BASELINE_MAX_LU, params: DUCK,
+    rule: 'an impact qualifies when no other big impact sounds in the quietBeforeSeconds before it (it opens a cluster; what follows does not matter) and the music is at most baselineMaxLu below its un-ducked level in the window before it; pass when at least minQualifyingImpacts qualify and every one of them ducks the music beyond the control',
+    bigImpacts, clusterOpeners: openers.length, qualified: rows.length,
+    skipped,
     impacts: rows, pass: verdict.pass, reason: verdict.reason,
   }, null, 1));
-  log(`duck: ${qualifying.length} of ${bigImpacts} big impacts qualified; skipped ${skipped.length} (${skippedBy('before')} with another big impact under ${DUCK_QUIET_BEFORE} s before, ${skippedBy('after')} with one under ${DUCK_QUIET_AFTER} s after or at the same instant, ${skippedBy('start')} too near the start, ${skippedBy('end')} too near the end)`);
-  for (const r of rows) log(`duck: ${r.impact} at ${r.filmSeconds}s: ${r.beforeLufs} -> ${r.afterLufs} LUFS (${r.dropLu} LU; control ${r.controlDropLu} LU)${r.ducked ? '' : ' DID NOT DUCK'}`);
+  log(`duck: ${rows.length} of ${bigImpacts} big impacts qualified (${openers.length} open a cluster); skipped ${skipped.length} (${skippedBy('before')} inside a cluster, with another big impact under ${DUCK_QUIET_BEFORE} s before or at the same instant, ${skippedBy('baseline')} on a baseline already more than ${DUCK_BASELINE_MAX_LU} LU down, ${skippedBy('start')} too near the start, ${skippedBy('end')} too near the end)`);
+  for (const r of rows) log(`duck: ${r.impact} at ${r.filmSeconds}s: ${r.beforeLufs} -> ${r.afterLufs} LUFS (${r.dropLu} LU; control ${r.controlDropLu} LU; baseline ${r.baselineReductionLu} LU down; ${r.otherBigImpactsInAfterWindow} other big in the window)${r.ducked ? '' : ' DID NOT DUCK'}`);
+  for (const k of skipped.filter((x) => x.kind === 'baseline')) log(`duck: ${k.impact} at ${k.filmSeconds}s left out: baseline ${k.baselineReductionLu} LU down`);
   log(`duck check ${verdict.pass ? 'passes' : 'FAILS'}: ${verdict.reason}${opts.allowSparseDuck ? ` (preview, --allow-sparse-duck: ${duckMin} impact is enough; the check a final gets: ${strict.pass ? 'passes' : `fails, ${strict.reason}`})` : ''}`);
 
   await writeFile(path.join(outDir, 'mix.json'), JSON.stringify({
